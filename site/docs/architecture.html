@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Architecture &amp; Routing — Klados Documentation</title>
-  <meta name="description" content="Klados architecture: klados-proxy, ServiceProfile, KladosPolicy, GAMMA service mesh routing, W3C baggage, safety guardrails, and comparison with mirrord." />
+  <meta name="description" content="Klados architecture: klados-proxy, ServiceProfile, KladosPolicy, GAMMA service mesh routing, W3C baggage, and safety guardrails." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -44,6 +44,7 @@
         <div class="sidebar-group">
           <div class="sidebar-title">Getting started</div>
           <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+          <a class="sidebar-link" href="comparison.html">Comparison</a>
         </div>
 
         <div class="sidebar-group">
@@ -252,61 +253,24 @@ spec:
         </ul>
       </section>
 
-      <!-- Comparison with mirrord -->
+      <!-- Comparison pointer -->
       <section id="vs-mirrord" class="docs-section">
-        <h2>Comparison with mirrord preview environments</h2>
+        <h2>Comparison with alternatives</h2>
         <p>
-          mirrord preview environments use the same approach for databases and Redis (dedicated ephemeral branches with connection overrides rather than mesh routing). The main difference is how HTTP traffic interception works:
+          Evaluating Klados alongside other Kubernetes preview and local development tools? See the dedicated <a href="comparison.html">Comparison guide</a> for a full side-by-side matrix and architectural breakdown covering:
         </p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Layer</th>
-                <th>mirrord preview environments</th>
-                <th>Klados</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Shareable subdomains and auth or WAF parity</strong></td>
-                <td><code>mirrord-operator-share-ingress</code> injects W3C <code>baggage</code> and forwards to the baseline ingress.</td>
-                <td><code>klados-proxy</code> injects W3C <code>baggage</code> or a routing header and forwards through the baseline Gateway.</td>
-              </tr>
-              <tr>
-                <td><strong>PostgreSQL and databases</strong></td>
-                <td><code>db_branches</code> ephemeral database pods (<code>empty</code>, <code>schema</code>, or <code>all</code>), plus MySQL, MongoDB, and MSSQL.</td>
-                <td><code>ephemeral-schema</code> (<code>empty</code>, <code>schema</code>, or <code>data</code> with optional <code>seedTables</code>), <code>pg18-reflink</code> (least-privilege roles), and <code>snapshot-clone</code> (full CNPG spec and WAL volume).</td>
-              </tr>
-              <tr>
-                <td><strong>Redis and queues</strong></td>
-                <td>Ephemeral Redis branch and queue splitting for Kafka, SQS, and RabbitMQ.</td>
-                <td>Password-protected, <code>NetworkPolicy</code>-isolated ephemeral Redis (default) for BullMQ, Streams, and Pub/Sub, plus authenticated or TLS-enabled shared Redis.</td>
-              </tr>
-              <tr>
-                <td><strong>East-west routing</strong></td>
-                <td>Privileged <code>mirrord-agent</code> (<code>CAP_NET_ADMIN</code> and <code>CAP_SYS_PTRACE</code>) intercepts sockets on live baseline pods.</td>
-                <td>Cilium, Istio, or Linkerd GAMMA matching W3C <code>baggage</code> (or <code>rewriteServiceUrls</code> without a mesh). No privileged agents on baseline pods.</td>
-              </tr>
-              <tr>
-                <td><strong>Governance and idle cost</strong></td>
-                <td><code>MirrordPolicy</code> CRDs and idle scale-to-zero. Commercial license (mirrord for Teams or Enterprise).</td>
-                <td><code>KladosPolicy</code>, CEL admission, locked <code>ServiceProfile</code> blueprints, stateful hooks, and <code>idleSleepAfter</code>. Apache-2.0 open source.</td>
-              </tr>
-              <tr>
-                <td><strong>Local dev hot reload</strong></td>
-                <td><code>mirrord exec</code> injects <code>LD_PRELOAD</code>/SIP patches locally with a privileged cluster agent.</td>
-                <td><a href="local-dev.html"><code>klados dev</code></a> runs an unprivileged <code>klados-tunnel</code> stub pod (<code>tunnel</code>) or sidecar (<code>sync</code>) over <code>yamux</code>—zero privileges, zero <code>LD_PRELOAD</code>.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <ul>
+          <li><a href="comparison.html#vs-mirrord"><strong>Klados vs. mirrord</strong></a> — zero-privilege Gateway API / GAMMA and <code>klados dev</code> vs. kernel-capability interception, <code>db_branches</code>, queue splitting, and commercial licensing.</li>
+          <li><a href="comparison.html#vs-signadot"><strong>Klados vs. Signadot</strong></a> — self-hosted Apache-2.0 CRDs and turnkey stateful controllers vs. SaaS control plane, DevMesh sidecars, and RouteGroups.</li>
+          <li><a href="comparison.html#vs-vcluster"><strong>Klados vs. vCluster</strong></a> — service-level cluster branching vs. full virtual Kubernetes control planes for CRD/operator PRs.</li>
+          <li><a href="comparison.html#vs-telepresence"><strong>Klados vs. Telepresence</strong></a> — full preview environment platform + zero-<code>sudo</code> <code>klados dev</code> vs. local-to-cluster network tunneling and <code>wiretap</code>.</li>
+        </ul>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">
-        <a class="doc-pager-link" href="index.html">
+        <a class="doc-pager-link" href="comparison.html">
           <span class="doc-pager-label">← Previous</span>
-          <span class="doc-pager-title">Overview &amp; installation</span>
+          <span class="doc-pager-title">Comparison</span>
         </a>
         <a class="doc-pager-link doc-pager-next" href="zero-code.html">
           <span class="doc-pager-label">Next →</span>
@@ -321,7 +285,7 @@ spec:
       <a class="docs-toc-link" href="#mesh-requirements">GAMMA mesh &amp; baggage</a>
       <a class="docs-toc-link" href="#db-redis-why">Why env injection for DB</a>
       <a class="docs-toc-link" href="#safety">Safety &amp; RBAC scope</a>
-      <a class="docs-toc-link" href="#vs-mirrord">Comparison with mirrord</a>
+      <a class="docs-toc-link" href="#vs-mirrord">Comparison with alternatives</a>
     </aside>
   </div>
 

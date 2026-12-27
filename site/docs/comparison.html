@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Comparison: mirrord, Signadot, vCluster &amp; Telepresence — Klados Documentation</title>
+  <meta name="description" content="Accurate architectural and feature comparison of Klados against mirrord, Signadot, vCluster, and Telepresence for Kubernetes preview environments and local development." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+          <a class="sidebar-link active" href="comparison.html">Comparison</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+          <a class="sidebar-link" href="helm-and-manifests.html">Helm &amp; manifest diffs</a>
+          <a class="sidebar-link" href="local-dev.html">Local hot-reload (klados dev)</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+          <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
+          <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link" href="runtimes.html">Overview</a>
+          <a class="sidebar-link" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Getting started</span>
+        <span aria-hidden="true">/</span>
+        <span>Comparison</span>
+      </nav>
+
+      <h1>Klados vs. mirrord, Signadot, vCluster &amp; Telepresence</h1>
+      <p class="docs-lead">
+        An accurate, architecture-first comparison of how Klados stacks up against the four most common tools for Kubernetes preview environments and remote-cluster local development—including where each alternative shines.
+      </p>
+
+      <!-- Architectural paradigms -->
+      <section id="paradigms" class="docs-section">
+        <h2>Three architectural paradigms</h2>
+        <p>
+          Although these five tools often appear in the same evaluation shortlist, they represent three different approaches to Kubernetes isolation:
+        </p>
+        <ol>
+          <li>
+            <strong>Request-level cluster branching (Klados, mirrord, Signadot):</strong>
+            Share a baseline staging cluster and run only the changed services per PR or developer, routing matching traffic via W3C <code>baggage</code> or HTTP headers.
+          </li>
+          <li>
+            <strong>Virtual Kubernetes clusters (vCluster):</strong>
+            Run an isolated virtual Kubernetes control plane (API server, CRDs, RBAC, namespaces) inside a host namespace for each environment.
+          </li>
+          <li>
+            <strong>Local-to-cluster network tunneling (Telepresence):</strong>
+            Bridge a developer's laptop into a remote Kubernetes cluster via a local VPN/TUN daemon (or Docker container) and a traffic agent for local debugging.
+          </li>
+        </ol>
+      </section>
+
+      <!-- Feature comparison matrix -->
+      <section id="matrix" class="docs-section">
+        <h2>Feature comparison matrix</h2>
+        <p>
+          Scroll horizontally on narrower screens to compare all five tools side by side.
+        </p>
+
+        <div class="table-wrap">
+          <table class="comparison-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-klados">Klados</th>
+                <th>mirrord (MetalBear)</th>
+                <th>Signadot</th>
+                <th>vCluster (Loft Labs)</th>
+                <th>Telepresence (CNCF)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Primary focus</strong></td>
+                <td class="col-klados">Full PR preview environments + local hot-reload dev (<code>klados dev</code>)</td>
+                <td>Local cluster-context dev (<code>mirrord exec</code>) + commercial PR previews</td>
+                <td>Request-level PR Sandboxes, RouteGroups &amp; local dev</td>
+                <td>Full virtual Kubernetes clusters per PR / tenant</td>
+                <td>Local-to-cluster debugging &amp; traffic interception</td>
+              </tr>
+              <tr>
+                <td><strong>Isolation model</strong></td>
+                <td class="col-klados">Clones only changed <code>Deployment</code> / <code>StatefulSet</code> workloads in shared namespace</td>
+                <td>Attaches agent to target pod (or <code>copy_target</code> cloned pod) in shared cluster</td>
+                <td>Forks only changed workloads in shared cluster (<code>Sandbox</code>)</td>
+                <td>Separate virtual K8s API server + namespace/workload stack per PR</td>
+                <td>Intercepts or replaces traffic on target workload to laptop</td>
+              </tr>
+              <tr>
+                <td><strong>Baseline pod impact &amp; privileges</strong></td>
+                <td class="col-klados"><span class="pill pill-green">Zero agents on baseline</span><br />Unprivileged distroless <code>klados-tunnel</code> stub pods for <code>klados dev</code></td>
+                <td><span class="pill pill-amber">Elevated capabilities</span><br />Short-lived <code>mirrord-agent</code> on target node (<code>CAP_NET_ADMIN</code>, <code>CAP_SYS_PTRACE</code>, <code>CAP_SYS_ADMIN</code>; subset configurable)</td>
+                <td><span class="pill pill-cyan">DevMesh sidecar</span><br />Mutating webhook injects Go proxy sidecar into baseline pods (or uses Istio / Linkerd)</td>
+                <td><span class="pill pill-green">Isolated host namespace</span><br />No mutation of host workloads; runs virtual control plane + synced pods</td>
+                <td><span class="pill pill-amber">Traffic Agent sidecar</span><br />Mutates target pod with <code>iptables</code> sidecar (or runs node-agent)</td>
+              </tr>
+              <tr>
+                <td><strong>East-west multi-hop routing</strong></td>
+                <td class="col-klados">Standard Gateway API <strong>GAMMA</strong> (Cilium, Istio, Linkerd 2.14+) via W3C <code>baggage</code>, or mesh-free <code>rewriteServiceUrls</code></td>
+                <td>Socket interception via <code>mirrord-agent</code> with W3C <code>baggage</code> — <strong>no service mesh required</strong></td>
+                <td>Built-in <strong>DevMesh</strong> sidecar (no existing mesh needed), <strong>Istio</strong> (classic/Ambient), or <strong>Linkerd</strong> via W3C <code>baggage</code> / routing keys</td>
+                <td>Not request-level; services talk inside the vCluster (can project host services via <code>fromHost</code>)</td>
+                <td>Header-filtered intercepts (<code>--http-header</code>, incl. <code>baggage[...]</code>) on intercepted services</td>
+              </tr>
+              <tr>
+                <td><strong>Shareable URLs &amp; auth / WAF parity</strong></td>
+                <td class="col-klados"><code>klados-proxy</code> terminates <code>*.preview.&lt;domain&gt;</code>, optional forward-auth/SSO/Basic/Bearer, injects <code>baggage</code>, forwards through baseline Gateway</td>
+                <td><code>share-ingress</code> injects W3C <code>baggage</code> and forwards through baseline ingress <em>(Teams/Enterprise)</em></td>
+                <td>Hosted/cluster preview URLs + browser extension injecting routing key <em>(SaaS / Enterprise)</em></td>
+                <td>Host Ingress / Gateway rules per vCluster; separate from baseline Gateway policies</td>
+                <td>Commercial preview URLs in Ambassador / Enterprise; OSS uses headers directly</td>
+              </tr>
+              <tr>
+                <td><strong>Local hot-reload dev</strong></td>
+                <td class="col-klados"><a href="local-dev.html"><code>klados dev</code></a>: <strong><code>tunnel</code></strong> (laptop native via <code>yamux</code> + <code>pods/portforward</code>, env URL rewriting, zero <code>LD_PRELOAD</code>/<code>sudo</code>) &amp; <strong><code>sync</code></strong> (in-cluster <code>fsnotify</code> + debug ports), mixable via <code>klados.yaml</code></td>
+                <td><code>mirrord exec</code>: runs local binary in cluster context via <code>LD_PRELOAD</code> / <code>DYLD_INSERT_LIBRARIES</code> (SIP handling on macOS) / Windows DLL + IDE plugins</td>
+                <td><code>signadot local connect</code>: local tunnel + cluster DNS/routing daemon attaching local process to a Sandbox or RouteGroup</td>
+                <td>None built-in (pair with DevSpace, DevPod, Telepresence, or mirrord)</td>
+                <td><code>telepresence connect</code> + <code>intercept</code> / <code>replace</code> / <code>wiretap</code> / <code>ingest</code>; Root Daemon (<code>sudo</code> TUN/DNS) or <code>--docker</code> mode</td>
+              </tr>
+              <tr>
+                <td><strong>Helm &amp; manifest diffs</strong></td>
+                <td class="col-klados"><span class="pill pill-green">First-class</span><br /><a href="helm-and-manifests.html"><code>klados diff</code></a> / <code>--helm-chart</code> / <code>--manifests</code>: <code>podSpecPatch</code>, new PR workloads, <code>ConfigMap</code>/<code>Service</code>/<code>HTTPRoute</code> diffs; reports unsupported RBAC/CRD/Secret diffs</td>
+                <td>Workload image/config swaps (<code>copy_target</code>); not a Helm chart diffing engine</td>
+                <td>Sandbox <code>customizations</code> (JSON patches &amp; env overrides) on forked workloads; not a Helm chart differ</td>
+                <td><span class="pill pill-green">Full native</span><br />Real Helm / ArgoCD / CRD / RBAC installs inside each virtual cluster</td>
+                <td>None (local workload interception only)</td>
+              </tr>
+              <tr>
+                <td><strong>PostgreSQL &amp; databases</strong></td>
+                <td class="col-klados"><a href="postgres.html"><strong>Native PostgreSQL</strong></a>: <code>ephemeral-schema</code> (<code>empty</code>, <code>schema</code> w/ migration history, <code>data</code> + <code>seedTables</code>), sub-second <code>pg18-reflink</code> CoW, CNPG <code>snapshot-clone</code> (+ WAL). Other DBs via <code>ephemeralServices</code></td>
+                <td><strong>Broad native <code>db_branches</code></strong> <em>(Teams/Enterprise)</em>: Postgres, MySQL, MariaDB, MongoDB, MSSQL, Redis, CockroachDB, ClickHouse, Spanner, DynamoDB, S3, generic</td>
+                <td><strong>Resource Plugins</strong> (declarative provision/teardown workflows passing outputs into sandboxes; BYO DB scripts/operators)</td>
+                <td>Full DBs inside vCluster, or shared host DB via <code>fromHost</code> (BYO schema isolation)</td>
+                <td>None built-in</td>
+              </tr>
+              <tr>
+                <td><strong>Redis, secrets &amp; stateful deps</strong></td>
+                <td class="col-klados"><a href="redis.html"><strong>Native Redis</strong></a> (<code>ephemeral</code> w/ auth + <code>NetworkPolicy</code>, or <code>logical-db</code>), <a href="statefulsets.html"><code>ephemeralServices</code></a> (OpenBao, Vault, MinIO, Redpanda, MongoDB, MySQL, OpenSearch), <a href="vault.html"><strong>native ESO</strong></a>, <code>secretOverrides</code>, <code>StatefulSet</code> cloning, hooks</td>
+                <td>Ephemeral Redis branch + <code>generic</code> branch pods <em>(Teams/Enterprise)</em>; reads target pod secrets/files via agent</td>
+                <td>Declarative <strong>Resource Plugins</strong> (any stateful or cloud dependency) + sandbox env/volume mounts</td>
+                <td>Native Kubernetes <code>StatefulSet</code>, Secrets, and operators inside each vCluster</td>
+                <td><code>ingest</code> / <code>intercept</code> exposes target pod env &amp; volumes locally (shares staging state unless overridden)</td>
+              </tr>
+              <tr>
+                <td><strong>Async queues &amp; message splitting</strong></td>
+                <td class="col-klados">Ephemeral per-preview brokers (<code>ephemeral</code> Redis for BullMQ/Streams/PubSub; <code>ephemeralServices</code> Redpanda/Kafka) or hook-scoped topics. <strong>No</strong> wire-level shared-broker splitting</td>
+                <td><strong>Native Queue Splitting</strong> <em>(Teams/Enterprise)</em> on shared Kafka, SQS, RabbitMQ, GCP Pub/Sub, Azure Service Bus, NATS, Redis Pub/Sub, Temporal, BullMQ</td>
+                <td><strong>Routes API</strong> consumer-side message filtering + per-sandbox consumer groups (Kafka, RabbitMQ; requires producer stamping + consumer integration)</td>
+                <td>Dedicated broker inside vCluster or shared host broker via <code>fromHost</code></td>
+                <td>None (intercepts compete on shared staging queues unless isolated manually)</td>
+              </tr>
+              <tr>
+                <td><strong>Governance &amp; policies</strong></td>
+                <td class="col-klados"><code>KladosPolicy</code> / <code>KladosClusterPolicy</code>, CEL <code>ValidatingAdmissionPolicy</code>, locked <code>ServiceProfile</code> blueprints, default registry allowlists, <code>redactDevEnvKeys</code></td>
+                <td><code>MirrordPolicy</code> / <code>MirrordClusterPolicy</code> <em>(Teams/Enterprise)</em> for targets, queue filters &amp; DB branching</td>
+                <td>SaaS RBAC, cluster policies, SSO/SCIM <em>(Business/Enterprise)</em></td>
+                <td>Kubernetes RBAC + host <code>NetworkPolicy</code> + Platform policies/SSO <em>(Enterprise)</em></td>
+                <td>OSS uses K8s RBAC; centralized intercept RBAC in Ambassador Enterprise</td>
+              </tr>
+              <tr>
+                <td><strong>Idle scale-to-zero &amp; TTL</strong></td>
+                <td class="col-klados">Built-in <code>idleSleepAfter</code> + wake-on-request via <code>klados-proxy</code>, plus TTL &amp; finalizer cleanup</td>
+                <td>Built-in <code>idle_sleep_after_secs</code> + TTL <em>(Teams/Enterprise)</em></td>
+                <td>Sandbox TTL &amp; auto-cleanup</td>
+                <td><strong>Sleep Mode</strong> (auto-sleep/wake) requires commercial <strong>vCluster Platform</strong></td>
+                <td>N/A (ephemeral local session)</td>
+              </tr>
+              <tr>
+                <td><strong>Hosting &amp; licensing</strong></td>
+                <td class="col-klados"><span class="pill pill-green">Apache-2.0 OSS</span><br />100% self-hosted in your cluster</td>
+                <td><span class="pill pill-purple">Commercial for previews</span><br />CLI is MIT OSS; Operator, Previews, DB branching, Queue Splitting &amp; Policies require Teams/Enterprise</td>
+                <td><span class="pill pill-purple">Commercial SaaS</span><br />Free Starter / Business / Enterprise; self-hosted control plane is Enterprise-only</td>
+                <td><span class="pill pill-cyan">OSS core + Pro tier</span><br />Core vCluster is Apache-2.0; Sleep Mode, automated preview UI/templates &amp; SSO are commercial</td>
+                <td><span class="pill pill-green">Apache-2.0 OSS (CNCF)</span><br />Core CLI &amp; Traffic Manager OSS; Enterprise governance/cloud URLs commercial</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Klados vs mirrord -->
+      <section id="vs-mirrord" class="docs-section">
+        <h2>Klados vs. mirrord</h2>
+        <p>
+          Klados and mirrord preview environments share a closely aligned design—keep baseline staging shared, isolate databases and Redis per preview, and use a share-ingress reverse proxy (<code>klados-proxy</code> vs. <code>mirrord-operator-share-ingress</code>) so reviewers get normal subdomain URLs with auth and WAF parity. The core differences lie in <strong>privilege model</strong>, <strong>breadth of database/queue primitives</strong>, <strong>Helm diffing</strong>, and <strong>licensing</strong>:
+        </p>
+        <ul>
+          <li>
+            <strong>Zero-privilege Gateway API / GAMMA vs. kernel-capability interception:</strong>
+            mirrord achieves mesh-free east-west routing by running a short-lived <code>mirrord-agent</code> pod on the target pod's node requesting Linux capabilities (<code>CAP_NET_ADMIN</code>, <code>CAP_NET_RAW</code>, <code>CAP_SYS_PTRACE</code>, <code>CAP_SYS_ADMIN</code>; subsets can be disabled with reduced functionality) and using local syscall interception (<code>LD_PRELOAD</code> / <code>DYLD_INSERT_LIBRARIES</code> + macOS SIP handling / Windows DLL) for <code>mirrord exec</code>. Klados never attaches privileged agents to baseline pods and never uses <code>LD_PRELOAD</code>: it routes via standard Gateway API / GAMMA (or mesh-free <code>rewriteServiceUrls</code>) and runs local dev via an unprivileged distroless <code>klados-tunnel</code> stub pod (or <code>sync</code> sidecar) over <code>pods/portforward</code> + <code>yamux</code>.
+          </li>
+          <li>
+            <strong>Database branching &amp; queue splitting:</strong>
+            mirrord offers a broader built-in <code>db_branches</code> catalog (Postgres, MySQL, MariaDB, MongoDB, MSSQL, Redis, CockroachDB, ClickHouse, Spanner, DynamoDB, S3, generic) and wire-level <strong>Queue Splitting</strong> on shared brokers (Kafka, SQS, RabbitMQ, GCP Pub/Sub, Azure Service Bus, NATS, Redis Pub/Sub, Temporal, BullMQ). Klados goes deep on PostgreSQL (<code>ephemeral-schema</code> with automatic migration history preservation, sub-second <code>pg18-reflink</code> CoW with least-privilege roles, and CNPG <code>snapshot-clone</code> with WAL recovery) and Redis, and covers other stateful services (OpenBao, Vault, MinIO, Redpanda, MongoDB, MySQL, OpenSearch) via composable <code>ephemeralServices</code>, native ESO branching, <code>secretOverrides</code>, <code>StatefulSet</code> cloning, and hooks.
+          </li>
+          <li>
+            <strong>Helm &amp; manifest diffs:</strong>
+            Klados natively diffs PR Helm charts and rendered Kubernetes manifests (<a href="helm-and-manifests.html"><code>klados diff</code> / <code>--helm-chart</code> / <code>--manifests</code></a>) to safely apply <code>PodSpec</code> patches, ConfigMaps, Service ports, <code>HTTPRoute</code> rules, and new PR workloads under strict admission guardrails.
+          </li>
+          <li>
+            <strong>Open source vs. commercial tiers:</strong>
+            mirrord's single-developer CLI is MIT open source, but preview environments, the operator, <code>db_branches</code>, queue splitting, <code>share-ingress</code>, <code>MirrordPolicy</code>, and idle scale-to-zero are commercial (mirrord for Teams / Enterprise). All Klados features are Apache-2.0 open source.
+          </li>
+        </ul>
+      </section>
+
+      <!-- Klados vs Signadot -->
+      <section id="vs-signadot" class="docs-section">
+        <h2>Klados vs. Signadot</h2>
+        <p>
+          Signadot pioneered request-level Kubernetes sandboxes ("fork only what changed, share the baseline"). Klados and Signadot target the same multi-service preview problem with different choices around <strong>hosting model</strong>, <strong>baseline sidecars</strong>, and <strong>built-in stateful controllers</strong>:
+        </p>
+        <ul>
+          <li>
+            <strong>Self-hosted Apache-2.0 CRDs vs. SaaS control plane:</strong>
+            Signadot runs a commercial SaaS control plane (dashboard, API, preview URLs, Smart Tests) connected to an in-cluster operator, metered by monthly sandboxes, devboxes, clusters, and resource plugins (self-hosted control plane is Enterprise-only). Klados runs 100% inside your cluster as Apache-2.0 Kubernetes CRDs with no external control plane and no usage caps.
+          </li>
+          <li>
+            <strong>DevMesh &amp; RouteGroups vs. sidecar-free Gateway API / GAMMA:</strong>
+            Signadot's built-in <strong>DevMesh</strong> injects a lightweight Go destination-side proxy sidecar into baseline pods via mutating webhook so clusters without Istio or Cilium still get request-level routing (it also integrates with Istio classic/Ambient and Linkerd). Signadot also provides <strong>RouteGroups</strong> for composing multiple independent PR sandboxes dynamically and a <strong>Routes API</strong> for shared-broker Kafka/RabbitMQ consumer filtering. Klados never injects sidecars into baseline pods, relying on Gateway API / GAMMA or mesh-free <code>rewriteServiceUrls</code>.
+          </li>
+          <li>
+            <strong>Built-in stateful controllers vs. Resource Plugins:</strong>
+            Signadot handles databases and queues via declarative <strong>Resource Plugins</strong> (custom provision/teardown workflows). Klados combines turnkey stateful controllers (CNPG PostgreSQL branching, ephemeral/leased Redis, native ESO <code>ExternalSecret</code> branching, <code>ephemeralServices</code>, <code>secretOverrides</code>) with <code>preProvision</code>/<code>postTeardown</code> hooks and PR Helm chart diffing.
+          </li>
+        </ul>
+      </section>
+
+      <!-- Klados vs vCluster -->
+      <section id="vs-vcluster" class="docs-section">
+        <h2>Klados vs. vCluster</h2>
+        <p>
+          vCluster and Klados isolate at different layers of Kubernetes—and many platform teams use both across different types of repositories:
+        </p>
+        <ul>
+          <li>
+            <strong>Virtual control plane vs. service-level branching:</strong>
+            vCluster spins up a virtual Kubernetes control plane (API server, datastore, syncer) inside a host namespace per environment, whereas Klados keeps one staging cluster and clones only the modified <code>Deployment</code> / <code>StatefulSet</code> workloads.
+          </li>
+          <li>
+            <strong>Per-PR footprint &amp; shared staging services:</strong>
+            In a 30-service architecture where a PR modifies 1 service, Klados clones 1 Deployment (plus its DB/Redis branch) and routes seamlessly to the 29 live staging services. With vCluster, you normally deploy the app's Helm/ArgoCD stack inside each virtual cluster (or manually replicate specific host services via <code>networking.replicateServices.fromHost</code>), without request-level W3C <code>baggage</code> routing across shared microservices.
+          </li>
+          <li>
+            <strong>Where vCluster wins decisively—CRD, RBAC &amp; operator PRs:</strong>
+            Klados intentionally blocks PR manifest diffs that change <code>CRD</code>s, RBAC (<code>Role</code>/<code>ClusterRole</code>/<code>RoleBinding</code>), <code>ServiceAccount</code>s, or cluster-scoped operators. vCluster gives every PR a genuine Kubernetes API server so breaking CRD upgrades, custom controllers, admission webhooks, and full platform Helm stacks can be tested safely.
+          </li>
+          <li>
+            <strong>Included OSS capabilities:</strong>
+            Core vCluster is Apache-2.0 OSS, while <strong>Sleep Mode (auto-sleep/wake)</strong>, automated preview templates/UI, SSO, and enterprise snapshot/external-DB options require commercial <strong>vCluster Platform</strong>. Klados includes idle scale-to-zero, PostgreSQL/Redis/ESO branching, and <code>klados dev</code> hot reload in Apache-2.0 OSS.
+          </li>
+        </ul>
+      </section>
+
+      <!-- Klados vs Telepresence -->
+      <section id="vs-telepresence" class="docs-section">
+        <h2>Klados vs. Telepresence</h2>
+        <p>
+          Telepresence (a CNCF Sandbox project) overlaps with <a href="local-dev.html"><code>klados dev</code></a> for local-to-cluster development, but it is not a PR preview environment operator:
+        </p>
+        <ul>
+          <li>
+            <strong>Local debugging tool vs. preview environment platform:</strong>
+            Telepresence connects your laptop to a cluster via <code>telepresence connect</code> and supports <code>intercept</code> (with OSS <code>--http-header</code> and <code>baggage[...]</code> filtering), <code>replace</code>, <code>wiretap</code> (non-destructive traffic mirroring), and <code>ingest</code>. It does not provision in-cluster PR previews, isolated PostgreSQL/Redis/OpenBao/MinIO/ESO state, Helm chart diffs, OSS shareable preview subdomains, TTL/idle scale-to-zero, or <code>ServiceProfile</code>/<code>KladosPolicy</code> guardrails.
+          </li>
+          <li>
+            <strong>Zero-<code>sudo</code> tunnel/sync vs. Root Daemon &amp; Traffic Agent:</strong>
+            Telepresence injects a <strong>Traffic Agent</strong> sidecar (with <code>iptables</code> rules) into baseline pods (or runs a node-agent) and uses a privileged local <strong>Root Daemon</strong> (virtual network interface / TUN + DNS) requiring <code>sudo</code>, which can conflict with corporate VPNs unless you run <code>telepresence connect --docker</code>. <code>klados dev</code> requires zero <code>sudo</code>, zero TUN devices, and zero sidecars on baseline pods—using unprivileged <code>klados-tunnel</code> stub pods over <code>pods/portforward</code> + <code>yamux</code> (or in-cluster <code>sync</code> mode) wired to your own isolated preview database and Redis.
+          </li>
+          <li>
+            <strong>Where Telepresence shines:</strong>
+            Transparent OS-level cluster DNS from your laptop (<code>curl http://svc.staging.svc</code>), Docker-isolated networking (<code>--docker</code>), and non-destructive traffic mirroring (<code>telepresence wiretap</code>) when you don't need full preview environments or database isolation.
+          </li>
+        </ul>
+      </section>
+
+      <!-- When to choose -->
+      <section id="when-to-choose" class="docs-section">
+        <h2>Which tool should you choose?</h2>
+        <div class="callout">
+          <strong>Choose Klados</strong> when you want <strong>100% Apache-2.0 open-source, self-hosted</strong> multi-service PR previews <em>and</em> local hot reload (<code>klados dev</code>) on a shared staging cluster—with zero privileged agents on baseline pods, Gateway API / GAMMA (or mesh-free <code>rewriteServiceUrls</code>), turnkey PostgreSQL/Redis/ESO/Vault/MinIO isolation, PR Helm/manifest diffing, idle scale-to-zero, and strict <code>ServiceProfile</code>/<code>KladosPolicy</code> governance.
+        </div>
+        <div class="callout callout-cyan">
+          <strong>Choose mirrord</strong> when you have budget for mirrord for Teams/Enterprise and specifically need mesh-free socket interception without app propagation, <strong>wire-level Queue Splitting</strong> on shared Kafka/SQS/RabbitMQ/PubSub brokers, or turnkey automated <code>db_branches</code> for MySQL, MongoDB, MSSQL, ClickHouse, DynamoDB, or Spanner.
+        </div>
+        <div class="callout callout-cyan">
+          <strong>Choose Signadot</strong> when you want a <strong>managed SaaS control plane</strong> with hosted dashboards and Smart Tests, need <strong>RouteGroups</strong> to compose multiple independent PR sandboxes dynamically, or want DevMesh sidecars + Routes API consumer filtering for shared Kafka/RabbitMQ clusters.
+        </div>
+        <div class="callout callout-amber">
+          <strong>Choose vCluster</strong> when PRs modify <strong>CRDs, cluster-scoped operators, AdmissionWebhooks, RBAC, or full Helm/ArgoCD platform stacks</strong> that need a real isolated Kubernetes API server. <em>(Pairing vCluster for infra/operator repos with Klados for app microservice repos is a common pattern.)</em>
+        </div>
+        <div class="callout callout-amber">
+          <strong>Choose Telepresence</strong> when you only need a lightweight CNCF OSS <strong>local-to-cluster network tunnel</strong> with transparent cluster DNS, <code>--docker</code> mode, or non-destructive <strong><code>wiretap</code></strong> mirroring—without PR preview environments or per-developer database branching.
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="index.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Overview &amp; installation</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="architecture.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">Architecture &amp; routing</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#paradigms">Three paradigms</a>
+      <a class="docs-toc-link" href="#matrix">Feature matrix</a>
+      <a class="docs-toc-link" href="#vs-mirrord">vs. mirrord</a>
+      <a class="docs-toc-link" href="#vs-signadot">vs. Signadot</a>
+      <a class="docs-toc-link" href="#vs-vcluster">vs. vCluster</a>
+      <a class="docs-toc-link" href="#vs-telepresence">vs. Telepresence</a>
+      <a class="docs-toc-link" href="#when-to-choose">Which to choose</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

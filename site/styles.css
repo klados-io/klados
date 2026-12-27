@@ -1355,6 +1355,25 @@ th {
 
 tr:last-child td { border-bottom: none; }
 
+.comparison-table {
+  min-width: 920px;
+  font-size: 0.86rem;
+}
+
+.comparison-table th,
+.comparison-table td {
+  padding: 11px 13px;
+}
+
+.comparison-table th.col-klados {
+  background: var(--jade-soft);
+  color: var(--ink);
+}
+
+.comparison-table td.col-klados {
+  background: rgba(45, 212, 160, 0.05);
+}
+
 .callout {
   border-left: 3.5px solid var(--jade);
   background: var(--surface);

@@ -68,6 +68,7 @@ Full multi-page docs and live simulator are available at **[klados.io/docs/](htt
 
 In-repo Markdown guides:
 
+- [Comparison: mirrord, Signadot, vCluster & Telepresence](docs/comparison.md)
 - [Architecture, `klados-proxy`, `ServiceProfile` & GAMMA Mesh](docs/architecture.md)
 - [Local Hot-Reload Development (`klados dev`)](docs/local-dev.md)
 - [Helm Chart & Manifest Diff Support](docs/helm-and-manifests.md)
