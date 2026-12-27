@@ -51,6 +51,10 @@ func kubeAPI(t *testing.T) *rest.Config {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("sendInitialEvents") != "" { // no WatchList support: the client falls back to a list
+			http.Error(w, "sendInitialEvents is not supported", http.StatusUnprocessableEntity)
+			return
+		}
 		if r.URL.Query().Get("watch") != "" {
 			w.WriteHeader(http.StatusOK)
 			w.(http.Flusher).Flush()

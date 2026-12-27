@@ -902,3 +902,15 @@ func TestManifestDiffWorkloadsResolveThroughTheirProfile(t *testing.T) {
 		t.Fatal("custom volumes on a workload entry must count as custom volumes")
 	}
 }
+
+// Copies are made from typed objects, so a source newer than the Kubernetes libraries would be dropped.
+func TestCloneKeepsPodCertificateSource(t *testing.T) {
+	var deploy appsv1.Deployment
+	raw := `{"spec":{"template":{"spec":{"volumes":[{"name":"client","projected":{"sources":[{"podCertificate":{"signerName":"example.com/s","keyType":"ED25519","credentialBundlePath":"b.pem"}}]}}]}}}}`
+	if err := json.Unmarshal([]byte(raw), &deploy); err != nil {
+		t.Fatal(err)
+	}
+	if deploy.Spec.Template.Spec.Volumes[0].Projected.Sources[0].PodCertificate == nil {
+		t.Fatal("podCertificate source was dropped")
+	}
+}
