@@ -80,7 +80,7 @@ func resolveProfiles(
 		ProfileEphemeralServiceNames: make(map[string]struct{}),
 	}
 
-	if preview.Spec.Hooks != nil && (len(preview.Spec.Hooks.PreProvision) > 0 || len(preview.Spec.Hooks.PostTeardown) > 0) {
+	if preview.Spec.Hooks != nil && (len(preview.Spec.Hooks.PreProvision) > 0 || len(preview.Spec.Hooks.PostReady) > 0 || len(preview.Spec.Hooks.PostTeardown) > 0) {
 		resolved.CallerHadCustomHooks = true
 	}
 	if len(preview.Spec.VolumeOverrides) > 0 {
@@ -134,6 +134,21 @@ func resolveProfiles(
 
 		profile := &previewv1alpha1.ServiceProfile{}
 		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: profileName}, profile)
+		forNewWorkload := false
+		if apierrors.IsNotFound(err) {
+			defaultProfile, polErr := newWorkloadProfileFor(ctx, c, preview, callerSvc)
+			if polErr != nil && !forTeardown {
+				return nil, "PolicyError", polErr
+			}
+			if defaultProfile != "" {
+				forNewWorkload = true
+				profileName = defaultProfile
+				err = c.Get(ctx, types.NamespacedName{Namespace: ns, Name: profileName}, profile)
+				if apierrors.IsNotFound(err) && !forTeardown {
+					return nil, "ProfileNotFound", fmt.Errorf("newWorkloadProfile: ServiceProfile %s/%s not found", ns, profileName)
+				}
+			}
+		}
 		if err != nil {
 			// Fail CLOSED on RBAC (IsForbidden); only tolerate NotFound or unregistered CRD.
 			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
@@ -180,6 +195,9 @@ func resolveProfiles(
 		workloads := profile.Spec.Workloads
 		if len(workloads) == 0 {
 			workloads = []previewv1alpha1.ServiceProfileWorkload{{TargetService: callerSvc.TargetService}}
+		}
+		if forNewWorkload {
+			workloads = []previewv1alpha1.ServiceProfileWorkload{newWorkloadEntry(profile, callerSvc.TargetService)}
 		}
 		locked := profile.Spec.IsLockOverrides()
 		expandedTargetNames := make([]string, 0, len(workloads))
@@ -253,6 +271,9 @@ func resolveProfiles(
 		if profile.Spec.Hooks != nil {
 			for _, h := range profile.Spec.Hooks.PreProvision {
 				resolved.ProfileHookNames["pre:"+h.Name] = struct{}{}
+			}
+			for _, h := range profile.Spec.Hooks.PostReady {
+				resolved.ProfileHookNames["ready:"+h.Name] = struct{}{}
 			}
 			for _, h := range profile.Spec.Hooks.PostTeardown {
 				resolved.ProfileHookNames["post:"+h.Name] = struct{}{}
@@ -418,6 +439,7 @@ func withWorkloadEntry(svc previewv1alpha1.ServiceOverride, entry previewv1alpha
 		out.Manifest = svc.Manifest
 	}
 	out.MeshRouting = out.MeshRouting || svc.MeshRouting
+	out.HostEnvVars = mergeUniqueStrings(svc.HostEnvVars, out.HostEnvVars)
 	out.EnvOverrides = append(append([]previewv1alpha1.EnvVarOverride(nil), svc.EnvOverrides...), out.EnvOverrides...)
 	out.VolumeOverrides = mergeVolumeOverrides(svc.VolumeOverrides, out.VolumeOverrides)
 	out.ConfigMapOverrides = mergeConfigMapOverrides(svc.ConfigMapOverrides, out.ConfigMapOverrides)
@@ -501,6 +523,8 @@ func mergeServiceWithProfileWorkload(
 	if pw.Dev != nil && out.Dev.IsEnabled() {
 		out.Dev = mergeServiceDevSpec(out.Dev, pw.Dev, locked)
 	}
+
+	out.HostEnvVars = mergeUniqueStrings(caller.HostEnvVars, pw.HostEnvVars)
 
 	// Merge EnvOverrides, VolumeOverrides, ConfigMapOverrides, and Containers.
 	// When locked=true, profile entries come LAST so they override/enforce over caller entries.
@@ -632,6 +656,13 @@ func mergePostgresSpecs(existing, profilePG *previewv1alpha1.PostgresSpec, targe
 		}
 	}
 
+	if profilePG.Storage != nil && (locked || out.Storage == nil) {
+		out.Storage = profilePG.Storage.DeepCopy()
+	}
+	if profilePG.TLS != nil && (locked || out.TLS == nil) {
+		out.TLS = profilePG.TLS.DeepCopy()
+	}
+
 	// Normalize existing databases list before merging profile databases.
 	existingDBs := out.EffectiveDatabases()
 	idxByKey := make(map[string]int, len(existingDBs))
@@ -738,7 +769,8 @@ func mergeHooksSpecs(callerHooks, profileHooks *previewv1alpha1.HooksSpec, locke
 		return dst
 	}
 
-	// Profile preProvision always runs first (and cannot be shadowed by a same-named caller hook).
+	// Profile preProvision and postReady always run first (and cannot be shadowed by a same-named caller hook).
+	out.PostReady = appendUnique(append([]previewv1alpha1.HookJobSpec(nil), profileHooks.PostReady...), out.PostReady)
 	out.PreProvision = appendUnique(append([]previewv1alpha1.HookJobSpec(nil), profileHooks.PreProvision...), out.PreProvision)
 
 	if locked {

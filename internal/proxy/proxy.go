@@ -406,6 +406,15 @@ func (h *Handler) touchActivity(ctx context.Context, preview *previewv1alpha1.Pr
 	return nil
 }
 
+func runsPostReadyHooks(p *previewv1alpha1.PreviewEnvironment) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == "Ready" {
+			return c.Status == "False" && c.Reason == "HooksRunning"
+		}
+	}
+	return false
+}
+
 func (h *Handler) waitUntilReady(ctx context.Context, key types.NamespacedName) error {
 	waitCtx, cancel := context.WithTimeout(ctx, h.Cfg.WakeTimeout)
 	defer cancel()
@@ -418,6 +427,10 @@ func (h *Handler) waitUntilReady(ctx context.Context, key types.NamespacedName) 
 			return err
 		}
 		if latest.Status.Phase == previewv1alpha1.PhaseReady && !latest.Status.Sleeping {
+			return nil
+		}
+		// The workloads already serve traffic while postReady hooks run, and those hooks may call them.
+		if runsPostReadyHooks(latest) {
 			return nil
 		}
 		if latest.Status.Phase == previewv1alpha1.PhaseFailed {

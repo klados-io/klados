@@ -192,6 +192,13 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.failPreview(ctx, preview, "InvalidSpec", fmt.Sprintf("invalid failFast.imagePullTimeout: %v", pullErr))
 	}
 
+	// 3c. Leave out services that policy refuses, when the preview asks for that.
+	r.skipRefusedServices(ctx, preview)
+	if n := len(preview.Status.SkippedServices); n > 0 && len(preview.Spec.Services) == 0 {
+		return r.failPreview(ctx, preview, "AllServicesSkipped", fmt.Sprintf("policy refused all %d service(s); first: %s", n, preview.Status.SkippedServices[0].Message))
+	}
+	effectiveSpec := preview.Spec
+
 	// 4. Resolve platform-owned ServiceProfiles (expanding logical apps -> workloads, locked overrides, DBs, Redis, hooks).
 	resolved, profReason, profErr := resolvePreviewWithProfiles(ctx, r.Client, preview)
 	if profErr != nil {
@@ -592,12 +599,16 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	)
 
 	// 9d. Forget setup hooks of removed services so they run again if the service is added back (L12).
-	var currentPreHooks []previewv1alpha1.HookJobSpec
+	var currentPreHooks, currentReadyHooks []previewv1alpha1.HookJobSpec
 	if resolved.Hooks != nil {
 		currentPreHooks = resolved.Hooks.PreProvision
+		currentReadyHooks = resolved.Hooks.PostReady
 	}
-	if err := forgetRemovedPreProvisionHooks(ctx, r.Client, preview, currentPreHooks, resolved.ProfileHookNames); err != nil {
+	if err := forgetRemovedHooks(ctx, r.Client, preview, "pre", currentPreHooks, resolved.ProfileHookNames); err != nil {
 		return ctrl.Result{}, fmt.Errorf("forget removed preProvision hooks: %w", err)
+	}
+	if err := forgetRemovedHooks(ctx, r.Client, preview, "ready", currentReadyHooks, resolved.ProfileHookNames); err != nil {
+		return ctrl.Result{}, fmt.Errorf("forget removed postReady hooks: %w", err)
 	}
 
 	// 9e. A service that was removed and added back may still have its cleanup running. Let it finish,
@@ -846,6 +857,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if err := r.Status().Update(ctx, preview); err != nil {
 			return ctrl.Result{}, err
 		}
+		preview.Spec = effectiveSpec // the update brought back the services that were skipped
 		deleteSpecificHookJobs(ctx, r.Client, preview, "post", staleSpecs)
 	}
 
@@ -960,8 +972,32 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 	}
 
-	preview.Status.Phase = previewv1alpha1.PhaseReady
 	setCondition(preview, "WorkloadReady", "True", "Ready", fmt.Sprintf("All %d preview workload(s) available", len(services)))
+
+	// 15. Run postReady hooks against the running workloads before reporting the preview as Ready.
+	if len(currentReadyHooks) > 0 {
+		hooksDone, _, newlyCompleted, hookMsg, hookErr := reconcileHooks(
+			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "ready",
+			currentReadyHooks, hasSecret, preview.Status.CompletedHooks, pvcEnvs, resolved.ProfileHookNames,
+		)
+		preview.Status.CompletedHooks = mergeUniqueStrings(preview.Status.CompletedHooks, newlyCompleted)
+		if hookErr != nil {
+			setCondition(preview, "HooksReady", "False", "PostReadyFailed", hookErr.Error())
+			return r.failPreview(ctx, preview, "HookError", hookErr.Error())
+		}
+		if !hooksDone {
+			preview.Status.Phase = previewv1alpha1.PhaseProvisioning
+			setCondition(preview, "HooksReady", "False", "Running", hookMsg)
+			setCondition(preview, "Ready", "False", "HooksRunning", hookMsg)
+			if err := r.Status().Update(ctx, preview); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+		setCondition(preview, "HooksReady", "True", "Completed", hookMsg)
+	}
+
+	preview.Status.Phase = previewv1alpha1.PhaseReady
 	setCondition(preview, "Ready", "True", "Ready", "PreviewEnvironment is ready")
 	if err := r.Status().Update(ctx, preview); err != nil {
 		return ctrl.Result{}, err
@@ -1016,6 +1052,8 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		previewPhaseTransitionsTotal.WithLabelValues(preview.Namespace, string(previewv1alpha1.PhaseTerminating)).Inc()
 		r.recordEvent(preview, corev1.EventTypeNormal, "Terminating", "Tearing down PreviewEnvironment resources")
 	}
+
+	dropSkippedServices(preview)
 
 	// Resolve profiles in teardown-safe mode (ignoring caller policy/image validation errors)
 	// so profile-attached postTeardown hooks & Postgres/Redis always tear down cleanly.

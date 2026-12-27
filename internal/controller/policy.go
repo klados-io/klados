@@ -94,33 +94,48 @@ func (p *PolicyConfig) ResolveDevPolicy(
 	}
 
 	if c != nil && preview != nil {
-		clusterPols := &previewv1alpha1.KladosClusterPolicyList{}
-		if err := c.List(ctx, clusterPols); err == nil {
-			for i := range clusterPols.Items {
-				applySpec(clusterPols.Items[i].Spec)
-			}
-		} else if !isPolicyCRDUnavailable(err) {
-			return res, fmt.Errorf("list KladosClusterPolicies: %w", err)
+		specs, err := listPolicySpecs(ctx, c, preview)
+		if err != nil {
+			return res, err
 		}
-
-		policyNamespaces := []string{preview.Namespace}
-		if preview.Spec.BaseNamespace != "" && preview.Spec.BaseNamespace != preview.Namespace {
-			policyNamespaces = append(policyNamespaces, preview.Spec.BaseNamespace)
-		}
-		for _, pns := range policyNamespaces {
-			nsPols := &previewv1alpha1.KladosPolicyList{}
-			if err := c.List(ctx, nsPols, client.InNamespace(pns)); err == nil {
-				for i := range nsPols.Items {
-					applySpec(nsPols.Items[i].Spec)
-				}
-			} else if !isPolicyCRDUnavailable(err) {
-				return res, fmt.Errorf("list KladosPolicies in %s: %w", pns, err)
-			}
+		for _, spec := range specs {
+			applySpec(spec)
 		}
 	}
 
 	res.RedactDevEnvKeys = mergeUniqueStrings(nil, res.RedactDevEnvKeys)
 	return res, nil
+}
+
+// listPolicySpecs returns the specs of all KladosClusterPolicies, followed by the KladosPolicies in the
+// preview's namespace and baseNamespace. It fails CLOSED on RBAC (IsForbidden) or API errors and only
+// tolerates missing CRD registration.
+func listPolicySpecs(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) ([]previewv1alpha1.KladosPolicySpec, error) {
+	var specs []previewv1alpha1.KladosPolicySpec
+	clusterPols := &previewv1alpha1.KladosClusterPolicyList{}
+	if err := c.List(ctx, clusterPols); err == nil {
+		for i := range clusterPols.Items {
+			specs = append(specs, clusterPols.Items[i].Spec)
+		}
+	} else if !isPolicyCRDUnavailable(err) {
+		return nil, fmt.Errorf("list KladosClusterPolicies: %w", err)
+	}
+
+	policyNamespaces := []string{preview.Namespace}
+	if preview.Spec.BaseNamespace != "" && preview.Spec.BaseNamespace != preview.Namespace {
+		policyNamespaces = append(policyNamespaces, preview.Spec.BaseNamespace)
+	}
+	for _, pns := range policyNamespaces {
+		nsPols := &previewv1alpha1.KladosPolicyList{}
+		if err := c.List(ctx, nsPols, client.InNamespace(pns)); err == nil {
+			for i := range nsPols.Items {
+				specs = append(specs, nsPols.Items[i].Spec)
+			}
+		} else if !isPolicyCRDUnavailable(err) {
+			return nil, fmt.Errorf("list KladosPolicies in %s: %w", pns, err)
+		}
+	}
+	return specs, nil
 }
 
 // Validate checks a PreviewEnvironment (and its resolved profiles) against static PolicyConfig,
@@ -162,30 +177,11 @@ func (p *PolicyConfig) ValidateResolved(
 	}
 
 	if c != nil {
-		// Fail CLOSED on RBAC (IsForbidden) or API errors; only tolerate missing CRD registration.
-		clusterPols := &previewv1alpha1.KladosClusterPolicyList{}
-		if err := c.List(ctx, clusterPols); err == nil {
-			for i := range clusterPols.Items {
-				policies = append(policies, clusterPols.Items[i].Spec)
-			}
-		} else if !isPolicyCRDUnavailable(err) {
-			return "PolicyError", fmt.Errorf("list KladosClusterPolicies: %w", err)
+		specs, err := listPolicySpecs(ctx, c, preview)
+		if err != nil {
+			return "PolicyError", err
 		}
-
-		policyNamespaces := []string{preview.Namespace}
-		if preview.Spec.BaseNamespace != "" && preview.Spec.BaseNamespace != preview.Namespace {
-			policyNamespaces = append(policyNamespaces, preview.Spec.BaseNamespace)
-		}
-		for _, pns := range policyNamespaces {
-			nsPols := &previewv1alpha1.KladosPolicyList{}
-			if err := c.List(ctx, nsPols, client.InNamespace(pns)); err == nil {
-				for i := range nsPols.Items {
-					policies = append(policies, nsPols.Items[i].Spec)
-				}
-			} else if !isPolicyCRDUnavailable(err) {
-				return "PolicyError", fmt.Errorf("list KladosPolicies in %s: %w", pns, err)
-			}
-		}
+		policies = append(policies, specs...)
 	}
 
 	services := preview.EffectiveServices()
@@ -199,6 +195,11 @@ func (p *PolicyConfig) ValidateResolved(
 		for _, h := range preview.Spec.Hooks.PreProvision {
 			if strings.TrimSpace(h.ServiceAccountName) != "" || h.TokenAudience != "" {
 				return "HookServiceAccountDenied", fmt.Errorf("caller preProvision hook %q cannot specify serviceAccountName or tokenAudience (define privileged hooks in a ServiceProfile)", h.Name)
+			}
+		}
+		for _, h := range preview.Spec.Hooks.PostReady {
+			if strings.TrimSpace(h.ServiceAccountName) != "" || h.TokenAudience != "" {
+				return "HookServiceAccountDenied", fmt.Errorf("caller postReady hook %q cannot specify serviceAccountName or tokenAudience (define privileged hooks in a ServiceProfile)", h.Name)
 			}
 		}
 		for _, h := range preview.Spec.Hooks.PostTeardown {
@@ -269,6 +270,10 @@ func (p *PolicyConfig) ValidateResolved(
 	}
 
 	// Evaluate every policy rule with most-restrictive-wins semantics.
+	var imageEnvVars []string
+	for _, pol := range policies {
+		imageEnvVars = append(imageEnvVars, pol.ImageEnvVars...)
+	}
 	var maxPreviewsLimit int
 	for _, pol := range policies {
 		// RequireServiceProfile check.
@@ -335,6 +340,9 @@ func (p *PolicyConfig) ValidateResolved(
 			AllowedImageRegistries: pol.AllowedImageRegistries,
 			AllowedServices:        pol.AllowedServices,
 			DeniedServices:         pol.DeniedServices,
+		}
+		if err := validateImageEnvVars(preview, imageEnvVars, checker); err != nil {
+			return "ImageNotAllowed", err
 		}
 		for _, svc := range services {
 			if !checker.isServiceAllowed(preview.Spec.BaseNamespace, svc.TargetService) {
@@ -420,6 +428,11 @@ func (p *PolicyConfig) ValidateResolved(
 			for _, h := range hooks.PreProvision {
 				if !checker.isImageAllowed(h.Image) {
 					return "ImageNotAllowed", fmt.Errorf("preProvision hook %q image %q is not in allowed registries %v", h.Name, h.Image, pol.AllowedImageRegistries)
+				}
+			}
+			for _, h := range hooks.PostReady {
+				if !checker.isImageAllowed(h.Image) {
+					return "ImageNotAllowed", fmt.Errorf("postReady hook %q image %q is not in allowed registries %v", h.Name, h.Image, pol.AllowedImageRegistries)
 				}
 			}
 			for _, h := range hooks.PostTeardown {
@@ -630,6 +643,9 @@ func validateCallerProtectedSecrets(preview *previewv1alpha1.PreviewEnvironment)
 		if r, err := checkHooks(preview.Spec.Hooks.PreProvision, "preProvision"); err != nil {
 			return r, err
 		}
+		if r, err := checkHooks(preview.Spec.Hooks.PostReady, "postReady"); err != nil {
+			return r, err
+		}
 		if r, err := checkHooks(preview.Spec.Hooks.PostTeardown, "postTeardown"); err != nil {
 			return r, err
 		}
@@ -711,7 +727,7 @@ func validateNoCallerSecretRefs(preview *previewv1alpha1.PreviewEnvironment) (st
 		return "CallerSecretRefDenied", fmt.Errorf("KladosPolicy forbids caller spec.redis.authSecretRef %q (define in ServiceProfile)", preview.Spec.Redis.AuthSecretRef.Name)
 	}
 	if preview.Spec.Hooks != nil {
-		for _, list := range [][]previewv1alpha1.HookJobSpec{preview.Spec.Hooks.PreProvision, preview.Spec.Hooks.PostTeardown} {
+		for _, list := range [][]previewv1alpha1.HookJobSpec{preview.Spec.Hooks.PreProvision, preview.Spec.Hooks.PostReady, preview.Spec.Hooks.PostTeardown} {
 			for _, h := range list {
 				if s := hasEnvSecret(h.Env); s != "" {
 					return "CallerSecretRefDenied", fmt.Errorf("KladosPolicy forbids caller secretKeyRef %q in hook %q", s, h.Name)

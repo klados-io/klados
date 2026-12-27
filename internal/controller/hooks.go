@@ -270,13 +270,13 @@ func matchHookCompletionName(rest string, active map[string]struct{}) bool {
 	return false
 }
 
-// isActivePreCompletionKey reports whether a preProvision completion key still matches an active
+// isActiveCompletionKey reports whether a completion key of phase ("pre" or "ready") still matches an active
 // hook of the same origin (caller vs profile), supporting colons inside hook names (e.g. "db:seed").
-func isActivePreCompletionKey(key string, activeCaller, activeProfile map[string]struct{}) bool {
-	if !strings.HasPrefix(key, "pre:") {
+func isActiveCompletionKey(phase, key string, activeCaller, activeProfile map[string]struct{}) bool {
+	rest, ok := strings.CutPrefix(key, phase+":")
+	if !ok {
 		return true
 	}
-	rest := strings.TrimPrefix(key, "pre:")
 	if strings.HasPrefix(rest, "profile:") {
 		// Only treat as a caller hook if a caller hook literally starts with "profile:" and matches.
 		if matchHookCompletionName(rest, activeCaller) {
@@ -287,20 +287,21 @@ func isActivePreCompletionKey(key string, activeCaller, activeProfile map[string
 	return matchHookCompletionName(rest, activeCaller)
 }
 
-// forgetRemovedPreProvisionHooks drops the completion keys and Jobs of preProvision hooks that no longer
+// forgetRemovedHooks drops the completion keys and Jobs of a phase's ("pre" or "ready") hooks that no longer
 // apply, so they run again if their service is added back (L12) and so caller hooks cannot suppress
 // same-named ServiceProfile hooks added later (S10).
-func forgetRemovedPreProvisionHooks(
+func forgetRemovedHooks(
 	ctx context.Context,
 	c client.Client,
 	preview *previewv1alpha1.PreviewEnvironment,
+	hookPhase string,
 	current []previewv1alpha1.HookJobSpec,
 	profileHookNames map[string]struct{},
 ) error {
 	activeCaller := make(map[string]struct{}, len(current))
 	activeProfile := make(map[string]struct{}, len(current))
 	for _, h := range current {
-		if _, isProf := profileHookNames["pre:"+h.Name]; isProf {
+		if _, isProf := profileHookNames[hookPhase+":"+h.Name]; isProf {
 			activeProfile[h.Name] = struct{}{}
 		} else {
 			activeCaller[h.Name] = struct{}{}
@@ -308,7 +309,7 @@ func forgetRemovedPreProvisionHooks(
 	}
 	kept := make([]string, 0, len(preview.Status.CompletedHooks))
 	for _, key := range preview.Status.CompletedHooks {
-		if !isActivePreCompletionKey(key, activeCaller, activeProfile) {
+		if !isActiveCompletionKey(hookPhase, key, activeCaller, activeProfile) {
 			continue
 		}
 		kept = append(kept, key)
@@ -324,7 +325,7 @@ func forgetRemovedPreProvisionHooks(
 	bg := metav1.DeletePropagationBackground
 	for i := range jobs.Items {
 		phase, name := hookJobIdentity(&jobs.Items[i])
-		if phase != "pre" {
+		if phase != hookPhase {
 			continue
 		}
 		if hookJobIsProfile(&jobs.Items[i]) {

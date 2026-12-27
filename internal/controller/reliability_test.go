@@ -6,11 +6,13 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
@@ -158,5 +160,39 @@ func TestFailFastLimits(t *testing.T) {
 		if got.Fatal != tc.want.Fatal || got.NoCapacity != tc.want.NoCapacity || !strings.Contains(got.Message, tc.text) {
 			t.Errorf("%s restarts=%d pull=%s: got %+v", tc.service, tc.maxRestarts, tc.pullTimeout, got)
 		}
+	}
+}
+
+func TestPostReadyHookRunsAfterWorkloadsAndHoldsBackReady(t *testing.T) {
+	ctx := context.Background()
+	f := newHookFixture(t)
+	p := f.preview()
+	p.Spec.Hooks = &previewv1alpha1.HooksSpec{PostReady: []previewv1alpha1.HookJobSpec{{Name: "seed", Image: "caller:1"}}}
+	if err := f.c.Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	f.expectRan("workloads not ready", "pre:platform:1")
+
+	deploys := &appsv1.DeploymentList{}
+	if err := f.c.List(ctx, deploys, client.MatchingLabels(previewEnvLabels("mr-1"))); err != nil {
+		t.Fatal(err)
+	}
+	for i := range deploys.Items {
+		d := &deploys.Items[i]
+		d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		if err := f.c.Status().Update(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.reconcile()
+	f.reconcile()
+	if p := f.preview(); p.Status.Phase == previewv1alpha1.PhaseReady || condition(p, "Ready").Reason != "HooksRunning" {
+		t.Fatalf("preview is %s (%+v) while postReady still runs", p.Status.Phase, condition(p, "Ready"))
+	}
+	f.settle()
+	f.expectRan("workloads ready", "ready:caller:1")
+	if p := f.preview(); p.Status.Phase != previewv1alpha1.PhaseReady {
+		t.Fatalf("phase %s after postReady finished", p.Status.Phase)
 	}
 }

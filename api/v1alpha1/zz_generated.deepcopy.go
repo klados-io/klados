@@ -1649,3 +1649,13 @@ func (in *PostgresStorageSpec) DeepCopy() *PostgresStorageSpec {
 	in.DeepCopyInto(out)
 	return out
 }
+
+// DeepCopy creates a new PostgresTLSSpec.
+func (in *PostgresTLSSpec) DeepCopy() *PostgresTLSSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(PostgresTLSSpec)
+	*out = *in
+	return out
+}
