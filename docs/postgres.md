@@ -33,6 +33,37 @@ spec:
         services: ["insights"]
 ```
 
+### Keep the data in a volume
+
+By default, the data lives in the pod, and Klados creates the databases again when the pod restarts. Set `storage` to keep it in a volume that lives as long as the preview:
+
+```yaml
+spec:
+  idleSleepAfter: 30m
+  postgres:
+    mode: ephemeral-schema
+    storage:
+      size: 5Gi
+      storageClassName: standard # optional: the cluster's default when omitted
+```
+
+With `storage`, the pod also stops while the preview sleeps, and the data is there when it wakes. Without it, the pod keeps running, because stopping it would lose the data. Adding `storage` to a running preview starts with an empty volume, so Klados creates the databases again. For a new major version of PostgreSQL, create a new preview.
+
+### TLS
+
+Some services refuse a database connection without TLS. Turn it on with `tls`:
+
+```yaml
+spec:
+  postgres:
+    mode: ephemeral-schema
+    tls:
+      enabled: true
+      sslMode: require # default
+```
+
+Klados creates a self-signed certificate and adds `?sslmode=<sslMode>` to the connection URLs. Some clients verify the certificate even with `require`. For node-postgres, use `sslMode: no-verify`. With `splitEnv` there is no URL, so set the mode with your client's own variable, such as `PGSSLMODE`.
+
 ---
 
 ## `pg18-reflink` mode

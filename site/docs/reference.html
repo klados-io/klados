@@ -126,7 +126,7 @@
               <tr>
                 <td><code>spec.services[]</code></td>
                 <td><code>[]ServiceOverride</code></td>
-                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, optional <code>image</code> (inherits baseline image when omitted), <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code> (with <code>removeKeys</code>), <code>secretOverrides</code>, <code>resources</code>, and <code>manifest</code> (<code>podSpecPatch</code>, <code>podTemplate</code>, <code>createIfMissing</code>, <code>podAnnotations</code>, <code>service</code>, <code>volumeClaimTemplates</code>).</td>
+                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, optional <code>image</code> (inherits baseline image when omitted), <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code> (with <code>removeKeys</code>), <code>secretOverrides</code>, <code>hostEnvVars</code> (variables that hold only a Service host), <code>resources</code>, and <code>manifest</code> (<code>podSpecPatch</code>, <code>podTemplate</code>, <code>createIfMissing</code>, <code>podAnnotations</code>, <code>service</code>, <code>volumeClaimTemplates</code>).</td>
               </tr>
               <tr>
                 <td><code>spec.routing</code></td>
@@ -136,12 +136,12 @@
               <tr>
                 <td><code>spec.postgres</code></td>
                 <td><code>PostgresSpec</code></td>
-                <td><code>mode</code> (<code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, or <code>shared</code>), <code>copyMode</code>, <code>databases[]</code>, <code>splitEnv</code>, <code>clusterRef</code>, <code>templateDatabase</code>, and <code>autoLatestSnapshot</code>.</td>
+                <td><code>mode</code> (<code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, or <code>shared</code>), <code>copyMode</code>, <code>databases[]</code>, <code>splitEnv</code>, <code>clusterRef</code>, <code>templateDatabase</code>, <code>autoLatestSnapshot</code>, <code>storage</code>, and <code>tls</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.redis</code></td>
                 <td><code>RedisSpec</code></td>
-                <td><code>mode</code> (<code>ephemeral</code> by default, or <code>logical-db</code>), <code>auth</code>, <code>networkPolicy</code>, <code>authSecretRef</code>, <code>tls</code>, <code>envVarNames[]</code>, <code>resources</code>, and <code>maxMemory</code>.</td>
+                <td><code>mode</code> (<code>ephemeral</code> by default, or <code>logical-db</code>), <code>auth</code>, <code>networkPolicy</code>, <code>authSecretRef</code>, <code>tls</code>, <code>envVarNames[]</code>, <code>resources</code>, <code>maxMemory</code>, and <code>sleepWhenIdle</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.ephemeralServices[]</code></td>
@@ -161,7 +161,22 @@
               <tr>
                 <td><code>spec.hooks</code></td>
                 <td><code>HooksSpec</code></td>
-                <td><code>preProvision[]</code> jobs (emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>) and <code>postTeardown[]</code> jobs.</td>
+                <td><code>preProvision[]</code> jobs (emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>), <code>postReady[]</code> jobs that run once every workload is up, and <code>postTeardown[]</code> jobs. The preview is <code>Ready</code> after its <code>postReady</code> jobs finish.</td>
+              </tr>
+              <tr>
+                <td><code>spec.onRefusedService</code></td>
+                <td><code>Fail</code> (default) or <code>Skip</code></td>
+                <td><code>Skip</code> leaves a service that policy refuses to the baseline, lists it in <code>status.skippedServices</code>, and starts the rest.</td>
+              </tr>
+              <tr>
+                <td><code>spec.pinBaseline</code></td>
+                <td><code>bool</code></td>
+                <td>Keeps each <code>Deployment</code> or <code>StatefulSet</code> as it was when the service was first added. ConfigMaps, Secrets, <code>Service</code>s, routes, and moving image tags still follow the baseline.</td>
+              </tr>
+              <tr>
+                <td><code>spec.failFast</code></td>
+                <td><code>FailFastSpec</code></td>
+                <td><code>maxRestarts</code> and <code>imagePullTimeout</code>: when to fail a preview whose pods can't start. A pod that waits for a node doesn't fail it.</td>
               </tr>
               <tr>
                 <td><code>spec.ttl</code> and <code>spec.idleSleepAfter</code></td>
@@ -275,6 +290,8 @@ spec:
   blockCustomVolumeOverrides: true
   blockManifestOverrides: false
   blockNewWorkloads: false
+  newWorkloadProfile: new-service-defaults # ServiceProfile for workloads that have no baseline yet
+  imageEnvVars: ["SANDBOX_IMAGE"]          # check these variables against the image allowlist
   allowDevMode: true
   blockDevSyncMode: false
   blockDevFileExport: false
@@ -347,6 +364,18 @@ spec:
               <tr>
                 <td><code>--helm-chart</code>, <code>--helm-base-ref</code>, <code>--manifests</code>, <code>--base-manifests</code>, <code>--on-unsupported-diff</code></td>
                 <td>Diff PR Helm charts or Kubernetes YAML against baseline and apply PodSpec patches, ConfigMaps, Service ports, HTTPRoutes, and brand-new PR workloads (see <a href="helm-and-manifests.html">Helm &amp; manifest diffs</a>).</td>
+              </tr>
+              <tr>
+                <td><code>--exclude-workload</code>, <code>--ignore-configmap</code>, <code>--max-diff-workloads</code>, <code>--jobs-as-hooks</code></td>
+                <td>Control what a manifest diff adds to the preview (see <a href="helm-and-manifests.html#control-diff">Control what a diff adds</a>).</td>
+              </tr>
+              <tr>
+                <td><code>--on-refused-service</code>, <code>--pin-baseline</code></td>
+                <td>Set <code>spec.onRefusedService</code> (<code>fail</code> or <code>skip</code>) and <code>spec.pinBaseline</code>.</td>
+              </tr>
+              <tr>
+                <td><code>--dry-run</code></td>
+                <td>Print the changes and check the preview against the schema, admission policies, profiles, policies, the quota, and its baselines, without creating it. It can't see limits set with operator flags, and it needs read access to profiles, policies, and workloads.</td>
               </tr>
               <tr>
                 <td><code>--ttl</code>, <code>--idle-sleep-after</code></td>

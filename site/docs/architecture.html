@@ -114,6 +114,14 @@
             Terminates <code>*.preview.example.com</code>, optionally authenticates callers (<code>--auth-forward-url</code>, <code>--auth-bearer-token</code>, or <code>--auth-basic</code>), injects the preview's W3C <code>baggage</code> or header token (with <code>randomHeaderValue: true</code> by default), wakes sleeping previews on demand (<code>idleSleepAfter</code>), and forwards traffic through the baseline Gateway. External JWT, WAF, CORS, rate-limit <code>SecurityPolicy</code> rules, and single-origin <code>/api</code> routes apply identically to the baseline environment.
           </li>
           <li>
+            <strong>Applications that need <code>Authorization</code> themselves:</strong>
+            Set <code>--auth-cookie</code> (<code>proxy.auth.cookie</code> in the chart) so that the browser logs in to the proxy once and then sends a cookie, or <code>--auth-header</code> (<code>proxy.auth.header</code>) so that API clients send the proxy's credential in another header. The proxy removes only its own credential, cookie, and header from the request.
+          </li>
+          <li>
+            <strong>WebSockets and streams:</strong>
+            An open connection keeps the preview awake, and it also extends the TTL. For Gateways that pass a WebSocket upgrade only when the backend <code>Service</code> asks for it, such as APISIX, set <code>proxy.service.appProtocol: kubernetes.io/ws</code>. In your own routes, the proxy's <code>Service</code> is <code>klados-controller-manager-proxy</code>, or <code>&lt;fullnameOverride&gt;-proxy</code> when you set <code>fullnameOverride</code>.
+          </li>
+          <li>
             <strong><code>ServiceProfile</code> (<code>sp</code>):</strong>
             Platform-owned blueprints that map logical apps (for example, <code>backend</code> to <code>api-server</code> or one-to-many Nx deployments) with locked <code>volumeOverrides</code> (<code>emptyDir</code>, <code>ephemeralPVC</code>, or <code>subPath</code>), <code>configMapOverrides</code>, environment variables that turn off background sweeps, database and Redis defaults, <code>cloneable: false</code> guards, and stateful <code>preProvision</code> and <code>postTeardown</code> hooks that emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>.
           </li>

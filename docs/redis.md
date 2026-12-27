@@ -26,6 +26,7 @@ spec:
     networkPolicy: true          # default true: restrict ingress to this preview's pods
     maxMemory: "192mb"           # optional
     maxMemoryPolicy: noeviction  # default noeviction (safe for BullMQ/queues; set allkeys-lru for pure caches)
+    sleepWhenIdle: false         # default false: set true to stop Redis while the preview sleeps
 ```
 
 In `ephemeral` mode, Klados performs three actions:
@@ -33,6 +34,8 @@ In `ephemeral` mode, Klados performs three actions:
 - Reconciles a lightweight single-replica `Deployment`, a `ClusterIP` `Service` (`redis-prev-<name>`, 256 MiB default memory limit), a per-preview password `Secret` (`redis-prev-<name>-auth`), and an isolating `NetworkPolicy`.
 - Injects `redis://:<password>@redis-prev-<name>:6379/0` into all configured Redis environment variables across preview workloads and init containers.
 - Deletes all ephemeral Redis resources on teardown, avoiding Pub/Sub leakage, the 63-database limit, and `FLUSHDB` calls.
+
+Redis keeps running while the preview sleeps (`idleSleepAfter`). With `sleepWhenIdle: true` it stops too, and everything in it is lost, such as sessions and queued jobs.
 
 ---
 

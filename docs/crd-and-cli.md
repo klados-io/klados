@@ -17,6 +17,7 @@ spec:
       workloadKind: StatefulSet                              # Auto-detected if omitted
       image: registry.example.com/org/collector:pr-42-a1b2c3d
       meshRouting: true
+      hostEnvVars: ["COLLECTOR_HOST"]                        # Variables that hold only a Service host (with rewriteServiceUrls)
     - targetService: background-worker                       # Baseline Service is optional for workers
       image: registry.example.com/org/worker:pr-42-a1b2c3d
   routing:
@@ -69,9 +70,36 @@ spec:
     - name: app-secrets
       data:
         DATABASE_URL: "{{.PostgresURL}}"
+  onRefusedService: Fail                                     # Fail (default), or Skip services that policy refuses
+  pinBaseline: false                                         # Set true to keep the baseline a service was first copied from
+  failFast:
+    maxRestarts: 5                                           # default 5; 0 = never fail on restarts
+    imagePullTimeout: 2m                                     # default 2m; 0s = never fail on image errors
+  hooks:
+    postReady:                                               # Runs after every workload is up, for example, seed data
+      - name: seed
+        image: registry.example.com/org/seed:v1
   idleSleepAfter: 30m                                        # Scale workloads to 0 when idle; woken by klados-proxy
   ttl: 24h                                                   # Measured from last update, renewal, or proxy activity
 ```
+
+### Services that policy refuses
+
+By default, one refused service fails the whole preview. With `onRefusedService: Skip` (`--on-refused-service=skip`), Klados leaves that service to the baseline, lists it with the reason in `status.skippedServices`, and starts the rest. Problems of the whole preview, such as a quota or a TTL that is too long, still fail it.
+
+### Pods that can't start
+
+Klados fails a preview early, with the reason in `Ready` and `WorkloadReady`, when a container restarts too often or an image can't be pulled. Adjust the limits in `failFast`. A pod that no node has room for doesn't fail the preview: it waits with the reason `WaitingForCapacity`.
+
+### Baselines that change
+
+A preview follows its baseline: a new rollout of the baseline also updates the preview's copy. `pinBaseline: true` (`--pin-baseline`) keeps the workload as it was when the service was first added. The pin covers the `Deployment` or `StatefulSet` only. ConfigMaps, Secrets, `Service`s, and routes still follow the baseline, and so does an image tag that moves. To take a new baseline, set `pinBaseline` to `false` and then to `true` again.
+
+If the cluster is newer than Klados, a baseline can have pod fields that Klados doesn't know and can't copy. The condition `BaselineComplete` is then `False` and names them. Upgrade Klados when a missing field matters.
+
+### Variables that hold only a host
+
+`routing.rewriteServiceUrls` rewrites URLs and full `Service` names. It leaves a value such as `billing` alone, because that could be any word. List such variables in `services[].hostEnvVars` or in a profile's `workloads[].hostEnvVars`. Klados then rewrites `svc`, `svc.ns`, and `svc.ns.svc[.cluster.local]`, each with an optional port, and also finds the value in a ConfigMap or Secret behind `valueFrom` or `envFrom`. A Secret value that is more than a host, such as a URL with a password, is never copied into the pod.
 
 Single-service shorthand (`spec.targetService`, optional `spec.image`, and `spec.routing.httpRouteRef`) remains backward-compatible when `spec.services` is omitted. Omitting `image` (or passing `--swap <service>` without `=<image>`) clones the workload using its baseline container image.
 
@@ -123,6 +151,12 @@ spec:
         # Write dynamic KEY=VALUE or JSON outputs to $KLADOS_OUTPUT_FILE (injected into preview pods and postTeardown)
         args: ["external-env init --namespace preview-$PREVIEW_ID > $KLADOS_OUTPUT_FILE"]
         serviceAccountName: api-preview-hooks
+    postReady:                                               # Runs once every workload is up and can call them
+      - name: seed-demo-data
+        image: registry.example.com/org/external-env-cli:v1
+        command: ["/bin/sh", "-c"]
+        args: ["external-env seed --url http://api-service-$PREVIEW_ID.$BASE_NAMESPACE.svc:8080"]
+        serviceAccountName: api-preview-hooks
     postTeardown:
       - name: external-env-cleanup
         image: registry.example.com/org/external-env-cli:v1
@@ -132,6 +166,8 @@ spec:
         tokenAudience: api.external-env.svc                  # optional: mounts a token at /var/run/secrets/klados/token
         continueOnFailure: true
 ```
+
+The preview is `Ready` only after its `postReady` hooks finish, and a failed one fails the preview. `klados-proxy` already lets requests through while they run.
 
 ---
 
@@ -158,6 +194,8 @@ spec:
   blockDevSyncMode: false                                    # Set true to permit tunnel mode only (block dev.mode=sync)
   blockDevFileExport: false                                  # Set true to block mounted file export to developer laptops
   redactDevEnvKeys: ["*_MASTER_KEY"]                         # Env var glob patterns stripped before export to laptops
+  newWorkloadProfile: new-service-defaults                   # ServiceProfile for workloads that have no baseline yet
+  imageEnvVars: ["SANDBOX_IMAGE"]                            # Variables that hold an image: check them against the allowlist
   allowedImageRegistries:
     - registry.example.com/org/
   deniedServices:
@@ -168,6 +206,9 @@ spec:
   maxPreviewsPerNamespace: 10
   maxTtl: 72h
 ```
+
+- **`newWorkloadProfile`** applies the first workload entry and the hooks of that `ServiceProfile` to a workload that a pull request adds. It lets `requireServiceProfile` and new services work together. Once the service has a baseline, it needs a profile of its own.
+- **`imageEnvVars`** checks the values that callers set: variables in the preview and in manifest changes, and ConfigMap and Secret overrides with that key. It doesn't check a value inside a larger file, such as a `.env` file in a ConfigMap, or one that comes from the baseline through `envFrom`.
 
 ---
 
@@ -196,8 +237,18 @@ Creates or updates a `PreviewEnvironment` (waiting for any terminating preview o
 - `--redis-env-extra`: Repeatable extra Redis environment variable names (for example, `JOBS_REDIS_URL`).
 - `--env KEY=VALUE` and `--unset-env KEY`: Set or remove environment variables.
 - `--manifests`, `--base-manifests`, `--helm-chart`, `--helm-base-ref`, `--helm-base-chart`, `-f`/`--helm-values`, `--helm-set`, `--on-unsupported-diff`: Diff PR Helm charts or Kubernetes YAML against baseline and apply `PodSpec` patches, ConfigMap diffs, Service ports, HTTPRoute rules, and brand-new PR workloads (see [Helm chart & manifest diff support](helm-and-manifests.md)).
+- `--exclude-workload`, `--ignore-configmap`, `--max-diff-workloads`, `--jobs-as-hooks`: Control what a manifest diff adds to the preview (see [Control what a diff adds](helm-and-manifests.md#control-what-a-diff-adds)).
+- `--on-refused-service`: `fail` (default), or `skip` services that policy refuses.
+- `--pin-baseline`: Keep services on the baseline they were first copied from.
+- `--dry-run`: Print the changes and check the preview without creating it.
 - `--idle-sleep-after`: Idle duration before scaling workloads to `0` replicas (for example, `30m`).
 - `--wait --json`: Wait for the current generation to reach `Ready` and emit machine-readable JSON.
+
+**Dry run:**
+
+`klados up <name> --dry-run` takes the same flags as a real run. It prints the manifest diff, lets the API server check the schema and admission policies, and checks profiles, policies, the quota, and that every baseline exists. It exits with an error when the preview would fail. It can't see limits that are set with operator flags, such as `--allowed-image-registries`.
+
+The checks need to read `serviceprofiles`, `kladospolicies`, `kladosclusterpolicies`, `deployments`, and `statefulsets`. The `klados-agent` role can't, so with it the dry run says that it skipped them.
 
 ### Other commands
 
