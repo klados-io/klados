@@ -123,7 +123,8 @@ spec:
   workloads:
     - targetService: api-service                             # Supports one-to-many (for example, multiple Deployments)
       httpRouteRef: app-gateway-route
-      meshRouting: true
+      meshRouting: true                                      # Also keeps a permanent route to the baseline Service
+      meshPorts: [8080]                                      # default: the Service's first port
       envOverrides:
         - name: EXTERNAL_ENV_NAMESPACE
           value: "preview-$(PREVIEW_ID)"

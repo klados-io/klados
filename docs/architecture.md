@@ -77,6 +77,37 @@ Any service mesh implementing the Gateway API GAMMA specification (`HTTPRoute` w
 - **Cilium:** eBPF-based and sidecar-less; provides CNI, north-south Gateway API, and east-west GAMMA routing in one stack.
 - **Linkerd:** Version 2.14 or later with lightweight Rust proxy sidecars.
 
+### Which Service ports are routed
+
+Klados routes one port of each `Service`: the first one. To route another port, set `meshPorts` next to `meshRouting` in the `ServiceProfile` or the `services[]` entry:
+
+```yaml
+workloads:
+  - targetService: api-service
+    meshRouting: true
+    meshPorts: [8080]
+```
+
+List more than one port only if your mesh keeps the routes of each port apart. Cilium doesn't: it ignores `parentRefs[].port` and merges all routes of a `Service`, so a call to one port can reach another, also for callers that aren't part of a preview ([cilium/cilium#49288](https://github.com/cilium/cilium/issues/49288)).
+
+Calls to the other ports of the `Service` always reach the baseline.
+
+### Permanent routes
+
+For every workload with `meshRouting: true` in a cloneable `ServiceProfile`, Klados also keeps a route that sends all calls to the baseline `Service`, named `<service>-meshbase-p<port>-<profile>`. A mesh such as Cilium starts to proxy a `Service` at its first route and stops at its last, and cuts the open connections to it both times. With the permanent route, that happens when you add or remove `meshRouting` in the profile, not each time a preview comes or goes. A preview that turns on `meshRouting` for a service without a profile, or with `--swap <service>,mesh`, has no such route.
+
+### Cilium
+
+- Calls to a routed `Service` pass through the node's Envoy, also outside previews. A call without any data for 300 seconds is cut. Send keep-alives on long streams, or raise `envoy.streamIdleTimeoutDurationSeconds` in the Cilium Helm chart.
+- Traffic that enters through a `Gateway` doesn't use mesh routes. Set `httpRouteRef` for it.
+
+### Combine mesh routing with URL rewriting
+
+Mesh routing follows the header of an incoming request. Work that a copy starts by itself, such as a timer or a startup task, has no header and calls the baseline services. Set `routing.rewriteServiceUrls: true` as well, so the copies call each other directly, and the mesh covers the calls that go through services without a copy.
+
+> [!WARNING]
+> Services that forward `baggage` or `x-preview-id` should do so only for hosts inside the cluster. OpenTelemetry's baggage propagator adds the header to every outgoing request, so third parties also receive the preview's token.
+
 ---
 
 ## Safety: background sweeps, shared systems, and security guardrails

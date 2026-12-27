@@ -39,6 +39,12 @@ type ServiceProfileWorkload struct {
 	// +optional
 	MeshRouting bool `json:"meshRouting,omitempty"`
 
+	// MeshPorts lists the Service ports that meshRouting routes. Defaults to the Service's first port.
+	// List more than one only with a mesh that keeps the routes of each port apart. Cilium does not:
+	// it merges them, and calls for one port reach another.
+	// +optional
+	MeshPorts []int32 `json:"meshPorts,omitempty"`
+
 	// SubdomainPrefix optionally sets a per-workload subdomain prefix.
 	// +optional
 	SubdomainPrefix string `json:"subdomainPrefix,omitempty"`

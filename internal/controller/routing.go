@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -231,7 +232,7 @@ func reconcileAllRouting(
 			info.PreviewURL = fmt.Sprintf("http://%s.%s.svc:%d", workloadName, ns, port)
 		}
 
-		// GAMMA east-west mesh routing targeting the baseline ClusterIP Service (all ports).
+		// GAMMA east-west mesh routing targeting the baseline ClusterIP Service.
 		if svc.MeshRouting {
 			if bSvc == nil {
 				return nil, fmt.Errorf("service %q has meshRouting enabled but baseline Service %s/%s was not found",
@@ -698,10 +699,27 @@ func upsertHTTPRoute(
 	})
 }
 
-// reconcileMeshRoutes creates or updates GAMMA east-west HTTPRoutes targeting every unique port
-// on the baseline ClusterIP Service. The primary port uses "<target>-mesh-<preview>"; additional
-// ports on multi-port Services get dedicated "<target>-mesh-p<port>-<preview>" routes so traffic
-// on each port routes to the matching preview Service port.
+// meshRoutePorts returns the Service ports to route through the mesh: ports, or the Service's first port when
+// ports is empty. It never defaults to every port, because Cilium ignores parentRefs[].port and merges the
+// routes of one Service, which sends calls for one port to another (https://github.com/cilium/cilium/pull/49327).
+func meshRoutePorts(svc *corev1.Service, ports []int32) ([]gatewayv1.PortNumber, error) {
+	if len(ports) == 0 {
+		return []gatewayv1.PortNumber{servicePort(svc)}, nil
+	}
+	out := make([]gatewayv1.PortNumber, 0, len(ports))
+	for _, p := range ports {
+		if !slices.ContainsFunc(svc.Spec.Ports, func(sp corev1.ServicePort) bool { return sp.Port == p }) {
+			return nil, fmt.Errorf("meshPorts: Service %s has no port %d", svc.Name, p)
+		}
+		if !slices.Contains(out, gatewayv1.PortNumber(p)) {
+			out = append(out, gatewayv1.PortNumber(p))
+		}
+	}
+	return out, nil
+}
+
+// reconcileMeshRoutes creates or updates a GAMMA east-west HTTPRoute for each port from meshRoutePorts.
+// The first port uses "<target>-mesh-<preview>", the others "<target>-mesh-p<port>-<preview>".
 func reconcileMeshRoutes(
 	ctx context.Context,
 	c client.Client,
@@ -711,15 +729,9 @@ func reconcileMeshRoutes(
 	baselineSvc *corev1.Service,
 	previewHeader gatewayv1.HTTPHeaderMatch,
 ) ([]string, error) {
-	ports := []gatewayv1.PortNumber{servicePort(baselineSvc)}
-	if baselineSvc != nil && len(baselineSvc.Spec.Ports) > 1 {
-		seen := map[int32]struct{}{int32(ports[0]): {}}
-		for _, sp := range baselineSvc.Spec.Ports[1:] {
-			if _, ok := seen[sp.Port]; !ok {
-				seen[sp.Port] = struct{}{}
-				ports = append(ports, gatewayv1.PortNumber(sp.Port))
-			}
-		}
+	ports, err := meshRoutePorts(baselineSvc, svc.MeshPorts)
+	if err != nil {
+		return nil, err
 	}
 
 	names := make([]string, 0, len(ports))
@@ -750,20 +762,8 @@ func reconcileMeshRouteForPort(
 	workloadName := preview.WorkloadNameFor(svc.TargetService)
 	baselineSvcName := svc.EffectiveServiceName()
 
-	coreGroup := gatewayv1.Group("")
-	serviceKind := gatewayv1.Kind("Service")
 	labels := previewManagedLabels(preview.Name, svc.TargetService)
-	labels["klados.io/route-type"] = "gamma-mesh"
-
-	portVal := port
-	parentRefs := []gatewayv1.ParentReference{
-		{
-			Group: &coreGroup,
-			Kind:  &serviceKind,
-			Name:  gatewayv1.ObjectName(baselineSvcName),
-			Port:  &portVal,
-		},
-	}
+	labels[labelRouteType] = "gamma-mesh"
 
 	desired := &gatewayv1.HTTPRoute{
 		ObjectMeta: metav1.ObjectMeta{
@@ -771,48 +771,40 @@ func reconcileMeshRouteForPort(
 			Namespace: ns,
 			Labels:    labels,
 		},
-		Spec: gatewayv1.HTTPRouteSpec{
-			CommonRouteSpec: gatewayv1.CommonRouteSpec{
-				ParentRefs: parentRefs,
-			},
-			Rules: []gatewayv1.HTTPRouteRule{
-				{
-					Matches: []gatewayv1.HTTPRouteMatch{
-						{
-							Headers: []gatewayv1.HTTPHeaderMatch{previewHeader},
-						},
-					},
-					BackendRefs: []gatewayv1.HTTPBackendRef{
-						{
-							BackendRef: gatewayv1.BackendRef{
-								BackendObjectReference: gatewayv1.BackendObjectReference{
-									Name: gatewayv1.ObjectName(workloadName),
-									Port: &portVal,
-								},
-							},
-						},
-					},
-				},
-				{
-					BackendRefs: []gatewayv1.HTTPBackendRef{
-						{
-							BackendRef: gatewayv1.BackendRef{
-								BackendObjectReference: gatewayv1.BackendObjectReference{
-									Name: gatewayv1.ObjectName(baselineSvcName),
-									Port: &portVal,
-								},
-							},
-						},
-					},
-				},
-			},
-		},
+		Spec: meshRouteSpec(baselineSvcName, workloadName, port, &previewHeader),
 	}
 
 	if err := upsertHTTPRoute(ctx, c, scheme, preview, desired); err != nil {
 		return fmt.Errorf("reconcile GAMMA mesh HTTPRoute %s: %w", name, err)
 	}
 	return nil
+}
+
+// meshRouteSpec routes a baseline Service's port to itself, and calls with previewHeader, if set, to previewSvc.
+func meshRouteSpec(baselineSvc, previewSvc string, port gatewayv1.PortNumber, previewHeader *gatewayv1.HTTPHeaderMatch) gatewayv1.HTTPRouteSpec {
+	coreGroup := gatewayv1.Group("")
+	serviceKind := gatewayv1.Kind("Service")
+	backend := func(name string) []gatewayv1.HTTPBackendRef {
+		return []gatewayv1.HTTPBackendRef{{BackendRef: gatewayv1.BackendRef{
+			BackendObjectReference: gatewayv1.BackendObjectReference{Name: gatewayv1.ObjectName(name), Port: &port},
+		}}}
+	}
+	rules := []gatewayv1.HTTPRouteRule{{BackendRefs: backend(baselineSvc)}}
+	if previewHeader != nil {
+		rules = append([]gatewayv1.HTTPRouteRule{{
+			Matches:     []gatewayv1.HTTPRouteMatch{{Headers: []gatewayv1.HTTPHeaderMatch{*previewHeader}}},
+			BackendRefs: backend(previewSvc),
+		}}, rules...)
+	}
+	return gatewayv1.HTTPRouteSpec{
+		CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{
+			Group: &coreGroup,
+			Kind:  &serviceKind,
+			Name:  gatewayv1.ObjectName(baselineSvc),
+			Port:  &port,
+		}}},
+		Rules: rules,
+	}
 }
 
 func cleanupStaleRoutes(ctx context.Context, c client.Client, ns, previewName string, desired map[string]struct{}) error {

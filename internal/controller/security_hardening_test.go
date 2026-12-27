@@ -363,7 +363,7 @@ func TestBugFixes_B1_B4_B6_B7_B10_RoutingStatefulSetAndURLs(t *testing.T) {
 		t.Fatalf("same-namespace BackendRef was not rewritten: %q", rule.BackendRefs[1].Name)
 	}
 
-	// B7: Multi-port GAMMA mesh creates dedicated routes per unique port.
+	// B7: a multi-port Service gets one GAMMA route, because Cilium merges the routes of its ports.
 	ctx := context.Background()
 	scheme := buildTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
@@ -378,8 +378,8 @@ func TestBugFixes_B1_B4_B6_B7_B10_RoutingStatefulSetAndURLs(t *testing.T) {
 	}
 	svcOv := previewv1alpha1.ServiceOverride{TargetService: "api", Image: "img:1", MeshRouting: true}
 	meshNames, err := reconcileMeshRoutes(ctx, c, scheme, preview, svcOv, multiPortSvc, hdrMatch)
-	if err != nil || len(meshNames) != 2 {
-		t.Fatalf("expected 2 GAMMA routes for 2-port Service, got %v err=%v", meshNames, err)
+	if err != nil || len(meshNames) != 1 {
+		t.Fatalf("expected 1 GAMMA route for 2-port Service, got %v err=%v", meshNames, err)
 	}
 
 	// B4: StatefulSet PVC retention policy uses WhenScaled=Retain (so idleSleepAfter preserves data).

@@ -70,6 +70,14 @@ spec:
                         type: string
                       meshRouting:
                         type: boolean
+                      meshPorts:
+                        type: array
+                        items:
+                          type: integer
+                          format: int32
+                          minimum: 1
+                          maximum: 65535
+                        description: Service ports that meshRouting routes (default the first port). List more than one only with a mesh that keeps the routes of each port apart; Cilium merges them.
                       subdomainPrefix:
                         type: string
                       hostEnvVars:

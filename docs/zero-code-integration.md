@@ -50,6 +50,8 @@ Enable `routing.useBaggage: true` (`--baggage`):
 - OpenTelemetry SDKs (Node.js, Python, Go, Java, and .NET) and the OpenTelemetry Kubernetes Operator propagate `traceparent` and W3C `baggage` automatically when the composite `TraceContextPropagator` and `W3CBaggagePropagator` are enabled (`OTEL_PROPAGATORS=tracecontext,baggage`).
 - Because `klados-proxy` injects `baggage: klados-preview=<token>` on every request to `https://pr-42.preview.example.com`, browsers need no extension and every downstream hop in the GAMMA mesh routes to the matching preview `Service`.
 
+Forward the header only to hosts inside the cluster: the baggage propagator also adds it to calls to third parties. Work that starts without a request has no header, so [combine mesh routing with URL rewriting](architecture.md#combine-mesh-routing-with-url-rewriting).
+
 ### Alternative: mesh-free service URL rewriting
 
 If your cluster doesn't run a GAMMA mesh or a subset of services doesn't propagate headers, set `routing.rewriteServiceUrls: true` (`--rewrite-service-urls`). Klados rewrites plain environment variables referencing swapped baseline `Service` resources (for example, `http://api-service:8080` or `api-service.app.svc`) directly to their preview `Service` (`api-service-pr-42`).

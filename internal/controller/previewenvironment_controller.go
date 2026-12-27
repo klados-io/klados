@@ -237,7 +237,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	var unknownFields []string
 	checkBaseline := specChanged || !hasCondition(preview, "BaselineComplete") || preview.Status.Phase == previewv1alpha1.PhaseFailed
 
-	for _, svc := range services {
+	for i, svc := range services {
 		if svc.TargetService == "" {
 			return r.failPreview(ctx, preview, "InvalidSpec", "each service entry requires targetService")
 		}
@@ -299,6 +299,8 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		} else if effectiveSvc := applyServiceManifestOverride(nil, svc); effectiveSvc != nil {
 			baselineSvcs[svc.TargetService] = effectiveSvc
 			swappedSvcHosts[svcName] = preview.WorkloadNameFor(svc.TargetService)
+		} else if _, optional := resolved.OptionalMesh[svc.TargetService]; optional && effectiveHTTPRouteRef(preview, svc) == "" {
+			services[i].MeshRouting = false
 		} else if svc.MeshRouting || effectiveHTTPRouteRef(preview, svc) != "" {
 			return r.failPreview(ctx, preview, "BaselineNotFound", fmt.Sprintf("baseline Service %s/%s required for routing: %v", ns, svcName, svcErr))
 		}

@@ -135,6 +135,14 @@ spec:
                         type: boolean
                         default: false
                         description: Enable east-west GAMMA mesh HTTPRoute targeting the baseline ClusterIP Service.
+                      meshPorts:
+                        type: array
+                        items:
+                          type: integer
+                          format: int32
+                          minimum: 1
+                          maximum: 65535
+                        description: Service ports that meshRouting routes (default the first port). List more than one only with a mesh that keeps the routes of each port apart; Cilium merges them.
                       subdomainPrefix:
                         type: string
                         maxLength: 63
