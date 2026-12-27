@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -256,6 +257,26 @@ type PostgresDatabaseSpec struct {
 	Services []string `json:"services,omitempty"`
 }
 
+// PostgresStorageSpec describes the volume of the ephemeral Postgres pod.
+type PostgresStorageSpec struct {
+	// Size is the requested capacity, e.g. "5Gi".
+	Size string `json:"size"`
+
+	// StorageClassName overrides the cluster's default StorageClass.
+	// +optional
+	StorageClassName *string `json:"storageClassName,omitempty"`
+}
+
+// PostgresTLSSpec configures TLS of the ephemeral Postgres pod.
+type PostgresTLSSpec struct {
+	Enabled bool `json:"enabled"`
+
+	// SSLMode is the sslmode added to the connection URL. Defaults to "require". Clients that verify the
+	// certificate in that mode need another one, e.g. "no-verify" for node-postgres.
+	// +optional
+	SSLMode string `json:"sslMode,omitempty"`
+}
+
 // PostgresSpec configures CloudNativePG database branching for the preview.
 type PostgresSpec struct {
 	// Enabled toggles Postgres provisioning. Defaults to true when ClusterRef or Databases is set.
@@ -310,6 +331,15 @@ type PostgresSpec struct {
 	// Resources overrides CPU/memory requests and limits for the ephemeral Postgres pod in "ephemeral-schema" mode.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// Storage keeps the data of the ephemeral Postgres pod in a volume instead of in the pod, so it survives
+	// a restart. The pod then also sleeps with the preview (spec.idleSleepAfter). "ephemeral-schema" mode only.
+	// +optional
+	Storage *PostgresStorageSpec `json:"storage,omitempty"`
+
+	// TLS makes the ephemeral Postgres pod accept TLS with a self-signed certificate. "ephemeral-schema" mode only.
+	// +optional
+	TLS *PostgresTLSSpec `json:"tls,omitempty"`
 
 	// SeedTables optionally restricts table data copied when CopyMode is "data" in ephemeral-schema mode.
 	// +optional
@@ -492,6 +522,11 @@ type RedisSpec struct {
 	// +optional
 	NetworkPolicy *bool `json:"networkPolicy,omitempty"`
 
+	// SleepWhenIdle also stops the ephemeral Redis pod while the preview sleeps (spec.idleSleepAfter).
+	// Everything in Redis, such as sessions and queued jobs, is lost when it stops.
+	// +optional
+	SleepWhenIdle bool `json:"sleepWhenIdle,omitempty"`
+
 	// Resources overrides CPU/memory requests and limits for the ephemeral Redis container.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
@@ -671,9 +706,13 @@ type HookJobSpec struct {
 	// ContinueOnFailure allows teardown (or provision) to proceed even if this hook Job fails.
 	// +optional
 	ContinueOnFailure bool `json:"continueOnFailure,omitempty"`
-	// RunPolicy controls whether preProvision hooks run "Once" (default) or "OnUpdate" (every spec generation).
+	// RunPolicy controls whether preProvision and postReady hooks run "Once" (default) or "OnUpdate" (every spec generation).
 	// +optional
 	RunPolicy string `json:"runPolicy,omitempty"`
+	// FromManifest marks a hook made from a Job in a manifest diff. The preview's own Postgres, Redis and
+	// ephemeral service variables then win over the variables the Job defines, so it cannot reach baseline data.
+	// +optional
+	FromManifest bool `json:"fromManifest,omitempty"`
 }
 
 // HooksSpec configures lifecycle hook Jobs for integrating external systems (e.g. object storage, Vault, IAM, external control planes).
@@ -681,6 +720,11 @@ type HooksSpec struct {
 	// PreProvision Jobs run after Postgres/Redis secrets are ready and before preview workloads are created.
 	// +optional
 	PreProvision []HookJobSpec `json:"preProvision,omitempty"`
+
+	// PostReady Jobs run once the preview's workloads are ready (e.g. to seed data through the app's API).
+	// The preview becomes Ready only when they finish. Their outputs are not collected.
+	// +optional
+	PostReady []HookJobSpec `json:"postReady,omitempty"`
 
 	// PostTeardown Jobs run during finalizer teardown before preview Secrets, Postgres, and Redis are deleted.
 	// +optional
@@ -753,6 +797,12 @@ type ServiceOverride struct {
 	// +optional
 	SecretOverrides []SecretOverride `json:"secretOverrides,omitempty"`
 
+	// HostEnvVars names environment variables whose whole value is a Service host, or host:port, of another
+	// workload. With routing.rewriteServiceURLs they are pointed at the preview's copy of that workload,
+	// also when the value comes from a ConfigMap or a Secret.
+	// +optional
+	HostEnvVars []string `json:"hostEnvVars,omitempty"`
+
 	// Resources overrides CPU/memory requests and limits for the target container.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
@@ -781,6 +831,46 @@ func (s ServiceOverride) EffectiveUpdateInitContainers() bool {
 		return true
 	}
 	return *s.UpdateInitContainers
+}
+
+// RefusedServiceAction says what happens to the preview when policy refuses one of its services.
+type RefusedServiceAction string
+
+const (
+	RefusedServiceFail RefusedServiceAction = "Fail"
+	RefusedServiceSkip RefusedServiceAction = "Skip"
+)
+
+const (
+	defaultMaxRestarts      = 5
+	defaultImagePullTimeout = 2 * time.Minute
+)
+
+// FailFastSpec decides when pods that cannot start mark the preview Failed.
+type FailFastSpec struct {
+	// MaxRestarts is how often a container may restart before it becomes ready. Defaults to 5; 0 never fails on restarts.
+	// +optional
+	MaxRestarts *int32 `json:"maxRestarts,omitempty"`
+
+	// ImagePullTimeout is how long a pod may fail to pull an image, as a Go duration. Defaults to "2m"; "0s" never fails on image errors.
+	// +optional
+	ImagePullTimeout string `json:"imagePullTimeout,omitempty"`
+}
+
+// EffectiveMaxRestarts returns the restart limit (0 = no limit).
+func (f *FailFastSpec) EffectiveMaxRestarts() int32 {
+	if f == nil || f.MaxRestarts == nil {
+		return defaultMaxRestarts
+	}
+	return *f.MaxRestarts
+}
+
+// EffectiveImagePullTimeout returns the image pull limit (0 = no limit).
+func (f *FailFastSpec) EffectiveImagePullTimeout() (time.Duration, error) {
+	if f == nil || f.ImagePullTimeout == "" {
+		return defaultImagePullTimeout, nil
+	}
+	return time.ParseDuration(f.ImagePullTimeout)
 }
 
 // PreviewEnvironmentSpec defines the desired state of PreviewEnvironment.
@@ -868,9 +958,23 @@ type PreviewEnvironmentSpec struct {
 	// +optional
 	ExcludePodAnnotations []string `json:"excludePodAnnotations,omitempty"`
 
-	// Hooks configures preProvision and postTeardown Jobs for external systems.
+	// Hooks configures preProvision, postReady and postTeardown Jobs for external systems.
 	// +optional
 	Hooks *HooksSpec `json:"hooks,omitempty"`
+
+	// FailFast decides when pods that cannot start mark the preview Failed.
+	// +optional
+	FailFast *FailFastSpec `json:"failFast,omitempty"`
+
+	// OnRefusedService says what happens when policy refuses a service: "Fail" the preview (default), or
+	// "Skip" the service and list it in status.skippedServices. Traffic to it then goes to the baseline.
+	// +optional
+	OnRefusedService RefusedServiceAction `json:"onRefusedService,omitempty"`
+
+	// PinBaseline keeps every service on the baseline workload it was first copied from, so a later
+	// baseline deployment does not change or restart the preview. ConfigMaps and Secrets are not pinned.
+	// +optional
+	PinBaseline bool `json:"pinBaseline,omitempty"`
 }
 
 // EffectiveCloneNetworkPolicies returns whether NetworkPolicy cloning is enabled (defaults to true).
@@ -919,6 +1023,13 @@ type ServiceStatus struct {
 	DevSecretName       string       `json:"devSecretName,omitempty"`
 }
 
+// SkippedService is a service that policy refused in a preview with onRefusedService "Skip".
+type SkippedService struct {
+	TargetService string `json:"targetService"`
+	Reason        string `json:"reason"`
+	Message       string `json:"message,omitempty"`
+}
+
 // RegisteredTeardownHook records a postTeardown hook (along with whether it originated from a
 // ServiceProfile and its PVC env vars) in status so removing a service from spec.services or
 // deleting its ServiceProfile can never skip teardown cleanup (L11).
@@ -949,6 +1060,7 @@ type PreviewEnvironmentStatus struct {
 	RegisteredTeardownHooks []RegisteredTeardownHook `json:"registeredTeardownHooks,omitempty"`
 	ExpiresAt               string                   `json:"expiresAt,omitempty"`
 	Services                []ServiceStatus          `json:"services,omitempty"`
+	SkippedServices         []SkippedService         `json:"skippedServices,omitempty"`
 	Conditions              []PreviewCondition       `json:"conditions,omitempty"`
 }
 

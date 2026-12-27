@@ -59,6 +59,11 @@ type ServiceProfileWorkload struct {
 	// +optional
 	SecretOverrides []SecretOverride `json:"secretOverrides,omitempty"`
 
+	// HostEnvVars names environment variables whose whole value is a Service host, or host:port, of another
+	// workload (see ServiceOverride.hostEnvVars).
+	// +optional
+	HostEnvVars []string `json:"hostEnvVars,omitempty"`
+
 	// Resources defines default CPU/memory resource overrides for preview replicas.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`

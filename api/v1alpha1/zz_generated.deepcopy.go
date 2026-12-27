@@ -133,6 +133,13 @@ func (in *HookJobSpec) DeepCopy() *HookJobSpec {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *HooksSpec) DeepCopyInto(out *HooksSpec) {
 	*out = *in
+	if in.PostReady != nil {
+		in, out := &in.PostReady, &out.PostReady
+		*out = make([]HookJobSpec, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.PreProvision != nil {
 		in, out := &in.PreProvision, &out.PreProvision
 		*out = make([]HookJobSpec, len(*in))
@@ -252,6 +259,16 @@ func (in *PostgresDatabaseStatus) DeepCopy() *PostgresDatabaseStatus {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *PostgresSpec) DeepCopyInto(out *PostgresSpec) {
 	*out = *in
+	if in.Storage != nil {
+		in, out := &in.Storage, &out.Storage
+		*out = new(PostgresStorageSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.TLS != nil {
+		in, out := &in.TLS, &out.TLS
+		*out = new(PostgresTLSSpec)
+		**out = **in
+	}
 	if in.Enabled != nil {
 		in, out := &in.Enabled, &out.Enabled
 		*out = new(bool)
@@ -404,6 +421,11 @@ func (in *PreviewEnvironmentList) DeepCopyObject() runtime.Object {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *PreviewEnvironmentSpec) DeepCopyInto(out *PreviewEnvironmentSpec) {
 	*out = *in
+	if in.FailFast != nil {
+		in, out := &in.FailFast, &out.FailFast
+		*out = new(FailFastSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Services != nil {
 		in, out := &in.Services, &out.Services
 		*out = make([]ServiceOverride, len(*in))
@@ -501,6 +523,11 @@ func (in *PreviewEnvironmentSpec) DeepCopy() *PreviewEnvironmentSpec {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *PreviewEnvironmentStatus) DeepCopyInto(out *PreviewEnvironmentStatus) {
 	*out = *in
+	if in.SkippedServices != nil {
+		in, out := &in.SkippedServices, &out.SkippedServices
+		*out = make([]SkippedService, len(*in))
+		copy(*out, *in)
+	}
 	if in.PostgresDatabases != nil {
 		in, out := &in.PostgresDatabases, &out.PostgresDatabases
 		*out = make([]PostgresDatabaseStatus, len(*in))
@@ -685,6 +712,11 @@ func (in *RoutingSpec) DeepCopy() *RoutingSpec {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *ServiceOverride) DeepCopyInto(out *ServiceOverride) {
 	*out = *in
+	if in.HostEnvVars != nil {
+		in, out := &in.HostEnvVars, &out.HostEnvVars
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Containers != nil {
 		in, out := &in.Containers, &out.Containers
 		*out = make([]ContainerOverride, len(*in))
@@ -805,6 +837,11 @@ func (in *VolumeOverride) DeepCopy() *VolumeOverride {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *KladosPolicySpec) DeepCopyInto(out *KladosPolicySpec) {
 	*out = *in
+	if in.ImageEnvVars != nil {
+		in, out := &in.ImageEnvVars, &out.ImageEnvVars
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.AllowedImageRegistries != nil {
 		in, out := &in.AllowedImageRegistries, &out.AllowedImageRegistries
 		*out = make([]string, len(*in))
@@ -971,6 +1008,11 @@ func (in *KladosClusterPolicyList) DeepCopyObject() runtime.Object {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *ServiceProfileWorkload) DeepCopyInto(out *ServiceProfileWorkload) {
 	*out = *in
+	if in.HostEnvVars != nil {
+		in, out := &in.HostEnvVars, &out.HostEnvVars
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Containers != nil {
 		in, out := &in.Containers, &out.Containers
 		*out = make([]ContainerOverride, len(*in))
@@ -1564,6 +1606,46 @@ func (in *ServiceDevSpec) DeepCopy() *ServiceDevSpec {
 		return nil
 	}
 	out := new(ServiceDevSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *FailFastSpec) DeepCopyInto(out *FailFastSpec) {
+	*out = *in
+	if in.MaxRestarts != nil {
+		in, out := &in.MaxRestarts, &out.MaxRestarts
+		*out = new(int32)
+		**out = **in
+	}
+}
+
+// DeepCopy creates a new FailFastSpec.
+func (in *FailFastSpec) DeepCopy() *FailFastSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(FailFastSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *PostgresStorageSpec) DeepCopyInto(out *PostgresStorageSpec) {
+	*out = *in
+	if in.StorageClassName != nil {
+		in, out := &in.StorageClassName, &out.StorageClassName
+		*out = new(string)
+		**out = **in
+	}
+}
+
+// DeepCopy creates a new PostgresStorageSpec.
+func (in *PostgresStorageSpec) DeepCopy() *PostgresStorageSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(PostgresStorageSpec)
 	in.DeepCopyInto(out)
 	return out
 }
