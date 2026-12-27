@@ -289,6 +289,7 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 		pinBaseline        bool
 		onRefusedService   string
 		mf                 manifestFlags
+		dryRun             bool
 		wait               bool
 		timeout            time.Duration
 	)
@@ -456,6 +457,9 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 
 			ctx := cmd.Context()
 			key := types.NamespacedName{Namespace: gf.namespace, Name: name}
+			if dryRun {
+				return dryRunPreview(ctx, cmd.OutOrStdout(), c, key, spec, diffRes, gf.asJSON)
+			}
 			existing, err := upsertPreview(ctx, c, key, spec, timeout, 2*time.Second)
 			if err != nil {
 				return err
@@ -516,6 +520,7 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().StringArrayVar(&unsetEnvs, "unset-env", nil, "Remove an environment variable from preview pods (repeatable)")
 	cmd.Flags().BoolVar(&pinBaseline, "pin-baseline", false, "Keep services on the baseline workload they were first copied from")
 	cmd.Flags().StringVar(&onRefusedService, "on-refused-service", "fail", "When policy refuses a service: fail the preview, or skip the service and leave it to the baseline")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the changes and check the preview against schema, profiles, policies and baselines, without creating it")
 	mf.addFlags(cmd)
 	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until PreviewEnvironment reaches Ready phase for the new generation")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "Maximum duration to wait when --wait is set")
