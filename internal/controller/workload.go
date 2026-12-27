@@ -479,9 +479,19 @@ func buildPreviewPodTemplateFull(
 	}
 	sort.Strings(secretEnvNames)
 
-	applyPreviewEnvs := func(envs []corev1.EnvVar, extraOverrides []previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+	var hostEnvErr error
+	applyPreviewEnvs := func(envs []corev1.EnvVar, envFrom []corev1.EnvFromSource, extraOverrides []previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
 		if preview.Spec.Routing != nil && preview.Spec.Routing.RewriteServiceURLs && len(swappedSvcHosts) > 0 {
 			envs = rewriteEnvServiceURLs(envs, ns, swappedSvcHosts)
+			resolver := hostEnvResolver{
+				client: c, namespace: ns, hosts: swappedSvcHosts,
+				configMaps: mergeConfigMapOverrides(preview.Spec.ConfigMapOverrides, svc.ConfigMapOverrides),
+				secrets:    mergeSecretOverrides(preview.Spec.SecretOverrides, svc.SecretOverrides),
+			}
+			var err error
+			if envs, err = resolver.apply(ctx, svc.HostEnvVars, envs, envFrom); err != nil {
+				hostEnvErr = err
+			}
 		}
 		// Prepend PREVIEW_ID at index 0 so Kubernetes $(PREVIEW_ID) expansion works in any subsequent env var.
 		// Injected credentials follow it, so any override can reference them the same way.
@@ -526,12 +536,12 @@ func buildPreviewPodTemplateFull(
 			if co.Image != "" {
 				ctr.Image = co.Image
 			}
-			ctr.Env = applyPreviewEnvs(ctr.Env, co.EnvOverrides)
+			ctr.Env = applyPreviewEnvs(ctr.Env, ctr.EnvFrom, co.EnvOverrides)
 			if co.Resources != nil {
 				ctr.Resources = *co.Resources.DeepCopy()
 			}
 		} else if i == targetIdx {
-			ctr.Env = applyPreviewEnvs(ctr.Env, nil)
+			ctr.Env = applyPreviewEnvs(ctr.Env, ctr.EnvFrom, nil)
 		}
 
 		// Apply service-level or spec-level resource overrides on primary container if not set per-container (W9).
@@ -558,7 +568,7 @@ func buildPreviewPodTemplateFull(
 			} else if updateInits && matchesBaselineImage(ic.Image) {
 				ic.Image = effectiveImage
 			}
-			ic.Env = applyPreviewEnvs(ic.Env, co.EnvOverrides)
+			ic.Env = applyPreviewEnvs(ic.Env, ic.EnvFrom, co.EnvOverrides)
 			if co.Resources != nil {
 				ic.Resources = *co.Resources.DeepCopy()
 			}
@@ -566,8 +576,12 @@ func buildPreviewPodTemplateFull(
 			if matchesBaselineImage(ic.Image) {
 				ic.Image = effectiveImage
 			}
-			ic.Env = applyPreviewEnvs(ic.Env, nil)
+			ic.Env = applyPreviewEnvs(ic.Env, ic.EnvFrom, nil)
 		}
+	}
+
+	if hostEnvErr != nil {
+		return corev1.PodTemplateSpec{}, hostEnvErr
 	}
 
 	// Apply ConfigMap overrides: clone baseline ConfigMaps with modified keys, hook outputs (X4),
@@ -1268,6 +1282,10 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 		}
 		for i := range pvcs.Items {
 			pvc := &pvcs.Items[i]
+			// The Postgres provisioner owns the volume of the ephemeral Postgres pod.
+			if pvc.Labels["klados.io/component"] == "postgres-ephemeral" {
+				continue
+			}
 			// Keep live PVCs created by active preview StatefulSet VolumeClaimTemplates.
 			if pvc.Labels["klados.io/component"] == "statefulset-pvc" {
 				if svcName := pvc.Labels["klados.io/service"]; svcName != "" {

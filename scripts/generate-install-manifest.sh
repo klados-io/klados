@@ -54,7 +54,7 @@ rules:
     resources: ["serviceprofiles", "kladospolicies", "kladosclusterpolicies"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
-    resources: ["deployments", "statefulsets"]
+    resources: ["deployments", "statefulsets", "controllerrevisions"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["services", "secrets", "configmaps", "persistentvolumeclaims", "pods", "pods/log"]

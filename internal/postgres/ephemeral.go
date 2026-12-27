@@ -228,6 +228,13 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 	runAsNonRoot := true
 
 	replicas := int32(1)
+	storage := ephemeralStorage(preview)
+	if err := p.ensureStorage(ctx, c, preview, opts); err != nil {
+		return false, "", "", fmt.Errorf("reconcile ephemeral postgres storage: %w", err)
+	}
+	if storage != nil && opts.Asleep {
+		replicas = 0
+	}
 	podSpec := corev1.PodSpec{
 		SecurityContext: &corev1.PodSecurityContext{
 			RunAsNonRoot: &runAsNonRoot,
@@ -277,6 +284,32 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 			{Name: "pgdata", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		},
 	}
+	strategy := appsv1.DeploymentStrategy{}
+	if storage != nil {
+		// The data must survive a crash now, and two servers must never share the volume.
+		podSpec.Containers[0].Args = []string{"-c", "max_connections=100"}
+		podSpec.Volumes[0].VolumeSource = corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name},
+		}
+		strategy.Type = appsv1.RecreateDeploymentStrategyType
+	}
+	if ephemeralTLSEnabled(preview) {
+		if err := p.ensureTLSSecret(ctx, c, preview, opts); err != nil {
+			return false, "", "", err
+		}
+		podSpec.Containers[0].Args = append(podSpec.Containers[0].Args,
+			"-c", "ssl=on",
+			"-c", "ssl_cert_file="+ephemeralTLSMountPath+"/tls.crt",
+			"-c", "ssl_key_file="+ephemeralTLSMountPath+"/tls.key",
+		)
+		podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts,
+			corev1.VolumeMount{Name: "tls", MountPath: ephemeralTLSMountPath, ReadOnly: true})
+		// Postgres refuses a key that others can read; the fsGroup gives its user access.
+		mode := int32(0o640)
+		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{Name: "tls", VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: ephemeralPGTLSSecretName(preview.Name), DefaultMode: &mode},
+		}})
+	}
 	opts.PodDefaults.Apply(&podSpec)
 	poddefaults.ApplyHelperSecurityDefaults(&podSpec)
 
@@ -295,6 +328,7 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
+			Strategy: strategy,
 			Selector: &metav1.LabelSelector{MatchLabels: selectorLabels},
 			Template: template,
 		},
@@ -338,6 +372,7 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 		}
 		existing.Annotations[annotationTemplateHash] = tplHash
 		existing.Spec.Replicas = &replicas
+		existing.Spec.Strategy = strategy
 		existing.Spec.Template = template
 		setOwnerRefIfSameNamespace(preview, existing, opts.Scheme)
 		if updateErr := c.Update(ctx, existing); updateErr != nil {
@@ -351,6 +386,10 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 		return nil
 	}); err != nil {
 		return false, "", "", fmt.Errorf("reconcile ephemeral postgres deployment %s: %w", name, err)
+	}
+
+	if replicas == 0 {
+		deployReady = true
 	}
 
 	desiredSvc := &corev1.Service{
@@ -492,7 +531,7 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 	currentPodKey, _ := ephemeralServerPodKey(ctx, c, ns, preview.Name)
 	restarted := ephemeralServerRestarted(ctx, c, ns, preview.Name)
 	if isDatabaseAlreadyReady(preview, previewv1alpha1.PostgresModeEphemeralSchema, db.ClusterRef, dbName) && !restarted {
-		connURL, envs := buildConnectionEnvVars(db, "klados", adminPass, targetHost, 5432, dbName)
+		connURL, envs := ephemeralConnection(preview, db, adminPass, targetHost, dbName)
 		return Result{
 			Ready:         true,
 			LogicalName:   db.Name,
@@ -582,7 +621,7 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 
 	if existing.Status.Succeeded > 0 {
 		recordEphemeralServerPodKey(ctx, c, ns, preview.Name)
-		connURL, envs := buildConnectionEnvVars(db, "klados", adminPass, targetHost, 5432, dbName)
+		connURL, envs := ephemeralConnection(preview, db, adminPass, targetHost, dbName)
 		return Result{
 			Ready:         true,
 			LogicalName:   db.Name,
@@ -628,9 +667,13 @@ func (p *EphemeralSchemaProvisioner) deleteInitJobOnly(
 	_ = c.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: preview.Spec.BaseNamespace, Name: ephemeralPGInitJobName(preview.Name, dbKey, multiDB)}}, &client.DeleteOptions{PropagationPolicy: &bg})
 }
 
-// ephemeralServerPodKey builds a deterministic fingerprint of the running ephemeral Postgres
-// pod(s) and their restart counts so restarts trigger exactly one re-init rather than an infinite loop.
+// ephemeralServerPodKey identifies where the data lives. With postgres.storage that is the volume, so
+// restarts do not matter. Otherwise it is a deterministic fingerprint of the running ephemeral Postgres
+// pod(s) and their restart counts, so restarts trigger exactly one re-init rather than an infinite loop.
 func ephemeralServerPodKey(ctx context.Context, c client.Client, ns, previewName string) (key string, hasRestart bool) {
+	if key := ephemeralStorageKey(ctx, c, ns, previewName); key != "" {
+		return key, true
+	}
 	pods := &corev1.PodList{}
 	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(ephemeralPGSelectorLabels(previewName))); err != nil {
 		return "", false
@@ -729,6 +772,12 @@ func (p *EphemeralSchemaProvisioner) TeardownDatabase(
 		return false, err
 	}
 	if err := deleteIfOwned(ctx, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: ephemeralPGAuthSecretName(preview.Name)}}, "Secret", preview.Name); err != nil {
+		return false, err
+	}
+	if err := deleteIfOwned(ctx, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: ephemeralPGTLSSecretName(preview.Name)}}, "Secret", preview.Name); err != nil {
+		return false, err
+	}
+	if err := deleteIfOwned(ctx, c, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, "PersistentVolumeClaim", preview.Name); err != nil {
 		return false, err
 	}
 	if err := deleteIfOwned(ctx, c, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, "NetworkPolicy", preview.Name); err != nil && !apierrors.IsForbidden(err) && !runtime.IsNotRegisteredError(err) {

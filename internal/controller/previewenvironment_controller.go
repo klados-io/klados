@@ -50,6 +50,8 @@ type PreviewEnvironmentReconciler struct {
 	Policy            *PolicyConfig
 	PodDefaults       *poddefaults.Config
 	Now               func() time.Time
+	// APIReader reads past the informer cache (defaults to Client).
+	APIReader client.Reader
 }
 
 func (r *PreviewEnvironmentReconciler) now() time.Time {
@@ -187,6 +189,9 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.failPreview(ctx, preview, "InvalidIdleSleepAfter", idleErr.Error())
 	}
 
+	// The datastores stop one reconcile after the workloads that use them.
+	datastoresAsleep := shouldSleep && preview.Status.Sleeping
+
 	imagePullTimeout, pullErr := preview.Spec.FailFast.EffectiveImagePullTimeout()
 	if pullErr != nil {
 		return r.failPreview(ctx, preview, "InvalidSpec", fmt.Sprintf("invalid failFast.imagePullTimeout: %v", pullErr))
@@ -225,14 +230,26 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	baselineWorkloads := make(map[string]*baselineWorkload, len(services))
 	baselineSvcs := make(map[string]*corev1.Service, len(services))
 	swappedSvcHosts := make(map[string]string, len(services))
+	var unknownFields []string
 
 	for _, svc := range services {
 		if svc.TargetService == "" {
 			return r.failPreview(ctx, preview, "InvalidSpec", "each service entry requires targetService")
 		}
-		bw, bwErr := fetchBaselineWorkload(ctx, r.Client, ns, svc)
-		if bwErr != nil {
-			return r.failPreview(ctx, preview, "BaselineNotFound", bwErr.Error())
+		var bw *baselineWorkload
+		var fields []string
+		if preview.Spec.PinBaseline {
+			var pinErr error
+			if bw, fields, pinErr = r.loadPinnedBaseline(ctx, preview, svc); pinErr != nil {
+				return ctrl.Result{}, pinErr
+			}
+		}
+		pinned := bw != nil
+		if !pinned {
+			var bwErr error
+			if bw, bwErr = fetchBaselineWorkload(ctx, r.Client, ns, svc); bwErr != nil {
+				return r.failPreview(ctx, preview, "BaselineNotFound", bwErr.Error())
+			}
 		}
 		if bw.isUnsafeToClone() {
 			return r.failPreview(ctx, preview, "ServiceNotCloneable",
@@ -240,6 +257,22 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 					bw.Kind, ns, bw.Name, AnnotationCloneable, AnnotationUnsafeToClone))
 		}
 		baselineWorkloads[svc.TargetService] = bw
+		if !pinned && !bw.FromManifest {
+			if specChanged {
+				var err error
+				if fields, err = r.unknownBaselineFields(ctx, ns, bw); err != nil {
+					return ctrl.Result{}, fmt.Errorf("check baseline %s for unknown fields: %w", svc.TargetService, err)
+				}
+			}
+			if preview.Spec.PinBaseline {
+				if err := r.pinBaseline(ctx, preview, svc, bw, fields); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+		}
+		for _, field := range fields {
+			unknownFields = append(unknownFields, svc.TargetService+": "+field)
+		}
 
 		// Baseline Service is optional for worker workloads without HTTPRoute/MeshRouting (W4).
 		// For StatefulSets whose governing Service has a different name (e.g. *-headless), fall back to Spec.ServiceName.
@@ -265,6 +298,22 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			return r.failPreview(ctx, preview, "BaselineNotFound", fmt.Sprintf("baseline Service %s/%s required for routing: %v", ns, svcName, svcErr))
 		}
 	}
+	if specChanged {
+		var keep []previewv1alpha1.ServiceOverride
+		if preview.Spec.PinBaseline {
+			keep = services
+		}
+		if err := r.prunePinnedBaselines(ctx, preview, keep); err != nil {
+			return ctrl.Result{}, err
+		}
+		if len(unknownFields) > 0 {
+			msg := "This Klados version does not know these fields and leaves them out of the copy: " + strings.Join(unknownFields, ", ")
+			setCondition(preview, "BaselineComplete", "False", "UnknownFields", msg)
+			r.recordEvent(preview, corev1.EventTypeWarning, "UnknownBaselineFields", msg)
+		} else {
+			setCondition(preview, "BaselineComplete", "True", "Copied", "The copies have all fields of their baselines")
+		}
+	}
 	setCondition(preview, "BaselineValid", "True", "Validated", fmt.Sprintf("Validated %d baseline workload(s)", len(services)))
 
 	if preview.Status.Phase == "" || preview.Status.Phase == previewv1alpha1.PhasePending || preview.Status.Phase == previewv1alpha1.PhaseFailed {
@@ -282,6 +331,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		Scheme:      r.Scheme,
 		PodDefaults: r.PodDefaults,
 		Now:         r.Now,
+		Asleep:      datastoresAsleep,
 	}
 	var desiredPGDBs []previewv1alpha1.PostgresDatabaseSpec
 	if effectivePreview.Spec.Postgres.IsEnabled() {
@@ -383,7 +433,9 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if effectivePreview.Spec.Redis.EffectiveMode() == previewv1alpha1.RedisModeEphemeral {
 			_, _ = r.redisAllocator().ReleaseWithWarning(ctx, r.Client, effectivePreview)
 
-			epRes, redisErr := r.ephemeralRedis().Provision(ctx, r.Client, effectivePreview)
+			redisProvisioner := *r.ephemeralRedis()
+			redisProvisioner.Asleep = datastoresAsleep
+			epRes, redisErr := redisProvisioner.Provision(ctx, r.Client, effectivePreview)
 			if redisErr != nil {
 				if apierrors.IsConflict(redisErr) {
 					return ctrl.Result{}, redisErr
@@ -1039,6 +1091,9 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 // podStopTimeout bounds how long teardown waits for the app's pods, for example when a node is gone.
 const podStopTimeout = 2 * time.Minute
 
+// datastoreWakeTimeout bounds how long a cleanup waits for the datastores of a sleeping preview.
+const datastoreWakeTimeout = 3 * time.Minute
+
 // appPodsRunning reports whether pods of the preview's own services still exist.
 func appPodsRunning(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (bool, error) {
 	pods := &corev1.PodList{}
@@ -1052,6 +1107,32 @@ func appPodsRunning(ctx context.Context, c client.Client, preview *previewv1alph
 		}
 	}
 	return false, nil
+}
+
+// wakeDatastores starts the Postgres and Redis pods of a sleeping preview, because its cleanup hooks may
+// need them, and reports whether they are up.
+func (r *PreviewEnvironmentReconciler) wakeDatastores(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment) (bool, error) {
+	deploys := &appsv1.DeploymentList{}
+	if err := r.List(ctx, deploys, client.InNamespace(preview.Spec.BaseNamespace), client.MatchingLabels(previewEnvLabels(preview.Name))); err != nil {
+		return false, err
+	}
+	awake := true
+	for i := range deploys.Items {
+		d := &deploys.Items[i]
+		if comp := d.Labels["klados.io/component"]; comp != "redis" && comp != postgres.EphemeralPostgresComponent {
+			continue
+		}
+		if d.Spec.Replicas != nil && *d.Spec.Replicas == 0 {
+			base := d.DeepCopy()
+			one := int32(1)
+			d.Spec.Replicas = &one
+			if err := r.Patch(ctx, d, client.MergeFrom(base)); err != nil {
+				return false, err
+			}
+		}
+		awake = awake && d.Status.AvailableReplicas > 0
+	}
+	return awake, nil
 }
 
 func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment) (ctrl.Result, error) {
@@ -1127,6 +1208,15 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		collectPreviewPVCEnvVars(preview, effectiveServices),
 	)
 	if len(deleteHooks) > 0 {
+		if preview.Status.Sleeping && r.now().Sub(preview.DeletionTimestamp.Time) < podStopTimeout+datastoreWakeTimeout {
+			awake, err := r.wakeDatastores(ctx, preview)
+			if err != nil {
+				return ctrl.Result{}, fmt.Errorf("wake datastores for postTeardown hooks: %w", err)
+			}
+			if !awake {
+				return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+			}
+		}
 		hooksDone, _, newlyCompleted, hookMsg, hookErr := reconcileHooks(
 			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "post",
 			deleteHooks, true, preview.Status.CompletedHooks, teardownPVCEnvs, deleteProfNames,
@@ -1165,6 +1255,10 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 				return ctrl.Result{}, err
 			}
 		}
+	}
+
+	if err := r.prunePinnedBaselines(ctx, preview, nil); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// 4. Delete hook Jobs, hook output Secret, preview PVCs, shared preview Secret, and ephemeralServices.
