@@ -315,7 +315,7 @@ func newDownCmd(gf *globalFlags) *cobra.Command {
 					check := &previewv1alpha1.PreviewEnvironment{}
 					if getErr := c.Get(waitCtx, key, check); apierrors.IsNotFound(getErr) {
 						break
-					} else if getErr != nil {
+					} else if getErr != nil && !isDeadlineError(waitCtx, getErr) {
 						return getErr
 					}
 					select {
