@@ -663,7 +663,7 @@ func buildPreviewPodTemplateFull(
 
 // reconcileWorkload clones one baseline Deployment or StatefulSet with preview overrides.
 // When desiredReplicas is 0 (idle scale-to-zero), scales the preview workload to 0 replicas.
-// Returns (ready, podFailureMessage, resolvedDevPorts, error).
+// Returns (ready, resolvedDevPorts, error).
 func reconcileWorkload(
 	ctx context.Context,
 	c client.Client,
@@ -683,17 +683,17 @@ func reconcileWorkload(
 	tunnelImage string,
 	devAuthSecret string,
 	artifacts *workloadReconcileArtifacts,
-) (bool, string, []int32, error) {
+) (bool, []int32, error) {
 	template, err := buildPreviewPodTemplateFull(ctx, c, scheme, preview, svc, baseline.Template, baseline.FromManifest, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
 	if err != nil {
-		return false, "", nil, err
+		return false, nil, err
 	}
 
 	var devPorts []int32
 	if svc.Dev.IsEnabled() {
 		devPorts, err = applyDevModeToPodTemplate(ctx, c, scheme, preview, svc, baselineSvc, &template, devPolicy, tunnelImage, devAuthSecret, artifacts)
 		if err != nil {
-			return false, "", nil, err
+			return false, nil, err
 		}
 	}
 
@@ -704,14 +704,10 @@ func reconcileWorkload(
 		ready, err = reconcileDeployment(ctx, c, scheme, preview, svc, template, desiredReplicas, artifacts)
 	}
 	if err != nil {
-		return false, "", nil, err
+		return false, nil, err
 	}
 
-	var diagMsg string
-	if desiredReplicas > 0 && !ready {
-		diagMsg = inspectPreviewPodIssues(ctx, c, preview.Spec.BaseNamespace, preview.Name, svc.TargetService)
-	}
-	return ready, diagMsg, devPorts, nil
+	return ready, devPorts, nil
 }
 
 func reconcileDeployment(
@@ -1586,6 +1582,21 @@ func inspectPodIssue(ctx context.Context, c client.Client, ns, previewName, targ
 					consider(issue)
 					continue
 				}
+			}
+			if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+				reason := t.Reason
+				if reason == "" {
+					reason = "Terminated"
+				}
+				msg := fmt.Sprintf("pod %s container %s: %s (code %d)", pod.Name, cs.Name, reason, t.ExitCode)
+				if cs.RestartCount > 0 {
+					msg = fmt.Sprintf("%s after %d restart(s)", msg, cs.RestartCount)
+				}
+				consider(podIssue{
+					Message: msg,
+					Fatal:   maxRestarts > 0 && cs.RestartCount >= maxRestarts,
+				})
+				continue
 			}
 			if last != nil && last.Reason == "OOMKilled" {
 				issue := podIssue{

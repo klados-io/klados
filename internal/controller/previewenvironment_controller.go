@@ -799,6 +799,8 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	artifacts := newWorkloadArtifacts()
 	allReady := true
 	var podDiagnostics []string
+	var fatalPodIssues []string
+	allIssuesNoCapacity := true
 	svcReadyMap := make(map[string]bool, len(services))
 	svcDiagMap := make(map[string]string, len(services))
 	svcDevPortsMap := make(map[string][]int32, len(services))
@@ -833,6 +835,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		tunnelImage = r.PodDefaults.EffectiveTunnelImage(DefaultTunnelImage)
 	}
 
+	maxRestarts := preview.Spec.FailFast.EffectiveMaxRestarts()
 	for _, svc := range services {
 		svcSecretEnvs := mergeSecretEnvMaps(globalSecretEnvs, perSvcSecretEnvs[svc.TargetService])
 		bw := baselineWorkloads[svc.TargetService]
@@ -841,7 +844,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			lockedEnvs = resolved.LockedEnvOverrides[svc.TargetService]
 		}
 
-		ready, diagMsg, devPorts, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, baselineSvcs[svc.TargetService], svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, extraTemplateVars, esoSecretRenameMap, desiredReplicas, devPolicy, tunnelImage, devAuthSecret, artifacts)
+		ready, devPorts, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, baselineSvcs[svc.TargetService], svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, extraTemplateVars, esoSecretRenameMap, desiredReplicas, devPolicy, tunnelImage, devAuthSecret, artifacts)
 		if wErr != nil {
 			if apierrors.IsConflict(wErr) {
 				return ctrl.Result{}, wErr
@@ -866,13 +869,23 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			return r.failPreview(ctx, preview, "NetworkPolicyError", err.Error())
 		}
 
+		var issue podIssue
+		if desiredReplicas > 0 && !ready {
+			issue = inspectPodIssue(ctx, r.Client, preview.Spec.BaseNamespace, preview.Name, svc.TargetService,
+				maxRestarts, imagePullTimeout, r.now())
+		}
+
 		svcReadyMap[svc.TargetService] = ready
-		svcDiagMap[svc.TargetService] = diagMsg
+		svcDiagMap[svc.TargetService] = issue.Message
 		svcDevPortsMap[svc.TargetService] = devPorts
 		if !ready {
 			allReady = false
-			if diagMsg != "" {
-				podDiagnostics = append(podDiagnostics, diagMsg)
+			if issue.Message != "" {
+				podDiagnostics = append(podDiagnostics, issue.Message)
+				if issue.Fatal {
+					fatalPodIssues = append(fatalPodIssues, issue.Message)
+				}
+				allIssuesNoCapacity = allIssuesNoCapacity && issue.NoCapacity
 			}
 		}
 	}
@@ -1025,13 +1038,12 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			sort.Strings(podDiagnostics)
 			waitReason = "PodIssue"
 			waitMsg = strings.Join(podDiagnostics, "; ")
-			fatal, noCapacity := r.classifyPodIssues(ctx, preview, imagePullTimeout)
-			if noCapacity {
+			if allIssuesNoCapacity {
 				waitReason = "WaitingForCapacity"
 			}
-			if len(fatal) > 0 {
+			if len(fatalPodIssues) > 0 {
 				setCondition(preview, "WorkloadReady", "False", waitReason, waitMsg)
-				return r.failPreview(ctx, preview, "PodFailed", strings.Join(fatal, "; "))
+				return r.failPreview(ctx, preview, "PodFailed", strings.Join(fatalPodIssues, "; "))
 			}
 			r.recordEvent(preview, corev1.EventTypeWarning, waitReason, waitMsg)
 		}
@@ -1335,24 +1347,6 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
-}
-
-// classifyPodIssues returns the issues that went over the failFast limits, and whether all issues are
-// pods waiting for capacity.
-func (r *PreviewEnvironmentReconciler) classifyPodIssues(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment, imagePullTimeout time.Duration) (fatal []string, noCapacity bool) {
-	noCapacity = true
-	for _, st := range preview.Status.Services {
-		if st.Ready || st.Message == "" {
-			continue
-		}
-		issue := inspectPodIssue(ctx, r.Client, preview.Spec.BaseNamespace, preview.Name, st.TargetService,
-			preview.Spec.FailFast.EffectiveMaxRestarts(), imagePullTimeout, r.now())
-		if issue.Fatal {
-			fatal = append(fatal, issue.Message)
-		}
-		noCapacity = noCapacity && issue.NoCapacity
-	}
-	return fatal, noCapacity
 }
 
 func (r *PreviewEnvironmentReconciler) failPreview(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment, reason, message string) (ctrl.Result, error) {
