@@ -13,7 +13,7 @@ Klados supports two unified local development modes inside any `PreviewEnvironme
 | Mode | Where code runs | How it works | Best for |
 | --- | --- | --- | --- |
 | **`tunnel` (default)** | **Natively on your laptop** (`pnpm dev`, `vite`, `air`, `uvicorn --reload`, VS Code / GoLand debugger) | Replaces the preview container with the tiny, unprivileged `klados-tunnel` stub pod while preserving all preview env vars, `DATABASE_URL`, `REDIS_URL`, hooks, `ServiceAccount`, `NetworkPolicy`, and routes. `klados dev` opens an authenticated `yamux` tunnel over Kubernetes API `pods/portforward` (`127.0.0.1:49152`), reverses cluster traffic to `localhost`, and rewrites cluster-internal env vars to local loopback forwarders. | APIs, web frontends (Vite/Next HMR), background workers, local IDE breakpoints. |
-| **`sync`** | **In-cluster dev container** | Mounts a shared writable workspace (`emptyDir` or `ephemeralPVC` cache) into your dev container and injects `klados-tunnel` as a sidecar. `klados dev` watches your local directory with `fsnotify`, streams atomic incremental file updates over `yamux`, forwards debugger ports (`9229`, `2345`), and tails container logs. | Linux-only native extensions, SPIFFE/mTLS services, or ultra-chatty DB loops where WAN latency matters. |
+| **`sync`** | **In-cluster dev container** | Mounts a shared writable workspace (`emptyDir` or `ephemeralPVC` cache) into your dev container and injects `klados-tunnel` as a sidecar. `klados dev` watches your local directory with `fsnotify`, streams atomic incremental file updates over `yamux`, forwards debugger ports (`9229`, `2345`), and tails container logs. Files are uploaded as soon as the pod starts, before the app is ready, and again whenever the pod is replaced. | Linux-only native extensions, SPIFFE/mTLS services, or ultra-chatty DB loops where WAN latency matters. |
 
 ```mermaid
 flowchart LR
@@ -70,6 +70,8 @@ services:
         port: 8080
     extraEnv:
       LOG_LEVEL: debug
+    # Leave these variables exactly as they are in the pod (host allowlists, URLs handed to other pods)
+    skipEnvRewrite: [EGRESS_ALLOWED_URLS]
 
   worker:
     mode: tunnel
@@ -88,6 +90,19 @@ services:
       debugPorts: [2345]
       ignore: ["tmp", "*.log"]
 ```
+
+### Services with a `ServiceProfile`
+
+`--service` takes either a workload name or a `ServiceProfile` name. If the profile runs several workloads, name the one you develop; the others keep running in the cluster:
+
+```yaml
+services:
+  docs-api:
+    profile: docs            # runs docs-api and docs-worker
+    targetService: docs-api  # docs-worker stays in-cluster
+```
+
+To resolve profile names, `klados dev` needs `get` on `serviceprofiles.klados.io` in the namespace.
 
 ---
 
@@ -138,7 +153,7 @@ Pass `--replace` to overwrite `spec.services` instead, or `--down` to delete the
 
 In `tunnel` mode, `klados dev` pulls the **exact resolved environment** from the preview pod (including CNPG Postgres credentials, ephemeral Redis auth, `ephemeralServices`, `secretOverrides`, `preProvision` hook outputs, and locked `ServiceProfile` overrides) and automatically:
 
-1. **Rewrites cluster-internal URLs** (`postgres://`, `postgresql://`, `redis://`, `rediss://`, `http://`, `https://`, `amqp://`, `mongodb://`, `nats://`, `kafka://`, `grpc://`) pointing at single-label service names or `*.svc` / `*.svc.cluster.local` to deduplicated local `127.0.0.1:<port>` forwarders backed by `klados-tunnel`. External internet URLs (such as `https://api.stripe.com`) are never touched.
+1. **Rewrites cluster-internal URLs** (`postgres://`, `postgresql://`, `redis://`, `rediss://`, `http://`, `https://`, `amqp://`, `mongodb://`, `nats://`, `kafka://`, `grpc://`) pointing at single-label service names or `*.svc` / `*.svc.cluster.local` to deduplicated local `127.0.0.1:<port>` forwarders backed by `klados-tunnel`. External internet URLs (such as `https://api.stripe.com`) and wildcard hosts (`https://*:443`) are never touched. List a variable in `skipEnvRewrite` to pass it through unchanged.
 2. **Rewrites split host/port variables** (`DB_HOST`/`DB_PORT`, `PGHOST`/`PGPORT`, `REDIS_HOST`/`REDIS_PORT`, etc.) and comma-separated broker lists (`KAFKA_BROKERS`).
 3. **Materializes mounted ConfigMap/file volumes** into a private `0700` temporary directory (cleaned up on exit) and rewrites env vars pointing to those container paths (skip with `--no-mount-files`).
 4. **Starts a local cluster-aware HTTP `CONNECT` + SOCKS5 proxy** (exposed as `KLADOS_PROXY_ADDR`, and optionally injected into `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` with `--proxy-env`) that routes `*.svc` hosts through the preview pod and public hosts directly.

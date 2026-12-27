@@ -187,8 +187,9 @@ var schemeDefaultPorts = map[string]int32{
 // IsClusterInternalHost determines whether host looks like a Kubernetes cluster-internal service DNS name
 // (never localhost, never public internet domains like api.stripe.com).
 func IsClusterInternalHost(host, baseNamespace string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "" {
+	// A trailing dot marks a fully qualified name; wildcards are patterns, not hosts to dial.
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" || strings.Contains(h, "*") {
 		return false
 	}
 	if h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0" {

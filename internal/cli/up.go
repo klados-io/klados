@@ -180,6 +180,21 @@ func waitForReady(
 	timeout time.Duration,
 	pollInterval time.Duration,
 ) (*previewv1alpha1.PreviewEnvironment, error) {
+	return waitForPreview(ctx, c, key, expectedGen, timeout, pollInterval, func(cur *previewv1alpha1.PreviewEnvironment) bool {
+		return cur.Status.Phase == previewv1alpha1.PhaseReady
+	})
+}
+
+// waitForPreview polls until the controller has observed expectedGen (L2) and done returns true, or the preview Failed.
+func waitForPreview(
+	ctx context.Context,
+	c client.Client,
+	key types.NamespacedName,
+	expectedGen int64,
+	timeout time.Duration,
+	pollInterval time.Duration,
+	done func(*previewv1alpha1.PreviewEnvironment) bool,
+) (*previewv1alpha1.PreviewEnvironment, error) {
 	if pollInterval <= 0 {
 		pollInterval = 2 * time.Second
 	}
@@ -199,7 +214,7 @@ func waitForReady(
 		// Only evaluate Ready/Failed once status reflects the current spec generation (L2).
 		observedCurrent := expectedGen == 0 || cur.Status.ObservedGeneration >= expectedGen
 		if observedCurrent {
-			if cur.Status.Phase == previewv1alpha1.PhaseReady {
+			if done(cur) {
 				return cur, nil
 			}
 			if cur.Status.Phase == previewv1alpha1.PhaseFailed {

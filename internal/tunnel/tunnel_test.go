@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -516,5 +517,84 @@ func TestSyncModeInitialAndWatchAndPathSafety(t *testing.T) {
 			t.Fatalf("timed out waiting for incremental delete")
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestSyncWatcherUploadsWorkspaceToReplacedPod(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	src, pod1, pod2 := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "main.py"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	startPod := func(dir string) *Server {
+		s, err := NewServer(ServerConfig{Mode: "sync", ControlAddr: "127.0.0.1:0", ProbeAddr: "-", Token: "tok", SyncDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Listen(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = s.Serve(ctx) }()
+		return s
+	}
+	waitFile := func(path string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(path); err == nil {
+				return
+			}
+		}
+		t.Fatalf("%s was never synced", path)
+	}
+
+	first := startPod(pod1)
+	var addr atomic.Value
+	addr.Store(first.ControlAddress())
+	m := NewSessionManager(func(context.Context) (net.Conn, error) {
+		return net.Dial("tcp", addr.Load().(string))
+	}, ClientConfig{Token: "tok"})
+	defer m.Close()
+	if _, err := m.ConnectInitial(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewSyncWatcher(SyncWatcherConfig{RootDir: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go m.MaintainReconnect(ctx, func(*Client) { w.Resync() })
+	go func() { _ = w.Watch(ctx, m.Current) }()
+	waitFile(filepath.Join(pod1, "main.py"))
+
+	second := startPod(pod2)
+	defer second.Close()
+	addr.Store(second.ControlAddress())
+	_ = first.Close()
+	waitFile(filepath.Join(pod2, "main.py"))
+}
+
+func TestRewriteEnvTrailingDotWildcardAndSkipKeys(t *testing.T) {
+	fwd := NewForwarder(nil)
+	defer fwd.Close()
+	in := map[string]string{
+		"API_URL":        "http://api.app.svc.cluster.local.:3000/v1",
+		"ANY_HOST_URL":   "https://*:443",
+		"EGRESS_ALLOWED": "http://api.app.svc:3000",
+		"PUBLIC_URL":     "https://api.stripe.com.",
+	}
+	out, err := RewriteEnv(context.Background(), in, fwd, RewriteEnvOptions{
+		BaseNamespace: "app",
+		SkipKeys:      map[string]struct{}{"EGRESS_ALLOWED": {}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out["API_URL"], "http://127.0.0.1:") {
+		t.Errorf("trailing-dot host not rewritten: %s", out["API_URL"])
+	}
+	for _, k := range []string{"ANY_HOST_URL", "EGRESS_ALLOWED", "PUBLIC_URL"} {
+		if out[k] != in[k] {
+			t.Errorf("%s changed to %s", k, out[k])
+		}
 	}
 }

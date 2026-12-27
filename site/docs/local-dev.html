@@ -183,6 +183,7 @@ services:
         port: 8080
     extraEnv:
       LOG_LEVEL: debug
+    skipEnvRewrite: [EGRESS_ALLOWED_URLS]
 
   worker:
     mode: tunnel

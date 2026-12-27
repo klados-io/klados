@@ -318,3 +318,48 @@ func TestDevModePolicyEnforcementAndProfileMerge(t *testing.T) {
 		t.Fatalf("expected profile dev ports & forwards merged, got %+v", merged.Dev)
 	}
 }
+
+func TestResolveProfilesDevModeStaysOnNamedWorkload(t *testing.T) {
+	profile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "app"},
+		Spec: previewv1alpha1.ServiceProfileSpec{Workloads: []previewv1alpha1.ServiceProfileWorkload{
+			{TargetService: "docs-api"}, {TargetService: "docs-worker"},
+		}},
+	}
+	c := fake.NewClientBuilder().WithScheme(buildTestScheme(t)).WithObjects(profile).Build()
+	dev := func(target string) previewv1alpha1.ServiceOverride {
+		return previewv1alpha1.ServiceOverride{TargetService: target, ProfileRef: "docs", Dev: &previewv1alpha1.ServiceDevSpec{Enabled: true}}
+	}
+	ci := previewv1alpha1.ServiceOverride{TargetService: "docs", Image: "ghcr.io/org/docs:pr-1"}
+
+	for _, tc := range []struct {
+		name      string
+		services  []previewv1alpha1.ServiceOverride
+		apiDev    bool
+		workerDev bool
+		image     string
+	}{
+		{"one workload", []previewv1alpha1.ServiceOverride{dev("docs-api")}, true, false, ""},
+		{"both workloads", []previewv1alpha1.ServiceOverride{dev("docs-api"), dev("docs-worker")}, true, true, ""},
+		{"attach to CI preview", []previewv1alpha1.ServiceOverride{ci, dev("docs-worker")}, false, true, ci.Image},
+	} {
+		preview := &previewv1alpha1.PreviewEnvironment{
+			ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "app"},
+			Spec:       previewv1alpha1.PreviewEnvironmentSpec{BaseNamespace: "app", Services: tc.services},
+		}
+		resolved, _, err := resolveProfiles(context.Background(), c, preview, false)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(resolved.Services) != 2 {
+			t.Fatalf("%s: expected one entry per workload, got %+v", tc.name, resolved.Services)
+		}
+		api, worker := resolved.Services[0], resolved.Services[1]
+		if api.Dev.IsEnabled() != tc.apiDev || worker.Dev.IsEnabled() != tc.workerDev {
+			t.Errorf("%s: dev api=%v worker=%v", tc.name, api.Dev.IsEnabled(), worker.Dev.IsEnabled())
+		}
+		if api.Image != tc.image || worker.Image != tc.image {
+			t.Errorf("%s: images api=%q worker=%q, want %q", tc.name, api.Image, worker.Image, tc.image)
+		}
+	}
+}

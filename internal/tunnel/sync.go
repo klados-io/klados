@@ -44,6 +44,15 @@ type SyncWatcherConfig struct {
 type SyncWatcher struct {
 	cfg     SyncWatcherConfig
 	ignores []string
+	resync  chan struct{}
+}
+
+// Resync asks Watch to upload the whole workspace again, for example after the pod was replaced.
+func (w *SyncWatcher) Resync() {
+	select {
+	case w.resync <- struct{}{}:
+	default:
+	}
 }
 
 // NewSyncWatcher constructs a validated SyncWatcher.
@@ -68,7 +77,7 @@ func NewSyncWatcher(cfg SyncWatcherConfig) (*SyncWatcher, error) {
 	ignores := make([]string, 0, len(DefaultSyncIgnores)+len(cfg.IgnorePatterns))
 	ignores = append(ignores, DefaultSyncIgnores...)
 	ignores = append(ignores, cfg.IgnorePatterns...)
-	return &SyncWatcher{cfg: cfg, ignores: ignores}, nil
+	return &SyncWatcher{cfg: cfg, ignores: ignores, resync: make(chan struct{}, 1)}, nil
 }
 
 // ShouldIgnore returns true if relSlashPath (slash-separated path relative to RootDir) matches any ignore rule.
@@ -278,13 +287,22 @@ func (w *SyncWatcher) Watch(ctx context.Context, getClient func() *Client) error
 		}
 		cl := getClient()
 		if cl == nil || cl.IsClosed() {
-			w.cfg.Logger("sync: tunnel disconnected, skipping batch of %d ops", len(ops))
+			// Resync after the reconnect flushes these again, which is what carries deletions over.
+			for _, p := range paths {
+				pending[p] = struct{}{}
+			}
+			w.cfg.Logger("sync: tunnel disconnected, holding %d change(s) until reconnect", len(ops))
 			return
 		}
 		applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		n, err := cl.ApplySyncBatch(applyCtx, ops)
 		cancel()
 		if err != nil {
+			if cl.IsClosed() {
+				for _, p := range paths {
+					pending[p] = struct{}{}
+				}
+			}
 			w.cfg.Logger("sync: batch failed: %v", err)
 			return
 		}
@@ -319,6 +337,19 @@ func (w *SyncWatcher) Watch(ctx context.Context, getClient func() *Client) error
 			}
 			w.cfg.Logger("sync watcher error: %v", watchErr)
 		case <-timer.C:
+			flushPending()
+		case <-w.resync:
+			cl := getClient()
+			if cl == nil || cl.IsClosed() {
+				continue
+			}
+			w.cfg.Logger("re-syncing workspace after reconnect...")
+			n, err := w.InitialSync(ctx, cl)
+			if err != nil {
+				w.cfg.Logger("re-sync failed: %v", err)
+				continue
+			}
+			w.cfg.Logger("re-sync complete (%d items)", n)
 			flushPending()
 		}
 	}

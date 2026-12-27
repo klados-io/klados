@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -189,9 +190,17 @@ func resolveProfiles(
 		}
 		locked := profile.Spec.IsLockOverrides()
 		expandedTargetNames := make([]string, 0, len(workloads))
+		namesWorkload := slices.ContainsFunc(workloads, func(pw previewv1alpha1.ServiceProfileWorkload) bool {
+			return pw.TargetService == callerSvc.TargetService
+		})
 		for _, pw := range workloads {
 			merged := mergeServiceWithProfileWorkload(callerSvc, pw, locked)
-			resolved.Services = append(resolved.Services, merged)
+			named := pw.TargetService == callerSvc.TargetService
+			// Dev mode for one workload keeps its siblings running in-cluster.
+			if namesWorkload && !named {
+				merged.Dev = nil
+			}
+			resolved.Services = addProfileWorkload(resolved.Services, merged, named)
 			expandedTargetNames = append(expandedTargetNames, merged.TargetService)
 			if locked && len(pw.EnvOverrides) > 0 {
 				resolved.LockedEnvOverrides[merged.TargetService] = append(
@@ -247,6 +256,27 @@ func resolveProfiles(
 	}
 
 	return resolved, "", nil
+}
+
+// addProfileWorkload adds an expanded profile workload, keeping one entry per workload when several
+// services use the same profile. The entry whose caller named the workload wins, and inherits the
+// other entry's image when it has none (e.g. klados dev attaching to a CI preview).
+func addProfileWorkload(services []previewv1alpha1.ServiceOverride, svc previewv1alpha1.ServiceOverride, named bool) []previewv1alpha1.ServiceOverride {
+	i := slices.IndexFunc(services, func(s previewv1alpha1.ServiceOverride) bool {
+		return s.TargetService == svc.TargetService
+	})
+	if i < 0 {
+		return append(services, svc)
+	}
+	winner, other := services[i], svc
+	if named {
+		winner, other = svc, services[i]
+	}
+	if winner.Image == "" {
+		winner.Image = other.Image
+	}
+	services[i] = winner
+	return services
 }
 
 func mergeServiceWithProfileWorkload(
