@@ -1587,6 +1587,13 @@ func inspectPodIssue(ctx context.Context, c client.Client, ns, previewName, targ
 					continue
 				}
 			}
+			if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+				consider(podIssue{
+					Message: fmt.Sprintf("pod %s container %s: %s (code %d) after %d restart(s)", pod.Name, cs.Name, t.Reason, t.ExitCode, cs.RestartCount),
+					Fatal:   maxRestarts > 0 && cs.RestartCount >= maxRestarts,
+				})
+				continue
+			}
 			if last != nil && last.Reason == "OOMKilled" {
 				issue := podIssue{
 					Message: fmt.Sprintf("pod %s container %s: OOMKilled", pod.Name, cs.Name),
