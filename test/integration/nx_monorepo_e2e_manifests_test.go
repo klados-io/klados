@@ -143,6 +143,23 @@ func TestIntegration_NxMonorepoManifestsAndServiceProfileExpansion(t *testing.T)
 		markDeploymentReady(t, ns, dep, 1)
 	}
 
+	// The postReady hook starts only now, and the preview is not Ready before it succeeds.
+	eventually(t, 15*time.Second, func() error {
+		j := &batchv1.Job{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "prev-hook-ready-nx-pr-42-smoke-nx"}, j); err != nil {
+			return err
+		}
+		cur := &previewv1alpha1.PreviewEnvironment{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "nx-pr-42"}, cur); err != nil {
+			return err
+		}
+		if cur.Status.Phase == previewv1alpha1.PhaseReady {
+			t.Fatal("nx-pr-42 is Ready before its postReady hook succeeded")
+		}
+		j.Status.Succeeded = 1
+		return k8sClient.Status().Update(ctx, j)
+	})
+
 	eventually(t, 15*time.Second, func() error {
 		cur := &previewv1alpha1.PreviewEnvironment{}
 		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "nx-pr-42"}, cur); err != nil {
