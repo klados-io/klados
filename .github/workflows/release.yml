@@ -161,6 +161,7 @@ jobs:
           go build -o /tmp/klados ./cmd/klados
           go build -o /tmp/klados-proxy ./cmd/proxy
           go build -o /tmp/klados-substrate-router ./cmd/substrate-router
+          go build -o /tmp/klados-tunnel ./cmd/tunnel
 
       - name: Lint and template Helm chart
         run: |
@@ -200,6 +201,10 @@ jobs:
             dockerfile: Dockerfile.substrate-router
             image_suffix: "-substrate-router"
             description: "Klados router for Agent Substrate egress gateway credential and authorization calls"
+          - name: tunnel
+            dockerfile: Dockerfile.tunnel
+            image_suffix: "-tunnel"
+            description: "Klados unprivileged local-dev tunnel stub and file-sync sidecar"
     steps:
       - uses: actions/checkout@v4
 
@@ -383,6 +388,7 @@ jobs:
             - CLI: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}-cli:${{ needs.prepare.outputs.tag }}`
             - Proxy: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}-proxy:${{ needs.prepare.outputs.tag }}`
             - Substrate router: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}-substrate-router:${{ needs.prepare.outputs.tag }}`
+            - Tunnel: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}-tunnel:${{ needs.prepare.outputs.tag }}`
           files: |
             dist/klados_*.tar.gz
             dist/klados_*.zip
