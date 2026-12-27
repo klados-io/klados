@@ -54,6 +54,7 @@ services:
         port: 8080
     extraEnv:
       LOG_LEVEL: debug
+    skipEnvRewrite: [EGRESS_ALLOWED]
   substrate-backend:
     mode: sync
     dir: apps/substrate-backend
@@ -95,6 +96,9 @@ services:
 	}
 	if plans[0].Override.Dev.EffectiveMode() != previewv1alpha1.DevModeTunnel || plans[0].PortMap[8080] != 3000 {
 		t.Fatalf("unexpected api plan: %+v", plans[0])
+	}
+	if got := plans[0].Config.SkipEnvRewrite; len(got) != 1 || got[0] != "EGRESS_ALLOWED" {
+		t.Fatalf("unexpected skipEnvRewrite: %v", got)
 	}
 	if plans[0].WorkDir != nested {
 		t.Fatalf("expected resolved dir %q, got %q", nested, plans[0].WorkDir)
@@ -210,5 +214,85 @@ func TestPortAndForwardParsersAndDotEnv(t *testing.T) {
 	joined := strings.Join(merged, "\n")
 	if !strings.Contains(joined, "PATH=/usr/local/bin") || !strings.Contains(joined, "DATABASE_URL=postgres://127.0.0.1:54321/preview") {
 		t.Fatalf("unexpected merged env:\n%s", joined)
+	}
+}
+
+func devPlan(name, target string, mode previewv1alpha1.DevMode) devServicePlan {
+	return devServicePlan{LogicalName: name, Override: previewv1alpha1.ServiceOverride{
+		TargetService: target,
+		Dev:           &previewv1alpha1.ServiceDevSpec{Enabled: true, Mode: mode},
+	}}
+}
+
+func TestResolveDevTargets(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = previewv1alpha1.AddToScheme(scheme)
+	profile := func(name string, targets ...string) *previewv1alpha1.ServiceProfile {
+		p := &previewv1alpha1.ServiceProfile{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app"}}
+		for _, tg := range targets {
+			p.Spec.Workloads = append(p.Spec.Workloads, previewv1alpha1.ServiceProfileWorkload{TargetService: tg})
+		}
+		return p
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		profile("shop", "shop-api"),
+		profile("docs", "docs-api", "docs-worker"),
+	).Build()
+
+	plans := []devServicePlan{
+		devPlan("shop", "shop", previewv1alpha1.DevModeTunnel),
+		devPlan("plain", "plain", previewv1alpha1.DevModeTunnel),
+		devPlan("docs", "docs-worker", previewv1alpha1.DevModeTunnel),
+	}
+	plans[2].Override.ProfileRef = "docs"
+	if err := resolveDevTargets(context.Background(), c, "app", plans); err != nil {
+		t.Fatal(err)
+	}
+	if got := plans[0].Override; got.TargetService != "shop-api" || got.ProfileRef != "shop" {
+		t.Errorf("profile name not resolved: %+v", got)
+	}
+	if got := plans[1].Override; got.TargetService != "plain" || got.ProfileRef != "" {
+		t.Errorf("service without profile changed: %+v", got)
+	}
+	if got := plans[2].Override.TargetService; got != "docs-worker" {
+		t.Errorf("explicit workload changed to %q", got)
+	}
+
+	err := resolveDevTargets(context.Background(), c, "app", []devServicePlan{devPlan("docs", "docs", previewv1alpha1.DevModeTunnel)})
+	if err == nil || !strings.Contains(err.Error(), "profile: docs") || !strings.Contains(err.Error(), "docs-api, docs-worker") {
+		t.Errorf("expected an error listing profile and workloads, got %v", err)
+	}
+}
+
+func TestDevAttachable(t *testing.T) {
+	tun, syn := previewv1alpha1.DevModeTunnel, previewv1alpha1.DevModeSync
+	st := func(name string, mode previewv1alpha1.DevMode, ready bool) previewv1alpha1.ServiceStatus {
+		return previewv1alpha1.ServiceStatus{TargetService: name, DevMode: mode, Ready: ready}
+	}
+	cond := func(typ, status string) previewv1alpha1.PreviewCondition {
+		return previewv1alpha1.PreviewCondition{Type: typ, Status: status}
+	}
+	plans := []devServicePlan{devPlan("api", "api", syn), devPlan("web", "web", tun)}
+	for _, tc := range []struct {
+		name  string
+		phase previewv1alpha1.PreviewPhase
+		svcs  []previewv1alpha1.ServiceStatus
+		conds []previewv1alpha1.PreviewCondition
+		want  bool
+	}{
+		{"ready", previewv1alpha1.PhaseReady, nil, nil, true},
+		{"only sync unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("PostgresReady", "True"), cond("WorkloadReady", "False")}, true},
+		{"prereq postgres provisioning with stale services", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("PostgresReady", "False")}, false},
+		{"prereq hooks running with stale services", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, true), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("HooksReady", "False")}, false},
+		{"tunnel unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, false)}, nil, false},
+		{"other service unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true), st("db", "", false)}, nil, false},
+		{"stale status", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", "", true), st("web", tun, true)}, nil, false},
+		{"before workloads", previewv1alpha1.PhaseProvisioning, nil, nil, false},
+	} {
+		cur := &previewv1alpha1.PreviewEnvironment{}
+		cur.Status.Phase, cur.Status.Services, cur.Status.Conditions = tc.phase, tc.svcs, tc.conds
+		if got := devAttachable(cur, plans); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

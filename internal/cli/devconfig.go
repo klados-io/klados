@@ -89,6 +89,7 @@ type DevServiceConfig struct {
 	Ports              []DevPortMapping                 `yaml:"ports,omitempty"`
 	Forwards           []previewv1alpha1.DevForwardSpec `yaml:"forwards,omitempty"`
 	ExtraEnv           map[string]string                `yaml:"extraEnv,omitempty"`
+	SkipEnvRewrite     []string                         `yaml:"skipEnvRewrite,omitempty"` // env vars passed through unchanged
 	SkipInitContainers bool                             `yaml:"skipInitContainers,omitempty"`
 	EnvFile            string                           `yaml:"envFile,omitempty"`
 	Sync               *DevSyncConfig                   `yaml:"sync,omitempty"`

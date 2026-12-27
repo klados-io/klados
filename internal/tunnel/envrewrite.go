@@ -56,7 +56,8 @@ func (f *Forwarder) Ensure(ctx context.Context, remoteHost string, remotePort in
 	if remoteHost == "" || remotePort <= 0 {
 		return 0, fmt.Errorf("invalid forward target %s:%d", remoteHost, remotePort)
 	}
-	key := net.JoinHostPort(strings.ToLower(remoteHost), strconv.Itoa(int(remotePort)))
+	normHost := strings.TrimSuffix(strings.ToLower(remoteHost), ".")
+	key := net.JoinHostPort(normHost, strconv.Itoa(int(remotePort)))
 
 	f.mu.Lock()
 	if f.closed {
@@ -187,8 +188,9 @@ var schemeDefaultPorts = map[string]int32{
 // IsClusterInternalHost determines whether host looks like a Kubernetes cluster-internal service DNS name
 // (never localhost, never public internet domains like api.stripe.com).
 func IsClusterInternalHost(host, baseNamespace string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "" {
+	// A trailing dot marks a fully qualified name; wildcards are patterns, not hosts to dial.
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" || strings.Contains(h, "*") {
 		return false
 	}
 	if h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0" {
@@ -250,11 +252,11 @@ func RewriteEnv(
 		if err != nil {
 			return nil, err
 		}
-		explicitHosts[strings.ToLower(ef.Host)+":"+strconv.Itoa(int(ef.Port))] = localPort
+		explicitHosts[strings.TrimSuffix(strings.ToLower(ef.Host), ".")+":"+strconv.Itoa(int(ef.Port))] = localPort
 	}
 
 	isRewritableHost := func(host string, port int32) bool {
-		if _, ok := explicitHosts[strings.ToLower(host)+":"+strconv.Itoa(int(port))]; ok {
+		if _, ok := explicitHosts[strings.TrimSuffix(strings.ToLower(host), ".")+":"+strconv.Itoa(int(port))]; ok {
 			return true
 		}
 		return IsClusterInternalHost(host, opts.BaseNamespace)
@@ -311,6 +313,11 @@ func RewriteEnv(
 		portKey, defaultPort, ok := matchingPortEnvKey(k, rawEnv)
 		if !ok {
 			continue
+		}
+		if portKey != "" {
+			if _, skip := opts.SkipKeys[portKey]; skip {
+				continue
+			}
 		}
 		host := strings.TrimSpace(rawEnv[k])
 		if host == "" || strings.Contains(host, "://") || strings.Contains(host, "/") {

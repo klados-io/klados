@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -44,6 +45,15 @@ type SyncWatcherConfig struct {
 type SyncWatcher struct {
 	cfg     SyncWatcherConfig
 	ignores []string
+	resync  chan struct{}
+}
+
+// Resync asks Watch to upload the whole workspace again, for example after the pod was replaced.
+func (w *SyncWatcher) Resync() {
+	select {
+	case w.resync <- struct{}{}:
+	default:
+	}
 }
 
 // NewSyncWatcher constructs a validated SyncWatcher.
@@ -68,7 +78,7 @@ func NewSyncWatcher(cfg SyncWatcherConfig) (*SyncWatcher, error) {
 	ignores := make([]string, 0, len(DefaultSyncIgnores)+len(cfg.IgnorePatterns))
 	ignores = append(ignores, DefaultSyncIgnores...)
 	ignores = append(ignores, cfg.IgnorePatterns...)
-	return &SyncWatcher{cfg: cfg, ignores: ignores}, nil
+	return &SyncWatcher{cfg: cfg, ignores: ignores, resync: make(chan struct{}, 1)}, nil
 }
 
 // ShouldIgnore returns true if relSlashPath (slash-separated path relative to RootDir) matches any ignore rule.
@@ -224,6 +234,9 @@ func (w *SyncWatcher) Watch(ctx context.Context, getClient func() *Client) error
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
+	resyncRetry := time.NewTimer(time.Hour)
+	resyncRetry.Stop()
+	defer resyncRetry.Stop()
 
 	flushPending := func() {
 		if len(pending) == 0 {
@@ -278,17 +291,46 @@ func (w *SyncWatcher) Watch(ctx context.Context, getClient func() *Client) error
 		}
 		cl := getClient()
 		if cl == nil || cl.IsClosed() {
-			w.cfg.Logger("sync: tunnel disconnected, skipping batch of %d ops", len(ops))
+			// Resync after the reconnect flushes these again, which is what carries deletions over.
+			for _, p := range paths {
+				pending[p] = struct{}{}
+			}
+			w.cfg.Logger("sync: tunnel disconnected, holding %d change(s) until reconnect", len(ops))
 			return
 		}
 		applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		n, err := cl.ApplySyncBatch(applyCtx, ops)
 		cancel()
 		if err != nil {
+			var rejected *syncRejectedError
+			if !errors.As(err, &rejected) {
+				for _, p := range paths {
+					pending[p] = struct{}{}
+				}
+			}
 			w.cfg.Logger("sync: batch failed: %v", err)
 			return
 		}
 		w.cfg.Logger("synced %d file change(s)", n)
+	}
+
+	runResync := func() {
+		cl := getClient()
+		if cl == nil || cl.IsClosed() {
+			return
+		}
+		w.cfg.Logger("re-syncing workspace after reconnect...")
+		n, err := w.InitialSync(ctx, cl)
+		if err != nil {
+			w.cfg.Logger("re-sync failed: %v", err)
+			if !cl.IsClosed() && ctx.Err() == nil {
+				resyncRetry.Reset(time.Second)
+			}
+			return
+		}
+		resyncRetry.Stop()
+		w.cfg.Logger("re-sync complete (%d items)", n)
+		flushPending()
 	}
 
 	for {
@@ -320,6 +362,10 @@ func (w *SyncWatcher) Watch(ctx context.Context, getClient func() *Client) error
 			w.cfg.Logger("sync watcher error: %v", watchErr)
 		case <-timer.C:
 			flushPending()
+		case <-w.resync:
+			runResync()
+		case <-resyncRetry.C:
+			runResync()
 		}
 	}
 }

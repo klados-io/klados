@@ -296,9 +296,19 @@ func (c *Client) ApplySyncBatch(ctx context.Context, ops []SyncOp) (int, error) 
 		return 0, err
 	}
 	if !res.OK {
-		return res.Applied, errors.New(res.Error)
+		return res.Applied, &syncRejectedError{msg: res.Error}
 	}
 	return res.Applied, nil
+}
+
+// syncRejectedError marks an explicit server-side rejection of a sync batch (as opposed to a
+// transport, disconnect, or timeout error that should be retried after reconnect).
+type syncRejectedError struct {
+	msg string
+}
+
+func (e *syncRejectedError) Error() string {
+	return e.msg
 }
 
 // SessionManager maintains a reconnecting Client so local TCP forwarders keep their bound

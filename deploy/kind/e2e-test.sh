@@ -4,8 +4,11 @@ set -euo pipefail
 CLUSTER_NAME="${1:-klados-e2e}"
 OPERATOR_IMG="klados:e2e"
 PROXY_IMG="klados-proxy:e2e"
+TUNNEL_IMG="klados-tunnel:e2e"
 MONOREPO_DIR="examples/nx-monorepo"
 PF_PID=""
+DEV_PID=""
+DEV_SRC=""
 
 cleanup_pf() {
   if [ -n "${PF_PID}" ]; then
@@ -14,7 +17,37 @@ cleanup_pf() {
     PF_PID=""
   fi
 }
-trap cleanup_pf EXIT
+
+stop_dev() {
+  if [ -n "${DEV_PID}" ]; then
+    kill -INT "${DEV_PID}" 2>/dev/null || true
+    wait "${DEV_PID}" 2>/dev/null || true
+    DEV_PID=""
+  fi
+}
+
+cleanup_dev_src() {
+  if [ -n "${DEV_SRC}" ]; then
+    rm -rf "${DEV_SRC}"
+    DEV_SRC=""
+  fi
+}
+trap 'cleanup_pf; stop_dev; cleanup_dev_src' EXIT
+
+# retry <seconds> <command...>: succeed once the command does; on timeout print the klados dev log.
+retry() {
+  local deadline=$((SECONDS + $1))
+  shift
+  until "$@" >/dev/null 2>&1; do
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      echo "FAIL: timed out waiting for: $*" >&2
+      cat /tmp/klados-e2e-dev.log >&2 || true
+      kubectl -n staging get pods >&2 || true
+      exit 1
+    fi
+    sleep 2
+  done
+}
 
 assert_contains() {
   local haystack="$1"
@@ -53,6 +86,7 @@ echo "==> Building klados CLI, operator (${OPERATOR_IMG}), and proxy (${PROXY_IM
 go build -o bin/klados ./cmd/klados
 docker build -t "${OPERATOR_IMG}" .
 docker build -f Dockerfile.proxy -t "${PROXY_IMG}" .
+docker build -f Dockerfile.tunnel -t "${TUNNEL_IMG}" .
 
 echo "==> Building Nx monorepo baseline images (web, api, billing, worker)..."
 for app in web api billing worker; do
@@ -76,6 +110,7 @@ echo "==> Loading all images into kind cluster (${CLUSTER_NAME})..."
 for img in \
   "${OPERATOR_IMG}" \
   "${PROXY_IMG}" \
+  "${TUNNEL_IMG}" \
   "klados-nx/web:baseline" \
   "klados-nx/api:baseline" \
   "klados-nx/billing:baseline" \
@@ -94,6 +129,7 @@ kubectl apply -f "${MONOREPO_DIR}/k8s/staging-baseline.yaml"
 kubectl apply -f config/rbac/rbac.yaml
 kubectl apply -f config/policy/validating-admission-policy.yaml
 sed "s|ghcr.io/klados-io/klados:latest|${OPERATOR_IMG}|g" config/manager/manager.yaml | kubectl apply -f -
+kubectl -n staging set env deployment/klados-controller-manager "KLADOS_TUNNEL_IMAGE=${TUNNEL_IMG}"
 kubectl apply -f "${MONOREPO_DIR}/k8s/service-profiles.yaml"
 kubectl apply -f "${MONOREPO_DIR}/k8s/policies.yaml"
 
@@ -314,6 +350,39 @@ for gone in \
     exit 1
   fi
 done
+
+echo "==> [klados dev] sync mode: files upload before the app can become ready, and again after the pod is replaced..."
+DEV_SRC=$(mktemp -d)
+cp -R "${MONOREPO_DIR}/." "${DEV_SRC}/"
+./bin/klados dev dev-sync --namespace staging --service api --mode sync --dir "${DEV_SRC}" --ttl 1h >/tmp/klados-e2e-dev.log 2>&1 &
+DEV_PID=$!
+retry 240 kubectl -n staging wait previewenvironment/dev-sync --for=jsonpath='{.status.phase}'=Ready --timeout=2s
+SYNC_RESP=$(port_forward_get "api-dev-sync" 18085 "/info")
+assert_contains "${SYNC_RESP}" '"service": "api"' "sync mode serves the uploaded code"
+WORKER_IMG=$(kubectl -n staging get deployment worker-dev-sync -o jsonpath='{.spec.template.spec.containers[*].image}')
+assert_contains "${WORKER_IMG}" "klados-nx/worker:baseline" "sibling workload keeps running in-cluster"
+
+echo "edited" > "${DEV_SRC}/marker.txt"
+retry 30 kubectl -n staging exec deployment/api-dev-sync -c api -- grep -q edited /workspace/marker.txt
+kubectl -n staging delete pod -l klados.io/environment=dev-sync,klados.io/service=api --wait
+retry 120 kubectl -n staging exec deployment/api-dev-sync -c api -- grep -q edited /workspace/marker.txt
+retry 120 kubectl -n staging rollout status deployment/api-dev-sync --timeout=2s
+stop_dev
+./bin/klados down dev-sync --namespace staging --wait --timeout 180s
+
+echo "==> [klados dev] tunnel mode: cluster traffic reaches a local process that uses the preview database and Redis..."
+PORT=18090 ./bin/klados dev dev-tunnel --namespace staging --service api --port 8080:18090 --dir "${MONOREPO_DIR}" --ttl 1h \
+  -- node apps/api/src/main.js >/tmp/klados-e2e-dev.log 2>&1 &
+DEV_PID=$!
+retry 240 curl -fsS http://127.0.0.1:18090/healthz
+TUNNEL_RESP=$(port_forward_get "api-dev-tunnel" 18086 "/info")
+assert_contains "${TUNNEL_RESP}" "__HTTP_STATUS__:200" "tunnel HTTP 200"
+assert_contains "${TUNNEL_RESP}" '"seedTag": "nx-seeded-dev-tunnel"' "mounted ConfigMap copied to the laptop"
+assert_contains "${TUNNEL_RESP}" '"value": "pong-baseline"' "preview Redis through the tunnel"
+assert_contains "${TUNNEL_RESP}" '"sslReply":' "preview Postgres through the tunnel"
+assert_contains "${TUNNEL_RESP}" '"service": "billing"' "baseline billing through the tunnel"
+stop_dev
+./bin/klados down dev-tunnel --namespace staging --wait --timeout 180s
 
 echo "==> [Postgres 18 E2E] Verifying pg18-reflink (serial + identity + non-public schema - P14) and ephemeral-schema copyMode:schema (pgmigrations - P16)..."
 kubectl apply -f - <<'EOF'

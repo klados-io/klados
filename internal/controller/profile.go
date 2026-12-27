@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -110,6 +111,8 @@ func resolveProfiles(
 	}
 
 	ns := preview.Spec.BaseNamespace
+	workloadPriority := make(map[string]int)
+	seenLocked := make(map[string]struct{})
 	for _, callerSvc := range rawServices {
 		if len(callerSvc.VolumeOverrides) > 0 {
 			resolved.CallerHadCustomVolumes = true
@@ -189,15 +192,34 @@ func resolveProfiles(
 		}
 		locked := profile.Spec.IsLockOverrides()
 		expandedTargetNames := make([]string, 0, len(workloads))
+		namesWorkload := slices.ContainsFunc(workloads, func(pw previewv1alpha1.ServiceProfileWorkload) bool {
+			return pw.TargetService == callerSvc.TargetService
+		})
 		for _, pw := range workloads {
-			merged := mergeServiceWithProfileWorkload(callerSvc, pw, locked)
-			resolved.Services = append(resolved.Services, merged)
+			named := pw.TargetService == callerSvc.TargetService
+			// Dev mode for one workload keeps its siblings running in-cluster without leaking
+			// caller-specific overrides (dev, httpRouteRef, containerName, etc.) onto them.
+			isAutoSibling := callerSvc.Dev.IsEnabled() && namesWorkload && !named
+			effectiveCaller := callerSvc
+			if isAutoSibling {
+				effectiveCaller = previewv1alpha1.ServiceOverride{
+					TargetService: pw.TargetService,
+					ProfileRef:    callerSvc.ProfileRef,
+				}
+			}
+			merged := mergeServiceWithProfileWorkload(effectiveCaller, pw, locked)
+			prio := profileWorkloadPriority(named, isAutoSibling)
+			resolved.Services = addProfileWorkload(resolved.Services, workloadPriority, merged, prio)
 			expandedTargetNames = append(expandedTargetNames, merged.TargetService)
 			if locked && len(pw.EnvOverrides) > 0 {
-				resolved.LockedEnvOverrides[merged.TargetService] = append(
-					resolved.LockedEnvOverrides[merged.TargetService],
-					pw.EnvOverrides...,
-				)
+				lockKey := profile.Name + "/" + merged.TargetService
+				if _, seen := seenLocked[lockKey]; !seen {
+					seenLocked[lockKey] = struct{}{}
+					resolved.LockedEnvOverrides[merged.TargetService] = append(
+						resolved.LockedEnvOverrides[merged.TargetService],
+						pw.EnvOverrides...,
+					)
+				}
 			}
 		}
 
@@ -247,6 +269,71 @@ func resolveProfiles(
 	}
 
 	return resolved, "", nil
+}
+
+func profileWorkloadPriority(named, isAutoSibling bool) int {
+	if named {
+		return 2
+	}
+	if !isAutoSibling {
+		return 1
+	}
+	return 0
+}
+
+// addProfileWorkload adds an expanded profile workload, keeping one entry per workload when several
+// services use the same profile. Explicitly named workloads take precedence over profile-level
+// expansions, which in turn take precedence over auto-expanded siblings; the winner inherits
+// missing overrides (image, env, containers, manifest, resources) from the other entry so e.g.
+// klados dev attaching to a CI preview preserves the CI overrides regardless of service order.
+func addProfileWorkload(
+	services []previewv1alpha1.ServiceOverride,
+	priorities map[string]int,
+	svc previewv1alpha1.ServiceOverride,
+	prio int,
+) []previewv1alpha1.ServiceOverride {
+	i := slices.IndexFunc(services, func(s previewv1alpha1.ServiceOverride) bool {
+		return s.TargetService == svc.TargetService
+	})
+	if i < 0 {
+		priorities[svc.TargetService] = prio
+		return append(services, svc)
+	}
+	existingPrio := priorities[svc.TargetService]
+	winner, other := services[i], svc
+	if prio > existingPrio || (prio == existingPrio && svc.Dev.IsEnabled() && !services[i].Dev.IsEnabled()) {
+		winner, other = svc, services[i]
+		priorities[svc.TargetService] = prio
+	}
+	if winner.Image == "" {
+		winner.Image = other.Image
+	}
+	if len(winner.Containers) == 0 && len(other.Containers) > 0 {
+		winner.Containers = other.Containers
+	}
+	if winner.Manifest == nil && other.Manifest != nil {
+		winner.Manifest = other.Manifest.DeepCopy()
+	}
+	if winner.Resources == nil && other.Resources != nil {
+		winner.Resources = other.Resources.DeepCopy()
+	}
+	if len(other.EnvOverrides) > 0 {
+		have := make(map[string]struct{}, len(winner.EnvOverrides))
+		for _, e := range winner.EnvOverrides {
+			have[e.Name] = struct{}{}
+		}
+		var inherited []previewv1alpha1.EnvVarOverride
+		for _, e := range other.EnvOverrides {
+			if _, ok := have[e.Name]; !ok {
+				inherited = append(inherited, e)
+			}
+		}
+		if len(inherited) > 0 {
+			winner.EnvOverrides = append(inherited, winner.EnvOverrides...)
+		}
+	}
+	services[i] = winner
+	return services
 }
 
 func mergeServiceWithProfileWorkload(

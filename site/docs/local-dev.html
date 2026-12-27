@@ -131,7 +131,7 @@
               <tr>
                 <td><strong><code>sync</code></strong></td>
                 <td><strong>In-cluster dev container</strong></td>
-                <td>Mounts a shared writable workspace (<code>emptyDir</code> or <code>ephemeralPVC</code> cache) into your dev container and injects <code>klados-tunnel</code> as a sidecar. Streams atomic <code>fsnotify</code> file deltas over <code>yamux</code>, forwards debug ports (<code>9229</code>, <code>2345</code>), and tails pod logs.</td>
+                <td>Mounts a shared writable workspace (<code>emptyDir</code> or <code>ephemeralPVC</code> cache) into your dev container and injects <code>klados-tunnel</code> as a sidecar. Streams atomic <code>fsnotify</code> file deltas over <code>yamux</code>, forwards debug ports (<code>9229</code>, <code>2345</code>), and tails pod logs. Files are uploaded as soon as the pod starts, before the app is ready, and again whenever the pod is replaced.</td>
                 <td>Linux-only native extensions, SPIFFE/mTLS services, or ultra-chatty DB loops where WAN latency matters.</td>
               </tr>
             </tbody>
@@ -183,6 +183,7 @@ services:
         port: 8080
     extraEnv:
       LOG_LEVEL: debug
+    skipEnvRewrite: [EGRESS_ALLOWED_URLS]
 
   worker:
     mode: tunnel
@@ -199,6 +200,10 @@ services:
       cachePvcSize: 2Gi
       debugPorts: [2345]
       ignore: ["tmp", "*.log"]</pre>
+        </div>
+
+        <div class="callout">
+          <strong>Services with a <code>ServiceProfile</code>:</strong> <code>--service</code> accepts either a workload name or a <code>ServiceProfile</code> name. When a profile runs several workloads, set <code>profile</code> and <code>targetService</code> in <code>klados.yaml</code> for the workload you develop; its siblings keep running in the cluster. Resolving profile names requires <code>get</code> on <code>serviceprofiles.klados.io</code> in the namespace.
         </div>
       </section>
 
@@ -250,7 +255,7 @@ klados dev alice -n staging -s api --port 8080:3000 --env-file apps/api/.env.kla
       <section id="env-and-networking" class="docs-section">
         <h2>Environment rewriting, config mounts &amp; proxy</h2>
         <ul>
-          <li><strong>Automatic URL &amp; split-host rewriting:</strong> Rewrites cluster-internal URLs (<code>postgres://</code>, <code>redis://</code>, <code>http://</code>, <code>amqp://</code>, <code>mongodb://</code>, <code>grpc://</code>, <code>kafka://</code>), split <code>*_HOST</code>/<code>*_PORT</code> pairs (<code>DB_HOST</code>/<code>DB_PORT</code>, <code>PGHOST</code>/<code>PGPORT</code>, <code>REDIS_HOST</code>/<code>REDIS_PORT</code>), and broker lists to deduplicated <code>127.0.0.1:&lt;port&gt;</code> forwarders. Public internet URLs (e.g. <code>https://api.stripe.com</code>) are never rewritten.</li>
+          <li><strong>Automatic URL &amp; split-host rewriting:</strong> Rewrites cluster-internal URLs (<code>postgres://</code>, <code>redis://</code>, <code>http://</code>, <code>amqp://</code>, <code>mongodb://</code>, <code>grpc://</code>, <code>kafka://</code>), split <code>*_HOST</code>/<code>*_PORT</code> pairs (<code>DB_HOST</code>/<code>DB_PORT</code>, <code>PGHOST</code>/<code>PGPORT</code>, <code>REDIS_HOST</code>/<code>REDIS_PORT</code>), and broker lists to deduplicated <code>127.0.0.1:&lt;port&gt;</code> forwarders. Public internet URLs (e.g. <code>https://api.stripe.com</code>) and wildcard hosts (<code>https://*:443</code>) are never rewritten; list a variable in <code>skipEnvRewrite</code> to pass it through unchanged.</li>
           <li><strong>Mounted ConfigMap materialization:</strong> Exports non-system mounted config files to a private <code>0700</code> temp directory (removed on exit) and rewrites env vars pointing at those paths (opt out with <code>--no-mount-files</code>).</li>
           <li><strong>Cluster-aware HTTP CONNECT + SOCKS5 proxy:</strong> Exposes <code>KLADOS_PROXY_ADDR</code> (and optionally <code>HTTP_PROXY</code>/<code>HTTPS_PROXY</code>/<code>ALL_PROXY</code> via <code>--proxy-env</code>), tunneling <code>*.svc</code> traffic through the preview pod and dialing public hosts directly.</li>
           <li><strong>Auto-reconnect &amp; idle-sleep keepalive:</strong> Transparently reconnects across laptop sleep/Wi-Fi drops while keeping all local <code>127.0.0.1:&lt;port&gt;</code> listeners bound on the same ports, and touches <code>klados.io/last-active-at</code> every 2 minutes.</li>

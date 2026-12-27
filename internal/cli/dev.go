@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -176,6 +178,10 @@ hot-reload file sync) modes.`,
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
+			if err := resolveDevTargets(ctx, c, baseNS, plans); err != nil {
+				return err
+			}
+
 			desiredSpec := buildDevPreviewSpec(devSpecInputs{
 				baseNS:         baseNS,
 				devCfg:         devCfg,
@@ -206,7 +212,9 @@ hot-reload file sync) modes.`,
 				return err
 			}
 
-			readyCR, err := waitForReady(ctx, c, key, cr.Generation, waitTimeout, 2*time.Second)
+			readyCR, err := waitForPreview(ctx, c, key, cr.Generation, waitTimeout, 2*time.Second, func(cur *previewv1alpha1.PreviewEnvironment) bool {
+				return devAttachable(cur, plans)
+			})
 			if err != nil {
 				if readyCR != nil {
 					_ = printSummary(out, summarizePreview(readyCR), false)
@@ -236,6 +244,7 @@ hot-reload file sync) modes.`,
 				reloadGrace:  reloadGrace,
 				proxyEnv:     proxyEnv,
 				noMountFiles: noMountFiles,
+				waitTimeout:  waitTimeout,
 			})
 
 			if downOnExit {
@@ -462,6 +471,80 @@ func buildDevServicePlans(in devPlanInputs) ([]devServicePlan, error) {
 		})
 	}
 	return plans, nil
+}
+
+// resolveDevTargets points each plan that names a ServiceProfile at the workload the profile runs,
+// because preview pods are labelled with the workload name.
+func resolveDevTargets(ctx context.Context, c client.Client, namespace string, plans []devServicePlan) error {
+	for i := range plans {
+		ov := &plans[i].Override
+		name := ov.ProfileRef
+		if name == "" {
+			name = ov.TargetService
+		}
+		profile := &previewv1alpha1.ServiceProfile{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, profile); err != nil {
+			// Developers may lack RBAC for profiles; the operator still reports a missing one.
+			if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || meta.IsNoMatchError(err) {
+				continue
+			}
+			return fmt.Errorf("get ServiceProfile %s/%s: %w", namespace, name, err)
+		}
+		targets := make([]string, 0, len(profile.Spec.Workloads))
+		for _, w := range profile.Spec.Workloads {
+			targets = append(targets, w.TargetService)
+		}
+		if len(targets) == 0 || slices.Contains(targets, ov.TargetService) {
+			continue
+		}
+		if len(targets) > 1 {
+			return fmt.Errorf("ServiceProfile %q has several workloads; set profile: %s and targetService for %q in klados.yaml to one of: %s",
+				name, name, plans[i].LogicalName, strings.Join(targets, ", "))
+		}
+		ov.ProfileRef = name
+		ov.TargetService = targets[0]
+	}
+	return nil
+}
+
+// devAttachable reports whether dev sessions can start: the preview is Ready, or it only waits for
+// this session's sync workloads, which usually cannot become ready before their files are uploaded.
+func devAttachable(cur *previewv1alpha1.PreviewEnvironment, plans []devServicePlan) bool {
+	if cur.Status.Phase == previewv1alpha1.PhaseReady {
+		return true
+	}
+	if cur.Status.Phase != previewv1alpha1.PhaseProvisioning {
+		return false
+	}
+	for _, cond := range cur.Status.Conditions {
+		if cond.Status != "False" {
+			continue
+		}
+		switch cond.Type {
+		case "PostgresReady", "RedisReady", "EphemeralServicesReady", "HooksReady", "ExternalSecretsReady", "RoutingReady":
+			return false
+		}
+	}
+	byTarget := make(map[string]previewv1alpha1.ServiceStatus, len(cur.Status.Services))
+	for _, st := range cur.Status.Services {
+		byTarget[st.TargetService] = st
+	}
+	syncing := make(map[string]bool)
+	for _, p := range plans {
+		target, mode := p.Override.TargetService, p.Override.Dev.EffectiveMode()
+		if st, ok := byTarget[target]; !ok || st.DevMode != mode {
+			return false
+		}
+		if mode == previewv1alpha1.DevModeSync {
+			syncing[target] = true
+		}
+	}
+	for target, st := range byTarget {
+		if !st.Ready && !syncing[target] {
+			return false
+		}
+	}
+	return len(syncing) > 0
 }
 
 type devSpecInputs struct {
@@ -703,7 +786,11 @@ func findRunningPreviewPod(ctx context.Context, cs kubernetes.Interface, namespa
 
 func printDevBanner(w io.Writer, p *previewv1alpha1.PreviewEnvironment) {
 	s := summarizePreview(p)
-	fmt.Fprintf(w, "\n=== Klados Dev Preview Ready: %s/%s ===\n", p.Namespace, p.Name)
+	state := "Ready"
+	if p.Status.Phase != "" && p.Status.Phase != previewv1alpha1.PhaseReady {
+		state = string(p.Status.Phase)
+	}
+	fmt.Fprintf(w, "\n=== Klados Dev Preview %s: %s/%s ===\n", state, p.Namespace, p.Name)
 	if s.PreviewURL != "" {
 		fmt.Fprintf(w, "  Preview URL:    %s\n", s.PreviewURL)
 	}
@@ -753,6 +840,7 @@ type devSessionRunOpts struct {
 	reloadGrace  time.Duration
 	proxyEnv     bool
 	noMountFiles bool
+	waitTimeout  time.Duration
 }
 
 func runDevSessions(ctx context.Context, out io.Writer, opts devSessionRunOpts) error {
@@ -838,7 +926,58 @@ func runSingleDevService(
 	})
 	defer sessMgr.Close()
 
-	cl, err := sessMgr.ConnectInitial(ctx)
+	var (
+		cl  *tunnel.Client
+		err error
+	)
+	if mode == previewv1alpha1.DevModeSync {
+		// The preview is not Ready yet, so the pod may still be starting.
+		timeout := opts.waitTimeout
+		if timeout <= 0 {
+			timeout = 5 * time.Minute
+		}
+		deadline := time.Now().Add(timeout)
+		loggedWait := false
+		for {
+			attemptTimeout := time.Until(deadline)
+			if attemptTimeout <= 0 {
+				if err == nil {
+					err = context.DeadlineExceeded
+				}
+				break
+			}
+			if attemptTimeout > 15*time.Second {
+				attemptTimeout = 15 * time.Second
+			}
+			attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+			cl, err = sessMgr.ConnectInitial(attemptCtx)
+			cancel()
+			if err == nil || ctx.Err() != nil {
+				break
+			}
+			if !loggedWait {
+				logLine(plan.LogicalName, "waiting for sync pod tunnel to accept connections (%v)...", err)
+				loggedWait = true
+			}
+			if !time.Now().Before(deadline) {
+				break
+			}
+			wait := time.Second
+			if rem := time.Until(deadline); rem < wait {
+				wait = rem
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(wait):
+			}
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+	} else {
+		cl, err = sessMgr.ConnectInitial(ctx)
+	}
 	if err != nil {
 		return fmt.Errorf("connect tunnel for %s: %w", plan.LogicalName, err)
 	}
@@ -850,10 +989,6 @@ func runSingleDevService(
 
 	if mode == previewv1alpha1.DevModeSync {
 		// In-cluster hot-reload sync mode: watch local dir, forward debug ports, stream app container logs.
-		go sessMgr.MaintainReconnect(ctx, func(reconnected *tunnel.Client) {
-			logLine(plan.LogicalName, "re-syncing workspace after reconnect...")
-		})
-
 		if plan.Override.Dev.Sync != nil {
 			for _, dp := range plan.Override.Dev.Sync.DebugPorts {
 				if dp <= 0 {
@@ -878,6 +1013,8 @@ func runSingleDevService(
 		if err != nil {
 			return err
 		}
+		// A replaced pod starts with an empty workspace, so every reconnect uploads it again.
+		go sessMgr.MaintainReconnect(ctx, func(*tunnel.Client) { watcher.Resync() })
 
 		// Stream remote app container logs concurrently.
 		go streamSyncPodLogs(ctx, opts.clientset, ns, opts.preview.Name, targetSvc, plan.Override.ContainerName, func(line string) {
@@ -898,9 +1035,16 @@ func runSingleDevService(
 		return fmt.Errorf("fetch preview env for %s: %w", plan.LogicalName, err)
 	}
 
+	skipKeys := make(map[string]struct{})
+	if plan.Config != nil {
+		for _, k := range plan.Config.SkipEnvRewrite {
+			skipKeys[k] = struct{}{}
+		}
+	}
 	rewrittenEnv, err := tunnel.RewriteEnv(ctx, rawEnv, fwd, tunnel.RewriteEnvOptions{
 		BaseNamespace:    ns,
 		ExplicitForwards: plan.Override.Dev.Forwards,
+		SkipKeys:         skipKeys,
 	})
 	if err != nil {
 		return fmt.Errorf("rewrite preview env for %s: %w", plan.LogicalName, err)

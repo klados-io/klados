@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -516,5 +517,145 @@ func TestSyncModeInitialAndWatchAndPathSafety(t *testing.T) {
 			t.Fatalf("timed out waiting for incremental delete")
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestSyncWatcherUploadsWorkspaceToReplacedPod(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	src, pod1, pod2 := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "main.py"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	startPod := func(dir string) *Server {
+		s, err := NewServer(ServerConfig{Mode: "sync", ControlAddr: "127.0.0.1:0", ProbeAddr: "-", Token: "tok", SyncDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Listen(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = s.Serve(ctx) }()
+		return s
+	}
+	waitFile := func(path string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(path); err == nil {
+				return
+			}
+		}
+		t.Fatalf("%s was never synced", path)
+	}
+	waitGone := func(path string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				return
+			}
+		}
+		t.Fatalf("%s was never deleted", path)
+	}
+
+	if err := os.WriteFile(filepath.Join(src, "obsolete.py"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	first := startPod(pod1)
+	var addr atomic.Value
+	addr.Store(first.ControlAddress())
+	var blockDial atomic.Bool
+	m := NewSessionManager(func(context.Context) (net.Conn, error) {
+		if blockDial.Load() {
+			return nil, fmt.Errorf("pod restarting")
+		}
+		return net.Dial("tcp", addr.Load().(string))
+	}, ClientConfig{Token: "tok"})
+	defer m.Close()
+	if _, err := m.ConnectInitial(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewSyncWatcher(SyncWatcherConfig{RootDir: src, Debounce: 30 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go m.MaintainReconnect(ctx, func(*Client) { w.Resync() })
+	go func() { _ = w.Watch(ctx, m.Current) }()
+	waitFile(filepath.Join(pod1, "main.py"))
+	waitFile(filepath.Join(pod1, "obsolete.py"))
+
+	// Disconnect, delete obsolete.py and edit main.py while offline, then reconnect to the same pod dir.
+	blockDial.Store(true)
+	_ = first.Close()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if cl := m.Current(); cl == nil || cl.IsClosed() {
+			break
+		}
+	}
+	if err := os.Remove(filepath.Join(src, "obsolete.py")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "main.py"), []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Let the debounce timer fire while disconnected so changes are held in pending.
+	time.Sleep(100 * time.Millisecond)
+
+	restartedSameDir := startPod(pod1)
+	addr.Store(restartedSameDir.ControlAddress())
+	blockDial.Store(false)
+	waitGone(filepath.Join(pod1, "obsolete.py"))
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(filepath.Join(pod1, "main.py")); err == nil && string(b) == "v2" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("main.py update made while disconnected was never synced")
+		}
+	}
+
+	// Now replace the pod with a fresh empty workspace (pod2) and verify full re-upload.
+	second := startPod(pod2)
+	defer second.Close()
+	addr.Store(second.ControlAddress())
+	_ = restartedSameDir.Close()
+	waitFile(filepath.Join(pod2, "main.py"))
+	if _, err := os.Stat(filepath.Join(pod2, "obsolete.py")); !os.IsNotExist(err) {
+		t.Fatalf("deleted file unexpectedly appeared in replaced pod")
+	}
+}
+
+func TestRewriteEnvTrailingDotWildcardAndSkipKeys(t *testing.T) {
+	fwd := NewForwarder(nil)
+	defer fwd.Close()
+	in := map[string]string{
+		"API_URL":        "http://api.app.svc.cluster.local.:3000/v1",
+		"API_URL_NODOT":  "http://api.app.svc.cluster.local:3000/v2",
+		"ANY_HOST_URL":   "https://*:443",
+		"EGRESS_ALLOWED": "http://api.app.svc:3000",
+		"PUBLIC_URL":     "https://api.stripe.com.",
+		"KEEP_HOST":      "db.app.svc",
+		"KEEP_PORT":      "5432",
+	}
+	out, err := RewriteEnv(context.Background(), in, fwd, RewriteEnvOptions{
+		BaseNamespace: "app",
+		SkipKeys: map[string]struct{}{
+			"EGRESS_ALLOWED": {},
+			"KEEP_PORT":      {},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out["API_URL"], "http://127.0.0.1:") {
+		t.Errorf("trailing-dot host not rewritten: %s", out["API_URL"])
+	}
+	if len(fwd.Entries()) != 1 {
+		t.Errorf("expected trailing-dot and non-trailing-dot hosts to share one forwarder, got %+v", fwd.Entries())
+	}
+	for _, k := range []string{"ANY_HOST_URL", "EGRESS_ALLOWED", "PUBLIC_URL", "KEEP_HOST", "KEEP_PORT"} {
+		if out[k] != in[k] {
+			t.Errorf("%s changed to %s", k, out[k])
+		}
 	}
 }
