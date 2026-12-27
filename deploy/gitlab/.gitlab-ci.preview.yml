@@ -29,7 +29,7 @@ stages:
   - preview
 
 variables:
-  KLADOS_CLI_IMAGE: "ghcr.io/spichen/klados-cli:latest"
+  KLADOS_CLI_IMAGE: "ghcr.io/klados-io/klados-cli:latest"
   PREVIEW_NAME: "mr-${CI_MERGE_REQUEST_IID}"
   PREVIEW_NAMESPACE: "staging"
   BASE_DOMAIN: "staging.example.com"

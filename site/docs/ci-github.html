@@ -323,7 +323,7 @@ jobs:
         <h2>Using the CLI container image &amp; security notes</h2>
         <ul>
           <li>
-            <strong>Alternative to <code>install.sh</code>:</strong> For the teardown job (or a separate deploy job after image builds), you can run directly inside <code>container: ghcr.io/spichen/klados-cli:latest</code>, which already ships <code>klados</code>, <code>jq</code>, and <code>curl</code>.
+            <strong>Alternative to <code>install.sh</code>:</strong> For the teardown job (or a separate deploy job after image builds), you can run directly inside <code>container: ghcr.io/klados-io/klados-cli:latest</code>, which already ships <code>klados</code>, <code>jq</code>, and <code>curl</code>.
           </li>
           <li>
             <strong>Fork pull requests:</strong> GitHub intentionally withholds repository secrets (like <code>PREVIEW_KUBECONFIG</code>) from <code>pull_request</code> workflows opened from forks. Keep previews triggered by <code>pull_request</code> rather than <code>pull_request_target</code> unless you explicitly review untrusted PRs before running.

@@ -143,7 +143,7 @@
           </div>
 
           <div class="term-panel" data-term-panel="helm">
-<pre>helm install klados oci://ghcr.io/spichen/charts/klados \
+<pre>helm install klados oci://ghcr.io/klados-io/charts/klados \
   --namespace klados-system --create-namespace</pre>
           </div>
         </div>
@@ -157,7 +157,7 @@
       <section id="install-cli" class="docs-section">
         <h2>Install the <code>klados</code> CLI</h2>
         <p>
-          Install the <code>klados</code> binary on macOS or Linux. Pass <code>--operator</code> to deploy the operator at the same time, or use the published <code>ghcr.io/spichen/klados-cli:latest</code> container image in CI pipelines:
+          Install the <code>klados</code> binary on macOS or Linux. Pass <code>--operator</code> to deploy the operator at the same time, or use the published <code>ghcr.io/klados-io/klados-cli:latest</code> container image in CI pipelines:
         </p>
         <div class="terminal" data-term-tabs>
           <div class="terminal-bar">
@@ -181,7 +181,7 @@
           </div>
 
           <div class="term-panel" data-term-panel="docker">
-<pre>docker run --rm -v ~/.kube:/root/.kube:ro ghcr.io/spichen/klados-cli:latest klados version</pre>
+<pre>docker run --rm -v ~/.kube:/root/.kube:ro ghcr.io/klados-io/klados-cli:latest klados version</pre>
           </div>
         </div>
       </section>

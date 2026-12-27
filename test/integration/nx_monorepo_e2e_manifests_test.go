@@ -23,7 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
 
 func applyYAMLManifestInNamespace(t *testing.T, relPath, targetNS string) {

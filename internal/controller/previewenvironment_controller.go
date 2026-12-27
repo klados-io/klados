@@ -25,12 +25,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/ephemeral"
-	"github.com/spichen/klados/internal/eso"
-	"github.com/spichen/klados/internal/poddefaults"
-	"github.com/spichen/klados/internal/postgres"
-	"github.com/spichen/klados/internal/redis"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/ephemeral"
+	"github.com/klados-io/klados/internal/eso"
+	"github.com/klados-io/klados/internal/poddefaults"
+	"github.com/klados-io/klados/internal/postgres"
+	"github.com/klados-io/klados/internal/redis"
 )
 
 const (

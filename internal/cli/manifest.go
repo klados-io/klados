@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/spichen/klados/internal/manifestdiff"
+	"github.com/klados-io/klados/internal/manifestdiff"
 )
 
 type manifestFlags struct {

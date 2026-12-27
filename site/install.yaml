@@ -1558,7 +1558,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: manager
-          image: ghcr.io/spichen/klados:latest
+          image: ghcr.io/klados-io/klados:latest
           imagePullPolicy: IfNotPresent
           args:
             - --leader-elect

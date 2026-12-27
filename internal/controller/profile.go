@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
 
 // ResolvedPreview holds the expanded workloads, Postgres, Redis, and Hooks produced by merging

@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
 
 // RoutingInfo summarizes the external and mesh routing endpoints computed for a preview service.

@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/spichen/klados/internal/cli"
+	"github.com/klados-io/klados/internal/cli"
 )
 
 func run(args []string) error {

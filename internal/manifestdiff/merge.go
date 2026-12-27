@@ -1,7 +1,7 @@
 package manifestdiff
 
 import (
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
 
 // ApplyDiffToSpec merges a computed DiffResult into a PreviewEnvironmentSpec, preserving explicit

@@ -46,7 +46,7 @@ variables:
 How the template works:
 
 1. `build_affected_apps` runs `npx --yes nx show projects --affected --type=app --json | jq -r '.[]'`, builds and pushes only affected images to `$CI_REGISTRY_IMAGE`, and passes `AFFECTED_APPS` via a `dotenv` artifact.
-2. `deploy_preview` runs in `ghcr.io/spichen/klados-cli:latest`, expands each affected app via `APP_DEPLOYMENTS_MAP` (or cluster-side `ServiceProfile` CRDs), executes `klados up --wait --json`, and exports `PREVIEW_URL` in `deploy.env`.
+2. `deploy_preview` runs in `ghcr.io/klados-io/klados-cli:latest`, expands each affected app via `APP_DEPLOYMENTS_MAP` (or cluster-side `ServiceProfile` CRDs), executes `klados up --wait --json`, and exports `PREVIEW_URL` in `deploy.env`.
 3. `stop_preview` runs automatically via `on_stop` and `auto_stop_in: 24 hours` with `allow_failure: true` and `GIT_STRATEGY: none`.
 
 ---

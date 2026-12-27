@@ -8,7 +8,7 @@
 
 set -eu
 
-REPO="spichen/klados"
+REPO="klados-io/klados"
 MANIFEST_URL="https://klados.io/install.yaml"
 VERSION="${KLADOS_VERSION:-latest}"
 INSTALL_DIR="${KLADOS_INSTALL_DIR:-}"

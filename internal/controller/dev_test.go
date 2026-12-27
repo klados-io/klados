@@ -13,9 +13,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/poddefaults"
-	"github.com/spichen/klados/internal/tunnel"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/poddefaults"
+	"github.com/klados-io/klados/internal/tunnel"
 )
 
 func TestReconcileDevModeTunnelAndSyncAndTeardown(t *testing.T) {

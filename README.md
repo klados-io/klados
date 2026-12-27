@@ -43,7 +43,7 @@ kubectl apply -f https://klados.io/install.yaml
 **Helm:**
 
 ```bash
-helm install klados oci://ghcr.io/spichen/charts/klados \
+helm install klados oci://ghcr.io/klados-io/charts/klados \
   --namespace klados-system --create-namespace
 ```
 

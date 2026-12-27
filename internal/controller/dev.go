@@ -19,13 +19,13 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/tunnel"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/tunnel"
 )
 
 const (
 	// DefaultTunnelImage is the default unprivileged klados-tunnel stub/sidecar image.
-	DefaultTunnelImage = "ghcr.io/spichen/klados-tunnel:latest"
+	DefaultTunnelImage = "ghcr.io/klados-io/klados-tunnel:latest"
 
 	// DevAuthSecretTokenKey is the key in prev-<preview>-dev-auth holding the 256-bit tunnel token.
 	DevAuthSecretTokenKey = "token"

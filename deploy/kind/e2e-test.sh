@@ -93,7 +93,7 @@ kubectl apply -f config/crd/
 kubectl apply -f "${MONOREPO_DIR}/k8s/staging-baseline.yaml"
 kubectl apply -f config/rbac/rbac.yaml
 kubectl apply -f config/policy/validating-admission-policy.yaml
-sed "s|ghcr.io/spichen/klados:latest|${OPERATOR_IMG}|g" config/manager/manager.yaml | kubectl apply -f -
+sed "s|ghcr.io/klados-io/klados:latest|${OPERATOR_IMG}|g" config/manager/manager.yaml | kubectl apply -f -
 kubectl apply -f "${MONOREPO_DIR}/k8s/service-profiles.yaml"
 kubectl apply -f "${MONOREPO_DIR}/k8s/policies.yaml"
 

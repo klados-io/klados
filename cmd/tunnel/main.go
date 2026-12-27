@@ -11,8 +11,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/spichen/klados/internal/tunnel"
-	"github.com/spichen/klados/internal/version"
+	"github.com/klados-io/klados/internal/tunnel"
+	"github.com/klados-io/klados/internal/version"
 )
 
 func parsePortList(raw string) ([]int32, error) {
