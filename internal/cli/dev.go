@@ -498,8 +498,8 @@ func resolveDevTargets(ctx context.Context, c client.Client, namespace string, p
 			continue
 		}
 		if len(targets) > 1 {
-			return fmt.Errorf("ServiceProfile %q has several workloads; set targetService for %q in klados.yaml to one of: %s",
-				name, plans[i].LogicalName, strings.Join(targets, ", "))
+			return fmt.Errorf("ServiceProfile %q has several workloads; set profile: %s and targetService for %q in klados.yaml to one of: %s",
+				name, name, plans[i].LogicalName, strings.Join(targets, ", "))
 		}
 		ov.ProfileRef = name
 		ov.TargetService = targets[0]
@@ -515,6 +515,15 @@ func devAttachable(cur *previewv1alpha1.PreviewEnvironment, plans []devServicePl
 	}
 	if cur.Status.Phase != previewv1alpha1.PhaseProvisioning {
 		return false
+	}
+	for _, cond := range cur.Status.Conditions {
+		if cond.Status != "False" {
+			continue
+		}
+		switch cond.Type {
+		case "PostgresReady", "RedisReady", "EphemeralServicesReady", "HooksReady", "ExternalSecretsReady", "RoutingReady":
+			return false
+		}
 	}
 	byTarget := make(map[string]previewv1alpha1.ServiceStatus, len(cur.Status.Services))
 	for _, st := range cur.Status.Services {
@@ -777,7 +786,11 @@ func findRunningPreviewPod(ctx context.Context, cs kubernetes.Interface, namespa
 
 func printDevBanner(w io.Writer, p *previewv1alpha1.PreviewEnvironment) {
 	s := summarizePreview(p)
-	fmt.Fprintf(w, "\n=== Klados Dev Preview Ready: %s/%s ===\n", p.Namespace, p.Name)
+	state := "Ready"
+	if p.Status.Phase != "" && p.Status.Phase != previewv1alpha1.PhaseReady {
+		state = string(p.Status.Phase)
+	}
+	fmt.Fprintf(w, "\n=== Klados Dev Preview %s: %s/%s ===\n", state, p.Namespace, p.Name)
 	if s.PreviewURL != "" {
 		fmt.Fprintf(w, "  Preview URL:    %s\n", s.PreviewURL)
 	}
@@ -913,17 +926,57 @@ func runSingleDevService(
 	})
 	defer sessMgr.Close()
 
-	cl, err := sessMgr.ConnectInitial(ctx)
+	var (
+		cl  *tunnel.Client
+		err error
+	)
 	if mode == previewv1alpha1.DevModeSync {
 		// The preview is not Ready yet, so the pod may still be starting.
-		for deadline := time.Now().Add(opts.waitTimeout); err != nil && time.Now().Before(deadline); {
+		timeout := opts.waitTimeout
+		if timeout <= 0 {
+			timeout = 5 * time.Minute
+		}
+		deadline := time.Now().Add(timeout)
+		loggedWait := false
+		for {
+			attemptTimeout := time.Until(deadline)
+			if attemptTimeout <= 0 {
+				if err == nil {
+					err = context.DeadlineExceeded
+				}
+				break
+			}
+			if attemptTimeout > 15*time.Second {
+				attemptTimeout = 15 * time.Second
+			}
+			attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+			cl, err = sessMgr.ConnectInitial(attemptCtx)
+			cancel()
+			if err == nil || ctx.Err() != nil {
+				break
+			}
+			if !loggedWait {
+				logLine(plan.LogicalName, "waiting for sync pod tunnel to accept connections (%v)...", err)
+				loggedWait = true
+			}
+			if !time.Now().Before(deadline) {
+				break
+			}
+			wait := time.Second
+			if rem := time.Until(deadline); rem < wait {
+				wait = rem
+			}
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(time.Second):
+			case <-time.After(wait):
 			}
-			cl, err = sessMgr.ConnectInitial(ctx)
 		}
+		if ctx.Err() != nil {
+			return nil
+		}
+	} else {
+		cl, err = sessMgr.ConnectInitial(ctx)
 	}
 	if err != nil {
 		return fmt.Errorf("connect tunnel for %s: %w", plan.LogicalName, err)

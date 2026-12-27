@@ -320,17 +320,53 @@ func TestDevModePolicyEnforcementAndProfileMerge(t *testing.T) {
 }
 
 func TestResolveProfilesDevModeStaysOnNamedWorkload(t *testing.T) {
+	lockTrue := true
 	profile := &previewv1alpha1.ServiceProfile{
 		ObjectMeta: metav1.ObjectMeta{Name: "docs", Namespace: "app"},
-		Spec: previewv1alpha1.ServiceProfileSpec{Workloads: []previewv1alpha1.ServiceProfileWorkload{
-			{TargetService: "docs-api"}, {TargetService: "docs-worker"},
-		}},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			LockOverrides: &lockTrue,
+			Workloads: []previewv1alpha1.ServiceProfileWorkload{
+				{
+					TargetService: "docs-api",
+					EnvOverrides:  []previewv1alpha1.EnvVarOverride{{Name: "LOCKED", Value: "1"}},
+				},
+				{
+					TargetService: "docs-worker",
+					EnvOverrides:  []previewv1alpha1.EnvVarOverride{{Name: "LOCKED", Value: "1"}},
+				},
+			},
+		},
 	}
 	c := fake.NewClientBuilder().WithScheme(buildTestScheme(t)).WithObjects(profile).Build()
 	dev := func(target string) previewv1alpha1.ServiceOverride {
 		return previewv1alpha1.ServiceOverride{TargetService: target, ProfileRef: "docs", Dev: &previewv1alpha1.ServiceDevSpec{Enabled: true}}
 	}
-	ci := previewv1alpha1.ServiceOverride{TargetService: "docs", Image: "ghcr.io/org/docs:pr-1"}
+	devWithRoute := dev("docs-api")
+	devWithRoute.HTTPRouteRef = "docs-route"
+	devWithRoute.ContainerName = "api"
+	ci := previewv1alpha1.ServiceOverride{
+		TargetService: "docs",
+		Image:         "ghcr.io/org/docs:pr-1",
+		EnvOverrides:  []previewv1alpha1.EnvVarOverride{{Name: "FEATURE", Value: "on"}},
+	}
+
+	byTarget := func(svcs []previewv1alpha1.ServiceOverride, name string) previewv1alpha1.ServiceOverride {
+		for _, s := range svcs {
+			if s.TargetService == name {
+				return s
+			}
+		}
+		t.Fatalf("missing target %q in %+v", name, svcs)
+		return previewv1alpha1.ServiceOverride{}
+	}
+	hasEnv := func(envs []previewv1alpha1.EnvVarOverride, name, val string) bool {
+		for _, e := range envs {
+			if e.Name == name && e.Value == val {
+				return true
+			}
+		}
+		return false
+	}
 
 	for _, tc := range []struct {
 		name      string
@@ -338,10 +374,12 @@ func TestResolveProfilesDevModeStaysOnNamedWorkload(t *testing.T) {
 		apiDev    bool
 		workerDev bool
 		image     string
+		wantFeat  bool
 	}{
-		{"one workload", []previewv1alpha1.ServiceOverride{dev("docs-api")}, true, false, ""},
-		{"both workloads", []previewv1alpha1.ServiceOverride{dev("docs-api"), dev("docs-worker")}, true, true, ""},
-		{"attach to CI preview", []previewv1alpha1.ServiceOverride{ci, dev("docs-worker")}, false, true, ci.Image},
+		{"one workload", []previewv1alpha1.ServiceOverride{devWithRoute}, true, false, "", false},
+		{"both workloads", []previewv1alpha1.ServiceOverride{devWithRoute, dev("docs-worker")}, true, true, "", false},
+		{"attach to CI preview", []previewv1alpha1.ServiceOverride{ci, dev("docs-worker")}, false, true, ci.Image, true},
+		{"dev before CI preview", []previewv1alpha1.ServiceOverride{dev("docs-worker"), ci}, false, true, ci.Image, true},
 	} {
 		preview := &previewv1alpha1.PreviewEnvironment{
 			ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "app"},
@@ -354,12 +392,21 @@ func TestResolveProfilesDevModeStaysOnNamedWorkload(t *testing.T) {
 		if len(resolved.Services) != 2 {
 			t.Fatalf("%s: expected one entry per workload, got %+v", tc.name, resolved.Services)
 		}
-		api, worker := resolved.Services[0], resolved.Services[1]
+		api, worker := byTarget(resolved.Services, "docs-api"), byTarget(resolved.Services, "docs-worker")
 		if api.Dev.IsEnabled() != tc.apiDev || worker.Dev.IsEnabled() != tc.workerDev {
 			t.Errorf("%s: dev api=%v worker=%v", tc.name, api.Dev.IsEnabled(), worker.Dev.IsEnabled())
 		}
 		if api.Image != tc.image || worker.Image != tc.image {
 			t.Errorf("%s: images api=%q worker=%q, want %q", tc.name, api.Image, worker.Image, tc.image)
+		}
+		if worker.HTTPRouteRef != "" || worker.ContainerName != "" {
+			t.Errorf("%s: caller fields leaked to sibling worker: route=%q container=%q", tc.name, worker.HTTPRouteRef, worker.ContainerName)
+		}
+		if tc.wantFeat && (!hasEnv(api.EnvOverrides, "FEATURE", "on") || !hasEnv(worker.EnvOverrides, "FEATURE", "on")) {
+			t.Errorf("%s: expected CI env overrides preserved on both workloads: api=%+v worker=%+v", tc.name, api.EnvOverrides, worker.EnvOverrides)
+		}
+		if len(resolved.LockedEnvOverrides["docs-api"]) != 1 || len(resolved.LockedEnvOverrides["docs-worker"]) != 1 {
+			t.Errorf("%s: expected deduplicated LockedEnvOverrides, got %+v", tc.name, resolved.LockedEnvOverrides)
 		}
 	}
 }

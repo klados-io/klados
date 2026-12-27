@@ -259,8 +259,8 @@ func TestResolveDevTargets(t *testing.T) {
 	}
 
 	err := resolveDevTargets(context.Background(), c, "app", []devServicePlan{devPlan("docs", "docs", previewv1alpha1.DevModeTunnel)})
-	if err == nil || !strings.Contains(err.Error(), "docs-api, docs-worker") {
-		t.Errorf("expected an error listing the workloads, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "profile: docs") || !strings.Contains(err.Error(), "docs-api, docs-worker") {
+		t.Errorf("expected an error listing profile and workloads, got %v", err)
 	}
 }
 
@@ -269,22 +269,28 @@ func TestDevAttachable(t *testing.T) {
 	st := func(name string, mode previewv1alpha1.DevMode, ready bool) previewv1alpha1.ServiceStatus {
 		return previewv1alpha1.ServiceStatus{TargetService: name, DevMode: mode, Ready: ready}
 	}
+	cond := func(typ, status string) previewv1alpha1.PreviewCondition {
+		return previewv1alpha1.PreviewCondition{Type: typ, Status: status}
+	}
 	plans := []devServicePlan{devPlan("api", "api", syn), devPlan("web", "web", tun)}
 	for _, tc := range []struct {
 		name  string
 		phase previewv1alpha1.PreviewPhase
 		svcs  []previewv1alpha1.ServiceStatus
+		conds []previewv1alpha1.PreviewCondition
 		want  bool
 	}{
-		{"ready", previewv1alpha1.PhaseReady, nil, true},
-		{"only sync unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, true},
-		{"tunnel unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, false)}, false},
-		{"other service unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true), st("db", "", false)}, false},
-		{"stale status", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", "", true), st("web", tun, true)}, false},
-		{"before workloads", previewv1alpha1.PhaseProvisioning, nil, false},
+		{"ready", previewv1alpha1.PhaseReady, nil, nil, true},
+		{"only sync unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("PostgresReady", "True"), cond("WorkloadReady", "False")}, true},
+		{"prereq postgres provisioning with stale services", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("PostgresReady", "False")}, false},
+		{"prereq hooks running with stale services", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, true), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("HooksReady", "False")}, false},
+		{"tunnel unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, false)}, nil, false},
+		{"other service unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true), st("db", "", false)}, nil, false},
+		{"stale status", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", "", true), st("web", tun, true)}, nil, false},
+		{"before workloads", previewv1alpha1.PhaseProvisioning, nil, nil, false},
 	} {
 		cur := &previewv1alpha1.PreviewEnvironment{}
-		cur.Status.Phase, cur.Status.Services = tc.phase, tc.svcs
+		cur.Status.Phase, cur.Status.Services, cur.Status.Conditions = tc.phase, tc.svcs, tc.conds
 		if got := devAttachable(cur, plans); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}

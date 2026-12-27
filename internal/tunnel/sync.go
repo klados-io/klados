@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -233,6 +234,9 @@ func (w *SyncWatcher) Watch(ctx context.Context, getClient func() *Client) error
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
+	resyncRetry := time.NewTimer(time.Hour)
+	resyncRetry.Stop()
+	defer resyncRetry.Stop()
 
 	flushPending := func() {
 		if len(pending) == 0 {
@@ -298,7 +302,8 @@ func (w *SyncWatcher) Watch(ctx context.Context, getClient func() *Client) error
 		n, err := cl.ApplySyncBatch(applyCtx, ops)
 		cancel()
 		if err != nil {
-			if cl.IsClosed() {
+			var rejected *syncRejectedError
+			if !errors.As(err, &rejected) {
 				for _, p := range paths {
 					pending[p] = struct{}{}
 				}
@@ -307,6 +312,25 @@ func (w *SyncWatcher) Watch(ctx context.Context, getClient func() *Client) error
 			return
 		}
 		w.cfg.Logger("synced %d file change(s)", n)
+	}
+
+	runResync := func() {
+		cl := getClient()
+		if cl == nil || cl.IsClosed() {
+			return
+		}
+		w.cfg.Logger("re-syncing workspace after reconnect...")
+		n, err := w.InitialSync(ctx, cl)
+		if err != nil {
+			w.cfg.Logger("re-sync failed: %v", err)
+			if !cl.IsClosed() && ctx.Err() == nil {
+				resyncRetry.Reset(time.Second)
+			}
+			return
+		}
+		resyncRetry.Stop()
+		w.cfg.Logger("re-sync complete (%d items)", n)
+		flushPending()
 	}
 
 	for {
@@ -339,18 +363,9 @@ func (w *SyncWatcher) Watch(ctx context.Context, getClient func() *Client) error
 		case <-timer.C:
 			flushPending()
 		case <-w.resync:
-			cl := getClient()
-			if cl == nil || cl.IsClosed() {
-				continue
-			}
-			w.cfg.Logger("re-syncing workspace after reconnect...")
-			n, err := w.InitialSync(ctx, cl)
-			if err != nil {
-				w.cfg.Logger("re-sync failed: %v", err)
-				continue
-			}
-			w.cfg.Logger("re-sync complete (%d items)", n)
-			flushPending()
+			runResync()
+		case <-resyncRetry.C:
+			runResync()
 		}
 	}
 }

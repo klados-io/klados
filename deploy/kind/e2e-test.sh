@@ -8,6 +8,7 @@ TUNNEL_IMG="klados-tunnel:e2e"
 MONOREPO_DIR="examples/nx-monorepo"
 PF_PID=""
 DEV_PID=""
+DEV_SRC=""
 
 cleanup_pf() {
   if [ -n "${PF_PID}" ]; then
@@ -24,7 +25,14 @@ stop_dev() {
     DEV_PID=""
   fi
 }
-trap 'cleanup_pf; stop_dev' EXIT
+
+cleanup_dev_src() {
+  if [ -n "${DEV_SRC}" ]; then
+    rm -rf "${DEV_SRC}"
+    DEV_SRC=""
+  fi
+}
+trap 'cleanup_pf; stop_dev; cleanup_dev_src' EXIT
 
 # retry <seconds> <command...>: succeed once the command does; on timeout print the klados dev log.
 retry() {
