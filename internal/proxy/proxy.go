@@ -216,7 +216,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Inject the preview routing header or append W3C baggage member (preserving existing baggage).
 	injectRoutingHeader(outReq.Header, preview)
+	stop := h.keepActive(r.Context(), preview)
+	defer stop()
 	h.proxy.ServeHTTP(w, outReq)
+}
+
+// keepActive records activity until the returned function is called, so a preview does not go to sleep
+// under a long-lived connection such as a WebSocket or an event stream.
+func (h *Handler) keepActive(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment) context.CancelFunc {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		ticker := time.NewTicker(h.Cfg.ActivityTouchInterval / 2)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = h.touchActivity(ctx, preview, false)
+			}
+		}
+	}()
+	return cancel
 }
 
 func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
