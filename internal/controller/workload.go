@@ -9,6 +9,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1466,6 +1467,15 @@ func isStatefulSetRolloutComplete(s *appsv1.StatefulSet, desired int32) bool {
 	return s.Status.ReadyReplicas >= desired || s.Status.AvailableReplicas >= desired
 }
 
+func podNewerThan(a, b *corev1.Pod) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return b.CreationTimestamp.Before(&a.CreationTimestamp)
+	}
+	rvA, errA := strconv.ParseUint(a.ResourceVersion, 10, 64)
+	rvB, errB := strconv.ParseUint(b.ResourceVersion, 10, 64)
+	return errA == nil && errB == nil && rvA > rvB
+}
+
 // newestRevisionPods drops terminating pods and pods of older revisions, so an old crash is never
 // reported for the new version.
 func newestRevisionPods(pods []corev1.Pod) []*corev1.Pod {
@@ -1475,7 +1485,7 @@ func newestRevisionPods(pods []corev1.Pod) []*corev1.Pod {
 	var newest *corev1.Pod
 	for i := range pods {
 		p := &pods[i]
-		if p.DeletionTimestamp.IsZero() && (newest == nil || newest.CreationTimestamp.Before(&p.CreationTimestamp)) {
+		if p.DeletionTimestamp.IsZero() && (newest == nil || podNewerThan(p, newest)) {
 			newest = p
 		}
 	}
@@ -1497,6 +1507,19 @@ type podIssue struct {
 	Fatal bool
 }
 
+func (i podIssue) severity() int {
+	switch {
+	case i.Message == "":
+		return 0
+	case i.Fatal:
+		return 3
+	case !i.NoCapacity:
+		return 2
+	default:
+		return 1
+	}
+}
+
 // inspectPreviewPodIssues inspects pods for a preview service and returns a concise diagnostic
 // message for ImagePullBackOff, CrashLoopBackOff, CreateContainerConfigError, OOMKilled, or Unschedulable (L6).
 func inspectPreviewPodIssues(ctx context.Context, c client.Client, ns, previewName, targetService string) string {
@@ -1509,8 +1532,15 @@ func inspectPodIssue(ctx context.Context, c client.Client, ns, previewName, targ
 	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(previewSelectorLabels(previewName, targetService))); err != nil {
 		return podIssue{}
 	}
+	var best podIssue
+	consider := func(candidate podIssue) {
+		if candidate.severity() > best.severity() {
+			best = candidate
+		}
+	}
 	for _, pod := range newestRevisionPods(pods.Items) {
 		startedAt := pod.CreationTimestamp.Time
+		unschedulable := false
 		for _, cond := range pod.Status.Conditions {
 			if cond.Type != corev1.PodScheduled {
 				continue
@@ -1519,11 +1549,16 @@ func inspectPodIssue(ctx context.Context, c client.Client, ns, previewName, targ
 				startedAt = cond.LastTransitionTime.Time
 			}
 			if cond.Status == corev1.ConditionFalse && cond.Reason == corev1.PodReasonUnschedulable {
+				unschedulable = true
 				if strings.Contains(cond.Message, "Insufficient") || strings.Contains(cond.Message, "Too many pods") {
-					return podIssue{NoCapacity: true, Message: fmt.Sprintf("waiting for capacity: pod %s unschedulable: %s", pod.Name, cond.Message)}
+					consider(podIssue{NoCapacity: true, Message: fmt.Sprintf("waiting for capacity: pod %s unschedulable: %s", pod.Name, cond.Message)})
+				} else {
+					consider(podIssue{Message: fmt.Sprintf("pod %s unschedulable: %s", pod.Name, cond.Message)})
 				}
-				return podIssue{Message: fmt.Sprintf("pod %s unschedulable: %s", pod.Name, cond.Message)}
 			}
+		}
+		if unschedulable {
+			continue
 		}
 		allStatuses := append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...)
 		allStatuses = append(allStatuses, pod.Status.ContainerStatuses...)
@@ -1537,23 +1572,45 @@ func inspectPodIssue(ctx context.Context, c client.Client, ns, previewName, targ
 						issue.Message = fmt.Sprintf("pod %s container %s: %s after %d restart(s), last exit: %s (code %d)", pod.Name, cs.Name, w.Reason, cs.RestartCount, last.Reason, last.ExitCode)
 					}
 					issue.Fatal = maxRestarts > 0 && cs.RestartCount >= maxRestarts
-					return issue
+					consider(issue)
+					continue
 				case "ImagePullBackOff", "ErrImagePull":
 					issue.Fatal = imagePullTimeout > 0 && now.Sub(startedAt) >= imagePullTimeout
-					return issue
+					consider(issue)
+					continue
 				case "InvalidImageName":
 					issue.Fatal = imagePullTimeout > 0
-					return issue
+					consider(issue)
+					continue
 				case "CreateContainerConfigError", "CreateContainerError":
-					return issue
+					consider(issue)
+					continue
 				}
 			}
 			if last != nil && last.Reason == "OOMKilled" {
-				return podIssue{Message: fmt.Sprintf("pod %s container %s: OOMKilled", pod.Name, cs.Name)}
+				issue := podIssue{
+					Message: fmt.Sprintf("pod %s container %s: OOMKilled", pod.Name, cs.Name),
+					Fatal:   maxRestarts > 0 && !cs.Ready && cs.RestartCount >= maxRestarts,
+				}
+				if issue.Fatal {
+					issue.Message = fmt.Sprintf("pod %s container %s: OOMKilled after %d restart(s)", pod.Name, cs.Name, cs.RestartCount)
+				}
+				consider(issue)
+				continue
+			}
+			if maxRestarts > 0 && !cs.Ready && cs.RestartCount >= maxRestarts {
+				msg := fmt.Sprintf("pod %s container %s: restarted %d time(s) without becoming ready", pod.Name, cs.Name, cs.RestartCount)
+				if last != nil {
+					msg = fmt.Sprintf("pod %s container %s: %d restart(s), last exit: %s (code %d)", pod.Name, cs.Name, cs.RestartCount, last.Reason, last.ExitCode)
+				}
+				consider(podIssue{Message: msg, Fatal: true})
 			}
 		}
+		if best.Fatal {
+			return best
+		}
 	}
-	return podIssue{}
+	return best
 }
 
 // --- Volume & ConfigMap override helpers (W2) ---

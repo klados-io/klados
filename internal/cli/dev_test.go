@@ -284,6 +284,7 @@ func TestDevAttachable(t *testing.T) {
 		{"only sync unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("PostgresReady", "True"), cond("WorkloadReady", "False")}, true},
 		{"prereq postgres provisioning with stale services", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("PostgresReady", "False")}, false},
 		{"prereq hooks running with stale services", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, true), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("HooksReady", "False")}, false},
+		{"postReady hooks running after workloads ready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, true), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{{Type: "HooksReady", Status: "False", Reason: "Running"}, {Type: "Ready", Status: "False", Reason: "HooksRunning"}}, true},
 		{"tunnel unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, false)}, nil, false},
 		{"other service unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true), st("db", "", false)}, nil, false},
 		{"stale status", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", "", true), st("web", tun, true)}, nil, false},

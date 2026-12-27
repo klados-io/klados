@@ -39,7 +39,9 @@ func jobHookPhase(job *batchv1.Job) string {
 func jobToHook(job *batchv1.Job) (hook previewv1alpha1.HookJobSpec, problem string) {
 	pod := job.Spec.Template.Spec
 	switch {
-	case len(pod.Containers) != 1:
+	case len(pod.Containers) == 0:
+		return hook, "the Job has no containers"
+	case len(pod.Containers) > 1:
 		return hook, "the Job has more than one container"
 	case len(pod.InitContainers) > 0:
 		return hook, "the Job has init containers"
@@ -74,11 +76,13 @@ func ConvertJobsToHooks(head *ManifestSet, res *DiffResult) {
 		return w
 	}
 	var names []string
+	actions := map[string]ChangeAction{}
 	res.Summary.Unsupported = slices.DeleteFunc(res.Summary.Unsupported, func(u UnsupportedChange) bool {
 		if u.Kind != "Job" || u.Action == ActionDeleted || head.Jobs[u.Name] == nil {
 			return false
 		}
 		names = append(names, u.Name)
+		actions[u.Name] = u.Action
 		return true
 	})
 	sort.SliceStable(names, func(i, j int) bool {
@@ -89,6 +93,10 @@ func ConvertJobsToHooks(head *ManifestSet, res *DiffResult) {
 	})
 	for _, name := range names {
 		job := head.Jobs[name]
+		action := actions[name]
+		if action == "" {
+			action = ActionAdded
+		}
 		phase := jobHookPhase(job)
 		hook, problem := jobToHook(job)
 		if phase == "" {
@@ -96,7 +104,7 @@ func ConvertJobsToHooks(head *ManifestSet, res *DiffResult) {
 		}
 		if problem != "" {
 			res.Summary.Unsupported = append(res.Summary.Unsupported, UnsupportedChange{
-				APIVersion: "batch/v1", Kind: "Job", Name: name, Action: ActionAdded,
+				APIVersion: "batch/v1", Kind: "Job", Name: name, Action: action,
 				Reason: "cannot run as a preview hook: " + problem,
 			})
 			continue
@@ -113,6 +121,6 @@ func ConvertJobsToHooks(head *ManifestSet, res *DiffResult) {
 		} else {
 			res.Hooks.PreProvision = append(res.Hooks.PreProvision, hook)
 		}
-		res.Summary.Hooks = append(res.Summary.Hooks, ResourceChange{Kind: "Job", Name: name, Action: ActionAdded, Detail: phase})
+		res.Summary.Hooks = append(res.Summary.Hooks, ResourceChange{Kind: "Job", Name: name, Action: action, Detail: phase})
 	}
 }

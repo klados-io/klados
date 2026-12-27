@@ -397,6 +397,7 @@ func groupServicesByProfile(
 			continue
 		}
 		if len(owner) > 1 {
+			slices.Sort(owner)
 			return services, nil, "AmbiguousProfile", fmt.Errorf("workload %q belongs to several ServiceProfiles %v; set profileRef", svc.TargetService, owner)
 		}
 		entries[svc.TargetService] = svc
@@ -414,6 +415,12 @@ func withWorkloadEntry(svc previewv1alpha1.ServiceOverride, entry previewv1alpha
 		return svc
 	}
 	out := *entry.DeepCopy()
+	if out.WorkloadKind == "" {
+		out.WorkloadKind = svc.WorkloadKind
+	}
+	if out.ServiceName == "" {
+		out.ServiceName = svc.ServiceName
+	}
 	if out.Image == "" {
 		out.Image = svc.Image
 	}

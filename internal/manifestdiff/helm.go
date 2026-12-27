@@ -219,12 +219,45 @@ func localChartDependencies(ctx context.Context, repoRoot, gitRef, chartRel stri
 	return local, needsBuild, err
 }
 
-// helmDependencyBuild fetches the dependencies of a chart unless they are committed under charts/.
+func chartDependenciesPresent(chartDir string) bool {
+	raw, err := os.ReadFile(filepath.Join(chartDir, "Chart.yaml"))
+	if err != nil {
+		return false
+	}
+	var meta struct {
+		Dependencies []struct {
+			Name string `json:"name"`
+		} `json:"dependencies"`
+	}
+	if err := yaml.Unmarshal(raw, &meta); err != nil || len(meta.Dependencies) == 0 {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(chartDir, "charts"))
+	if err != nil {
+		return false
+	}
+	for _, dep := range meta.Dependencies {
+		found := false
+		for _, e := range entries {
+			name := e.Name()
+			if name == dep.Name || (strings.HasPrefix(name, dep.Name+"-") && strings.HasSuffix(name, ".tgz")) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// helmDependencyBuild fetches the dependencies of a chart unless they are already present under charts/.
 func helmDependencyBuild(ctx context.Context, bin, chartDir string) error {
 	if bin == "" {
 		bin = "helm"
 	}
-	if entries, _ := os.ReadDir(filepath.Join(chartDir, "charts")); len(entries) > 0 {
+	if chartDependenciesPresent(chartDir) {
 		return nil
 	}
 	if out, err := exec.CommandContext(ctx, bin, "dependency", "build", chartDir).CombinedOutput(); err != nil {

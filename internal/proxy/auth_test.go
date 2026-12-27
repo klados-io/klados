@@ -69,3 +69,47 @@ func TestAuthHeaderAndCookieLeaveAuthorizationToTheApp(t *testing.T) {
 		t.Error("a login cookie without a credential must be refused")
 	}
 }
+
+func TestAuthCookieNotIssuedWhenForwardAuthRejects(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = previewv1alpha1.AddToScheme(scheme)
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "staging"},
+		Status:     previewv1alpha1.PreviewEnvironmentStatus{Phase: previewv1alpha1.PhaseReady},
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer upstream.Close()
+	forwardStatus := http.StatusForbidden
+	forwardAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(forwardStatus) }))
+	defer forwardAuth.Close()
+
+	h, err := NewHandler(fake.NewClientBuilder().WithScheme(scheme).WithObjects(preview).Build(), Config{
+		ProxyBaseDomain:       "preview.example.com",
+		UpstreamURL:           upstream.URL,
+		AuthBasic:             "dev:pass",
+		AuthCookie:            "klados_auth",
+		AuthForwardURL:        forwardAuth.URL,
+		ActivityTouchInterval: 1, // 1ns must not panic keepActive
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "pr-1.preview.example.com"
+	req.Header.Set("Authorization", "Basic ZGV2OnBhc3M=")
+	req.Header.Set("X-Forwarded-Proto", "HTTPS, http")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("rejected forward-auth must not issue login cookie: code=%d cookies=%v", rec.Code, rec.Result().Cookies())
+	}
+
+	forwardStatus = http.StatusOK
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	cookies := rec.Result().Cookies()
+	if rec.Code != http.StatusOK || len(cookies) != 1 || !cookies[0].Secure {
+		t.Fatalf("approved forward-auth should issue Secure cookie: code=%d cookies=%v", rec.Code, cookies)
+	}
+}

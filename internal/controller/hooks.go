@@ -851,7 +851,7 @@ func isolateManifestHooks(
 	secretName string,
 	secretData map[string]string,
 	envKeys []map[string]string,
-	sharedPostgres bool,
+	hasIsolatedPostgres bool,
 	phases ...[]previewv1alpha1.HookJobSpec,
 ) error {
 	keyByName := map[string]string{}
@@ -877,7 +877,7 @@ func isolateManifestHooks(
 			if !h.FromManifest {
 				continue
 			}
-			if len(names) == 0 || sharedPostgres {
+			if !hasIsolatedPostgres || len(names) == 0 {
 				return fmt.Errorf("job %q from the manifests would run against baseline data: the preview has no database of its own", h.Name)
 			}
 			if len(ambiguous) > 0 {

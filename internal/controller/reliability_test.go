@@ -211,7 +211,7 @@ func TestManifestHooksOnlyReachPreviewData(t *testing.T) {
 	}
 
 	pre := hooks()
-	if err := isolateManifestHooks("prev-secret", data, []map[string]string{global, orders}, false, pre); err != nil {
+	if err := isolateManifestHooks("prev-secret", data, []map[string]string{global, orders}, true, pre); err != nil {
 		t.Fatal(err)
 	}
 	p := &previewv1alpha1.PreviewEnvironment{ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "staging"}}
@@ -231,11 +231,62 @@ func TestManifestHooksOnlyReachPreviewData(t *testing.T) {
 	if err := isolateManifestHooks("s", nil, nil, false, hooks()); err == nil {
 		t.Fatal("a chart Job must not run when the preview has no data of its own")
 	}
-	if err := isolateManifestHooks("s", data, []map[string]string{global}, true, hooks()); err == nil {
+	if err := isolateManifestHooks("s", map[string]string{"REDIS_URL": "redis://prev"}, []map[string]string{{"REDIS_URL": "REDIS_URL"}}, false, hooks()); err == nil {
+		t.Fatal("a chart Job must not run when only Redis is provisioned and Postgres is not isolated")
+	}
+	if err := isolateManifestHooks("s", data, []map[string]string{global}, false, hooks()); err == nil {
 		t.Fatal("a chart Job must not run against a shared database")
 	}
-	if err := isolateManifestHooks("s", data, []map[string]string{orders, users}, false, hooks()); err == nil {
+	if err := isolateManifestHooks("s", data, []map[string]string{orders, users}, true, hooks()); err == nil {
 		t.Fatal("two databases behind one variable must be refused")
+	}
+}
+
+func TestInspectPodIssuePrefersFatalAcrossContainersAndOOMRestarts(t *testing.T) {
+	ctx := context.Background()
+
+	// Container 1 has a non-fatal waiting reason; container 2 hit maxRestarts.
+	multi := previewPod("multi", "pr-1", "api", "r1", time.Minute, "CreateContainerConfigError")
+	multi.Status.ContainerStatuses = append(multi.Status.ContainerStatuses, corev1.ContainerStatus{
+		Name:         "worker",
+		RestartCount: 5,
+		State:        corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+		LastTerminationState: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1},
+		},
+	})
+
+	// OOMKilled container currently running (not Waiting: CrashLoopBackOff) after maxRestarts.
+	oom := previewPod("oom", "pr-1", "web", "r1", time.Minute, "")
+	oom.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name:         "app",
+		Ready:        false,
+		RestartCount: 5,
+		State:        corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		LastTerminationState: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137},
+		},
+	}}
+
+	// Two revisions created in the same second; higher ResourceVersion is newer and healthy.
+	ts := metav1.NewTime(time.Now().Truncate(time.Second))
+	oldSameSec := previewPod("old", "pr-1", "tie", "r1", 0, "CrashLoopBackOff")
+	oldSameSec.CreationTimestamp = ts
+	oldSameSec.ResourceVersion = "10"
+	newSameSec := previewPod("new", "pr-1", "tie", "r2", 0, "ContainerCreating")
+	newSameSec.CreationTimestamp = ts
+	newSameSec.ResourceVersion = "20"
+
+	c := fake.NewClientBuilder().WithScheme(buildTestScheme(t)).WithObjects(multi, oom, oldSameSec, newSameSec).Build()
+
+	if got := inspectPodIssue(ctx, c, "staging", "pr-1", "api", 5, 0, time.Now()); !got.Fatal || !strings.Contains(got.Message, "worker") {
+		t.Fatalf("expected fatal worker CrashLoopBackOff to beat non-fatal container, got %+v", got)
+	}
+	if got := inspectPodIssue(ctx, c, "staging", "pr-1", "web", 5, 0, time.Now()); !got.Fatal || !strings.Contains(got.Message, "OOMKilled") {
+		t.Fatalf("expected OOMKilled at maxRestarts to be fatal, got %+v", got)
+	}
+	if got := inspectPodIssue(ctx, c, "staging", "pr-1", "tie", 5, 0, time.Now()); got.Message != "" {
+		t.Fatalf("expected newer same-second revision by ResourceVersion to win, got %+v", got)
 	}
 }
 

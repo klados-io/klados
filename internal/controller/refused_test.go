@@ -69,6 +69,49 @@ func TestAllServicesRefusedFailsThePreview(t *testing.T) {
 	}
 }
 
+func TestSkipRefusedMemberOfMultiWorkloadProfile(t *testing.T) {
+	ctx := context.Background()
+	f := newHookFixture(t)
+	// Put both "web" and "core" in one shared multi-workload ServiceProfile.
+	prof := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "staging"},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			AllowedImageRegistries: []string{"ghcr.io/org/"},
+			Workloads: []previewv1alpha1.ServiceProfileWorkload{
+				{TargetService: "web"},
+				{TargetService: "core"},
+			},
+		},
+	}
+	if err := f.c.Create(ctx, prof); err != nil {
+		t.Fatal(err)
+	}
+	// Remove individual "core" profile created by fixture so both workloads belong uniquely to "app".
+	_ = f.c.Delete(ctx, &previewv1alpha1.ServiceProfile{ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"}})
+
+	p := f.preview()
+	p.Spec.OnRefusedService = previewv1alpha1.RefusedServiceSkip
+	p.Spec.Services = []previewv1alpha1.ServiceOverride{
+		{TargetService: "web", Image: "ghcr.io/org/web:2"},
+		{TargetService: "core", Image: "evil.io/core:1"},
+	}
+	p.Generation++
+	if err := f.c.Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	p = f.preview()
+	if p.Status.Phase == previewv1alpha1.PhaseFailed {
+		t.Fatalf("unexpected Failed phase: %+v", p.Status.Conditions)
+	}
+	if len(p.Status.SkippedServices) != 1 || p.Status.SkippedServices[0].TargetService != "core" || p.Status.SkippedServices[0].Reason != "ImageNotAllowed" {
+		t.Fatalf("expected core in skippedServices (ImageNotAllowed), got %+v", p.Status.SkippedServices)
+	}
+	if len(p.Status.Services) != 1 || p.Status.Services[0].TargetService != "web" {
+		t.Fatalf("skipped sibling core must not be deployed, got services=%+v", p.Status.Services)
+	}
+}
+
 func TestNewWorkloadProfile(t *testing.T) {
 	ctx := context.Background()
 	tmpl := &previewv1alpha1.ServiceProfile{

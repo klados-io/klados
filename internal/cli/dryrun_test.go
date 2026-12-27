@@ -77,4 +77,50 @@ func TestDryRunPreview(t *testing.T) {
 	if out, err := run(false, web); err != nil || !strings.Contains(out, "with your permissions") {
 		t.Errorf("out %q, err %v", out, err)
 	}
+	forbidden = false
+
+	// Invalid TTL and unisolated manifest hooks must be caught by Precheck.
+	var out bytes.Buffer
+	badTTLSpec := previewv1alpha1.PreviewEnvironmentSpec{BaseNamespace: "staging", TTL: "not-a-duration", Services: []previewv1alpha1.ServiceOverride{web}}
+	if err := dryRunPreview(ctx, &out, c, key, badTTLSpec, nil, false); err == nil || !strings.Contains(err.Error(), "InvalidTTL") {
+		t.Errorf("expected InvalidTTL error, got %v", err)
+	}
+	out.Reset()
+	unisolatedHookSpec := previewv1alpha1.PreviewEnvironmentSpec{
+		BaseNamespace: "staging",
+		TTL:           "1h",
+		Services:      []previewv1alpha1.ServiceOverride{web},
+		Hooks: &previewv1alpha1.HooksSpec{
+			PreProvision: []previewv1alpha1.HookJobSpec{{Name: "migrate", Image: "reg.io/app:1", FromManifest: true}},
+		},
+	}
+	if err := dryRunPreview(ctx, &out, c, key, unisolatedHookSpec, nil, false); err == nil || !strings.Contains(err.Error(), "HookNotIsolated") {
+		t.Errorf("expected HookNotIsolated error, got %v", err)
+	}
+
+	// A Forbidden error on one baseline lookup must not swallow a real BaselineNotFound on another.
+	partialClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "staging"}, Spec: appsv1.DeploymentSpec{
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "reg.io/web:1"}}}},
+		}},
+	).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok && k.Name == "secret-svc" {
+				return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, k.Name, nil)
+			}
+			return c.Get(ctx, k, obj, opts...)
+		},
+	}).Build()
+	out.Reset()
+	mixedSpec := previewv1alpha1.PreviewEnvironmentSpec{
+		BaseNamespace: "staging",
+		TTL:           "1h",
+		Services: []previewv1alpha1.ServiceOverride{
+			{TargetService: "secret-svc"},
+			{TargetService: "missing-svc"},
+		},
+	}
+	if err := dryRunPreview(ctx, &out, partialClient, key, mixedSpec, nil, false); err == nil || !strings.Contains(err.Error(), "BaselineNotFound") {
+		t.Errorf("expected BaselineNotFound to survive alongside Forbidden warning, out=%q err=%v", out.String(), err)
+	}
 }

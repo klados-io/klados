@@ -209,6 +209,10 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if profErr != nil {
 		return r.failPreview(ctx, preview, profReason, profErr.Error())
 	}
+	excludeSkippedResolvedServices(resolved, preview.Status.SkippedServices)
+	if n := len(preview.Status.SkippedServices); n > 0 && len(resolved.Services) == 0 {
+		return r.failPreview(ctx, preview, "AllServicesSkipped", fmt.Sprintf("policy refused all %d service(s); first: %s", n, preview.Status.SkippedServices[0].Message))
+	}
 
 	// 5. Enforce operator security & quota policies (static flags + KladosClusterPolicy + KladosPolicy CRDs).
 	if reason, policyErr := r.Policy.ValidateResolved(ctx, r.Client, preview, resolved); policyErr != nil {
@@ -231,6 +235,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	baselineSvcs := make(map[string]*corev1.Service, len(services))
 	swappedSvcHosts := make(map[string]string, len(services))
 	var unknownFields []string
+	checkBaseline := specChanged || !hasCondition(preview, "BaselineComplete") || preview.Status.Phase == previewv1alpha1.PhaseFailed
 
 	for _, svc := range services {
 		if svc.TargetService == "" {
@@ -258,7 +263,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		baselineWorkloads[svc.TargetService] = bw
 		if !pinned && !bw.FromManifest {
-			if specChanged {
+			if checkBaseline || preview.Spec.PinBaseline {
 				var err error
 				if fields, err = r.unknownBaselineFields(ctx, ns, bw); err != nil {
 					return ctrl.Result{}, fmt.Errorf("check baseline %s for unknown fields: %w", svc.TargetService, err)
@@ -298,7 +303,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			return r.failPreview(ctx, preview, "BaselineNotFound", fmt.Sprintf("baseline Service %s/%s required for routing: %v", ns, svcName, svcErr))
 		}
 	}
-	if specChanged {
+	if checkBaseline {
 		var keep []previewv1alpha1.ServiceOverride
 		if preview.Spec.PinBaseline {
 			keep = services
@@ -661,17 +666,12 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		currentPreHooks = resolved.Hooks.PreProvision
 		currentReadyHooks = resolved.Hooks.PostReady
 	}
-	sharedPostgres := false
-	if effectivePreview.Spec.Postgres.IsEnabled() {
-		for _, db := range effectivePreview.Spec.Postgres.EffectiveDatabases() {
-			sharedPostgres = sharedPostgres || db.Mode == previewv1alpha1.PostgresModeShared
-		}
-	}
+	hasIsolatedPostgres := hasIsolatedPreviewPostgres(effectivePreview.Spec.Postgres)
 	envKeys := []map[string]string{globalSecretEnvs}
 	for _, keys := range perSvcSecretEnvs {
 		envKeys = append(envKeys, keys)
 	}
-	if err := isolateManifestHooks(preview.SecretName(), secretData, envKeys, sharedPostgres, currentPreHooks, currentReadyHooks); err != nil {
+	if err := isolateManifestHooks(preview.SecretName(), secretData, envKeys, hasIsolatedPostgres, currentPreHooks, currentReadyHooks); err != nil {
 		setCondition(preview, "HooksReady", "False", "NotIsolated", err.Error())
 		return r.failPreview(ctx, preview, "HookNotIsolated", err.Error())
 	}
@@ -1443,6 +1443,31 @@ func mergeSecretEnvMaps(global, perSvc map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+func hasIsolatedPreviewPostgres(pg *previewv1alpha1.PostgresSpec) bool {
+	if !pg.IsEnabled() {
+		return false
+	}
+	dbs := pg.EffectiveDatabases()
+	if len(dbs) == 0 {
+		return false
+	}
+	for _, db := range dbs {
+		if db.Mode == previewv1alpha1.PostgresModeShared {
+			return false
+		}
+	}
+	return true
+}
+
+func hasCondition(preview *previewv1alpha1.PreviewEnvironment, condType string) bool {
+	for i := range preview.Status.Conditions {
+		if preview.Status.Conditions[i].Type == condType {
+			return true
+		}
+	}
+	return false
 }
 
 func setCondition(preview *previewv1alpha1.PreviewEnvironment, condType, status, reason, message string) {

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -21,6 +22,24 @@ type dryRunResult struct {
 	SkippedServices []previewv1alpha1.SkippedService `json:"skippedServices,omitempty"`
 	Warnings        []string                         `json:"warnings,omitempty"`
 	Problem         string                           `json:"problem,omitempty"`
+}
+
+func splitForbiddenErrors(err error) (forbidden, other []error) {
+	if err == nil {
+		return nil, nil
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, sub := range multi.Unwrap() {
+			f, o := splitForbiddenErrors(sub)
+			forbidden = append(forbidden, f...)
+			other = append(other, o...)
+		}
+		return forbidden, other
+	}
+	if apierrors.IsForbidden(err) {
+		return []error{err}, nil
+	}
+	return nil, []error{err}
 }
 
 // dryRunPreview prints what klados up would do and returns the error that the preview would run into.
@@ -50,9 +69,9 @@ func dryRunPreview(ctx context.Context, w io.Writer, c client.Client, key types.
 		err = fmt.Errorf("the API server refuses the preview: %w", err)
 	} else {
 		res.SkippedServices, err = controller.Precheck(ctx, c, preview)
-		if apierrors.IsForbidden(err) {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("could not check profiles, policies and baselines with your permissions: %v", err))
-			err = nil
+		if forbidden, other := splitForbiddenErrors(err); len(forbidden) > 0 {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("could not check profiles, policies and baselines with your permissions: %v", errors.Join(forbidden...)))
+			err = errors.Join(other...)
 		}
 	}
 	res.Warnings = append(res.Warnings, "limits set with operator flags are not checked")

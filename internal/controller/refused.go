@@ -72,6 +72,22 @@ func dropSkippedServices(preview *previewv1alpha1.PreviewEnvironment) {
 	}
 }
 
+// excludeSkippedResolvedServices keeps skipped services out of resolved.Services even when a sibling
+// workload pulled in their shared multi-workload ServiceProfile.
+func excludeSkippedResolvedServices(resolved *ResolvedPreview, skipped []previewv1alpha1.SkippedService) {
+	if resolved == nil || len(skipped) == 0 {
+		return
+	}
+	skipSet := make(map[string]struct{}, len(skipped))
+	for _, s := range skipped {
+		skipSet[s.TargetService] = struct{}{}
+	}
+	resolved.Services = slices.DeleteFunc(resolved.Services, func(svc previewv1alpha1.ServiceOverride) bool {
+		_, skip := skipSet[svc.TargetService]
+		return skip
+	})
+}
+
 // newWorkloadProfileFor returns the name of the policy's newWorkloadProfile when svc is a workload that
 // has no baseline. A workload that exists always needs a profile of its own.
 func newWorkloadProfileFor(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, svc previewv1alpha1.ServiceOverride) (string, error) {

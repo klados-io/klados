@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -114,6 +115,7 @@ func listPolicySpecs(ctx context.Context, c client.Client, preview *previewv1alp
 	var specs []previewv1alpha1.KladosPolicySpec
 	clusterPols := &previewv1alpha1.KladosClusterPolicyList{}
 	if err := c.List(ctx, clusterPols); err == nil {
+		sort.Slice(clusterPols.Items, func(i, j int) bool { return clusterPols.Items[i].Name < clusterPols.Items[j].Name })
 		for i := range clusterPols.Items {
 			specs = append(specs, clusterPols.Items[i].Spec)
 		}
@@ -128,6 +130,7 @@ func listPolicySpecs(ctx context.Context, c client.Client, preview *previewv1alp
 	for _, pns := range policyNamespaces {
 		nsPols := &previewv1alpha1.KladosPolicyList{}
 		if err := c.List(ctx, nsPols, client.InNamespace(pns)); err == nil {
+			sort.Slice(nsPols.Items, func(i, j int) bool { return nsPols.Items[i].Name < nsPols.Items[j].Name })
 			for i := range nsPols.Items {
 				specs = append(specs, nsPols.Items[i].Spec)
 			}

@@ -104,6 +104,43 @@ func TestUnknownBaselineFieldsAreReported(t *testing.T) {
 	}
 }
 
+func TestUnknownBaselineFieldsCheckedAfterRecovery(t *testing.T) {
+	ctx := context.Background()
+	f := newHookFixture(t)
+	f.r.APIReader = newerReader{f.c}
+
+	// Remove "web" so the initial reconcile fails with BaselineNotFound and stamps ObservedGeneration.
+	web := &appsv1.Deployment{}
+	if err := f.c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "web"}, web); err != nil {
+		t.Fatal(err)
+	}
+	savedWeb := web.DeepCopy()
+	savedWeb.ResourceVersion = ""
+	if err := f.c.Delete(ctx, web); err != nil {
+		t.Fatal(err)
+	}
+	p := f.preview()
+	p.Spec.PinBaseline = true
+	p.Generation = 1
+	if err := f.c.Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	if got := f.preview(); got.Status.Phase != previewv1alpha1.PhaseFailed || got.Status.ObservedGeneration != 1 {
+		t.Fatalf("expected Failed with ObservedGeneration=1, got phase=%s obsGen=%d", got.Status.Phase, got.Status.ObservedGeneration)
+	}
+
+	// Recreate "web" without changing preview.Generation; recovery must still detect and pin unknown fields.
+	if err := f.c.Create(ctx, savedWeb); err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	c := condition(f.preview(), "BaselineComplete")
+	if c.Status != "False" || !strings.Contains(c.Message, "web: spec.template.spec.futureField") {
+		t.Fatalf("expected BaselineComplete=False after recovery, got %+v", c)
+	}
+}
+
 func TestUnknownRouteFields(t *testing.T) {
 	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "web-route", Namespace: "staging"}}
 	c := fake.NewClientBuilder().WithScheme(buildTestScheme(t)).WithObjects(route).Build()

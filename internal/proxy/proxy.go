@@ -237,8 +237,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // under a long-lived connection such as a WebSocket or an event stream.
 func (h *Handler) keepActive(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment) context.CancelFunc {
 	ctx, cancel := context.WithCancel(ctx)
+	interval := h.Cfg.ActivityTouchInterval / 2
+	if interval < time.Millisecond {
+		interval = time.Millisecond
+	}
 	go func() {
-		ticker := time.NewTicker(h.Cfg.ActivityTouchInterval / 2)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -334,17 +338,6 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 
-	if h.Cfg.AuthCookie != "" && !loggedIn {
-		http.SetCookie(w, &http.Cookie{
-			Name:     h.Cfg.AuthCookie,
-			Value:    h.cookieValue(),
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
-			SameSite: http.SameSiteLaxMode,
-		})
-	}
-
 	if h.Cfg.AuthForwardURL != "" {
 		authReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, h.Cfg.AuthForwardURL, nil)
 		if err != nil {
@@ -391,7 +384,23 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 
+	if h.Cfg.AuthCookie != "" && !loggedIn {
+		http.SetCookie(w, &http.Cookie{
+			Name:     h.Cfg.AuthCookie,
+			Value:    h.cookieValue(),
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   r.TLS != nil || isForwardedHTTPS(r.Header.Get("X-Forwarded-Proto")),
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
+
 	return true
+}
+
+func isForwardedHTTPS(header string) bool {
+	first, _, _ := strings.Cut(header, ",")
+	return strings.EqualFold(strings.TrimSpace(first), "https")
 }
 
 // extractSubdomain extracts the single left-most subdomain label from "<sub >.<baseDomain>[:port]".
