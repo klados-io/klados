@@ -72,6 +72,14 @@ spec:
                 blockNewWorkloads:
                   type: boolean
                   default: false
+                newWorkloadProfile:
+                  type: string
+                  description: ServiceProfile in baseNamespace applied to brand-new workloads without a profile of their own.
+                imageEnvVars:
+                  type: array
+                  items:
+                    type: string
+                  description: Environment variables that hold an image; caller values must match allowedImageRegistries.
                 allowDevMode:
                   type: boolean
                 blockDevSyncMode:

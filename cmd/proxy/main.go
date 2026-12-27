@@ -36,6 +36,8 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		authBearerToken string
 		authBasic       string
 		authForwardURL  string
+		authHeader      string
+		authCookie      string
 	)
 
 	fs := flag.NewFlagSet("klados-proxy", flag.ContinueOnError)
@@ -48,6 +50,8 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	fs.StringVar(&authBearerToken, "auth-bearer-token", os.Getenv("KLADOS_PROXY_AUTH_BEARER_TOKEN"), "Optional bearer token required on all proxied requests (S3).")
 	fs.StringVar(&authBasic, "auth-basic", os.Getenv("KLADOS_PROXY_AUTH_BASIC"), "Optional HTTP Basic Auth (user:pass) required on all proxied requests (S3).")
 	fs.StringVar(&authForwardURL, "auth-forward-url", os.Getenv("KLADOS_PROXY_AUTH_FORWARD_URL"), "Optional forward-auth endpoint URL (e.g. oauth2-proxy /oauth2/auth) checked before proxying (S3).")
+	fs.StringVar(&authHeader, "auth-header", os.Getenv("KLADOS_PROXY_AUTH_HEADER"), "Optional second header that may carry the bearer or Basic credential (e.g. X-Klados-Authorization), so Authorization stays free for the application.")
+	fs.StringVar(&authCookie, "auth-cookie", os.Getenv("KLADOS_PROXY_AUTH_COOKIE"), "Optional cookie name (e.g. klados_auth) set after a bearer or Basic login; it replaces the credential on later requests.")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -102,6 +106,8 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		AuthBearerToken: authBearerToken,
 		AuthBasic:       authBasic,
 		AuthForwardURL:  authForwardURL,
+		AuthHeader:      authHeader,
+		AuthCookie:      authCookie,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize klados-proxy: %w", err)

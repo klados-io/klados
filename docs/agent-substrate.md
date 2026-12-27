@@ -147,12 +147,16 @@ roleRef:
 2. **Substrate API authentication for `postTeardown`:**
    Set `tokenAudience` on the profile hook to the audience Substrate expects. Klados mounts a token for the hook's `serviceAccountName` at `/var/run/secrets/klados/token`. Authorize that ServiceAccount in Substrate.
 
+   Substrate lets only an owner of an atespace delete what is in it, and the owner is whoever created it: here, the preview's app and not the hook. Make the hook's ServiceAccount an owner too, for example, when the app creates the atespace. Otherwise the cleanup is refused and the preview stays in `Terminating`.
+
 ### 2. Platform-owned `ServiceProfile`
 
 Define the isolation blueprint once in `staging`. Setting `lockOverrides: true` prevents preview callers from bypassing atespace isolation, session volume isolation, or teardown hooks:
 
 > [!IMPORTANT]
 > **`ephemeralPVC` alone is not enough for the session volume:** Mounting an `ephemeralPVC` gives the cloned `api` pod its own PVC, but spawned actors will still mount the baseline storage volume unless `setup.yaml` points `sharedVolumes[].volumeId` at the new PVC's backing volume ID. Klados pre-creates the `ephemeralPVC` before `preProvision` hooks run and passes its name in `KLADOS_PVC_<VOLUME>` so a small lookup hook can output `SESSION_VOLUME_ID` for `configMapOverrides`.
+>
+> **The volume's own attributes:** Some CSI drivers need more than the volume ID. The NFS driver, for example, reads `server`, `share`, and `subdir` from the volume's attributes. If your `setup.yaml` sets such attributes, read them from the same PV (`.spec.csi.volumeAttributes`) and replace all of them. With the new ID but the baseline's attributes, actors can mount the **baseline's** files, and a preview's cleanup can then delete them. Check it once: write a file in a preview session, and make sure it isn't in the baseline's volume.
 >
 > **Whole-file `configMapOverrides`:** `configMapOverrides` replaces the entire `setup.yaml` key in the cloned ConfigMap, so the override must contain the **complete** `setup.yaml` (full `sharedVolumes` and `actorTemplate` definitions, not just the changed lines).
 
@@ -286,7 +290,7 @@ klados up "pr-${PR_NUMBER}" -n staging \
 - **Use FQDNs across namespaces:** Always configure actor callbacks with `<workload>.<baseNamespace>.svc.cluster.local:<port>`.
 - **Substrate actor egress policy AND `NetworkPolicy`:** Actors cannot reach any destination that is not permitted by Substrate's per-actor egress allowlist (`SUBSTRATE_ACTOR_EGRESS`), so add `http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:<port>` there. Each entry needs an `http://`, `https://`, or `tls://` scheme. Also check any IAM destination grants if your Substrate enforces them. On the Kubernetes side, Klados clones `NetworkPolicy` resources inside `baseNamespace`, but does not modify policies in Substrate's namespace—ensure actor pod egress permits traffic to `baseNamespace` (or pods labeled `app.kubernetes.io/managed-by: klados`).
 - **Sweeper isolation via atespace:** Putting each preview in its own atespace (`SUBSTRATE_ATESPACE=preview-$(PREVIEW_ID)`) keeps a cloned app's sweepers away from baseline actors and templates as long as those sweepers only query their own atespace. Without an isolated atespace and session volume, a cloned `api` can suspend staging's live sessions or delete baseline templates and shared session files.
-- **Images passed in environment variables:** The image registry allowlists check image fields, not variables such as `SUBSTRATE_ACTOR_IMAGE`. If callers aren't trusted to choose the actor image, restrict it in your app or in Substrate.
+- **Images passed in environment variables:** The image registry allowlists check image fields. To check variables such as `SUBSTRATE_ACTOR_IMAGE` as well, list them in `KladosPolicy.spec.imageEnvVars`. An image inside `setup.yaml` isn't checked.
 - **Services that share the session volume:** If other swapped services mount the same files, set the same `pvc.sharedName` on each service's `ephemeralPVC` override. Otherwise each service gets its own empty volume.
 - **Volume binding mode for `ephemeralPVC`:** If your default `StorageClass` uses `volumeBindingMode: WaitForFirstConsumer`, the pre-created PVC won't bind (and won't have a PV `volumeHandle`) until a pod mounts it. Set `volumeOverrides[].pvc.storageClassName` to an `Immediate`-binding `StorageClass` (or create the storage volume directly in the `preProvision` hook) when reading `volumeId` before workloads start.
 - **Idle scale-to-zero (`idleSleepAfter`):** Only north-south requests through `klados-proxy` wake a sleeping preview. Direct in-cluster ClusterIP callbacks from long-running actor sandboxes bypass `klados-proxy` and fail if `api-<preview>` has scaled to `0`. Set `idleSleepAfter` higher than your longest session, or omit it for previews running async actors.

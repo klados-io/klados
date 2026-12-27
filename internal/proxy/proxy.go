@@ -2,13 +2,17 @@ package proxy
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +60,14 @@ type Config struct {
 
 	// AuthBasic requires HTTP Basic Auth matching "username:password" on all proxied requests when non-empty.
 	AuthBasic string
+
+	// AuthHeader optionally names a second header that may carry the bearer token or Basic credential,
+	// for clients that need Authorization for the previewed application itself.
+	AuthHeader string
+
+	// AuthCookie optionally names a cookie set after a successful bearer or Basic login. It replaces the
+	// credential on later requests, so the application in the browser can use Authorization itself.
+	AuthCookie string
 
 	// AuthForwardURL forwards request credentials (Cookie/Authorization/X-Forwarded-*) to an external
 	// auth service (e.g. oauth2-proxy /oauth2/auth); only 2xx responses are allowed through.
@@ -109,6 +121,9 @@ func NewHandler(c client.Client, cfg Config) (*Handler, error) {
 
 	if cfg.AuthBasic != "" && !strings.Contains(cfg.AuthBasic, ":") {
 		return nil, fmt.Errorf("invalid AuthBasic format: expected username:password")
+	}
+	if (cfg.AuthHeader != "" || cfg.AuthCookie != "") && cfg.AuthBearerToken == "" && cfg.AuthBasic == "" {
+		return nil, fmt.Errorf("AuthHeader and AuthCookie need AuthBearerToken or AuthBasic")
 	}
 	if cfg.AuthForwardURL != "" {
 		au, parseErr := url.Parse(cfg.AuthForwardURL)
@@ -210,33 +225,113 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Clone request headers before mutating so we never mutate the caller's original map in place.
 	outReq := r.Clone(r.Context())
-	// Strip proxy-consumed Authorization credentials so proxy secrets are never leaked upstream.
-	if h.Cfg.AuthBearerToken != "" || h.Cfg.AuthBasic != "" {
-		outReq.Header.Del("Authorization")
-	}
+	h.stripCredentials(outReq.Header)
 	// Inject the preview routing header or append W3C baggage member (preserving existing baggage).
 	injectRoutingHeader(outReq.Header, preview)
+	stop := h.keepActive(r.Context(), preview)
+	defer stop()
 	h.proxy.ServeHTTP(w, outReq)
 }
 
+// keepActive records activity until the returned function is called, so a preview does not go to sleep
+// under a long-lived connection such as a WebSocket or an event stream.
+func (h *Handler) keepActive(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment) context.CancelFunc {
+	ctx, cancel := context.WithCancel(ctx)
+	interval := h.Cfg.ActivityTouchInterval / 2
+	if interval < time.Millisecond {
+		interval = time.Millisecond
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = h.touchActivity(ctx, preview, false)
+			}
+		}
+	}()
+	return cancel
+}
+
+func (h *Handler) isBearerCredential(value string) bool {
+	token, ok := strings.CutPrefix(value, "Bearer ")
+	return ok && h.Cfg.AuthBearerToken != "" &&
+		subtle.ConstantTimeCompare([]byte(token), []byte(h.Cfg.AuthBearerToken)) == 1
+}
+
+func (h *Handler) isBasicCredential(value string) bool {
+	expectedUser, expectedPass, _ := strings.Cut(h.Cfg.AuthBasic, ":")
+	user, pass, ok := (&http.Request{Header: http.Header{"Authorization": {value}}}).BasicAuth()
+	return ok && h.Cfg.AuthBasic != "" &&
+		subtle.ConstantTimeCompare([]byte(user), []byte(expectedUser)) == 1 &&
+		subtle.ConstantTimeCompare([]byte(pass), []byte(expectedPass)) == 1
+}
+
+// cookieValue proves a login without containing the credential. Changing the credential revokes it.
+func (h *Handler) cookieValue() string {
+	mac := hmac.New(sha256.New, []byte(h.Cfg.AuthBearerToken+"\x00"+h.Cfg.AuthBasic))
+	mac.Write([]byte("klados-proxy login"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (h *Handler) hasLoginCookie(r *http.Request) bool {
+	if h.Cfg.AuthCookie == "" {
+		return false
+	}
+	for _, c := range r.CookiesNamed(h.Cfg.AuthCookie) {
+		if hmac.Equal([]byte(c.Value), []byte(h.cookieValue())) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripCredentials removes the proxy's own secrets, and leaves the application's Authorization alone.
+func (h *Handler) stripCredentials(hdr http.Header) {
+	if v := hdr.Get("Authorization"); h.isBearerCredential(v) || h.isBasicCredential(v) {
+		hdr.Del("Authorization")
+	}
+	if h.Cfg.AuthHeader != "" && !strings.EqualFold(h.Cfg.AuthHeader, "Authorization") {
+		hdr.Del(h.Cfg.AuthHeader)
+	}
+	if h.Cfg.AuthCookie == "" {
+		return
+	}
+	var kept []string
+	for _, line := range hdr.Values("Cookie") {
+		for _, part := range strings.Split(line, ";") {
+			part = strings.TrimSpace(part)
+			if name, _, _ := strings.Cut(part, "="); part != "" && name != h.Cfg.AuthCookie {
+				kept = append(kept, part)
+			}
+		}
+	}
+	hdr.Del("Cookie")
+	if len(kept) > 0 {
+		hdr.Set("Cookie", strings.Join(kept, "; "))
+	}
+}
+
 func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
-	if h.Cfg.AuthBearerToken != "" {
-		authz := r.Header.Get("Authorization")
-		const prefix = "Bearer "
-		if !strings.HasPrefix(authz, prefix) ||
-			subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(authz, prefix)), []byte(h.Cfg.AuthBearerToken)) != 1 {
+	loggedIn := h.hasLoginCookie(r)
+	credentials := []string{r.Header.Get("Authorization")}
+	if h.Cfg.AuthHeader != "" {
+		credentials = append(credentials, r.Header.Get(h.Cfg.AuthHeader))
+	}
+
+	if h.Cfg.AuthBearerToken != "" && !loggedIn {
+		if !slices.ContainsFunc(credentials, h.isBearerCredential) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="klados-proxy"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return false
 		}
 	}
 
-	if h.Cfg.AuthBasic != "" {
-		expectedUser, expectedPass, _ := strings.Cut(h.Cfg.AuthBasic, ":")
-		user, pass, ok := r.BasicAuth()
-		if !ok ||
-			subtle.ConstantTimeCompare([]byte(user), []byte(expectedUser)) != 1 ||
-			subtle.ConstantTimeCompare([]byte(pass), []byte(expectedPass)) != 1 {
+	if h.Cfg.AuthBasic != "" && !loggedIn {
+		if !slices.ContainsFunc(credentials, h.isBasicCredential) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="klados-proxy"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return false
@@ -289,7 +384,23 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 
+	if h.Cfg.AuthCookie != "" && !loggedIn {
+		http.SetCookie(w, &http.Cookie{
+			Name:     h.Cfg.AuthCookie,
+			Value:    h.cookieValue(),
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   r.TLS != nil || isForwardedHTTPS(r.Header.Get("X-Forwarded-Proto")),
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
+
 	return true
+}
+
+func isForwardedHTTPS(header string) bool {
+	first, _, _ := strings.Cut(header, ",")
+	return strings.EqualFold(strings.TrimSpace(first), "https")
 }
 
 // extractSubdomain extracts the single left-most subdomain label from "<sub >.<baseDomain>[:port]".
@@ -385,6 +496,15 @@ func (h *Handler) touchActivity(ctx context.Context, preview *previewv1alpha1.Pr
 	return nil
 }
 
+func runsPostReadyHooks(p *previewv1alpha1.PreviewEnvironment) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == "Ready" {
+			return c.Status == "False" && c.Reason == "HooksRunning"
+		}
+	}
+	return false
+}
+
 func (h *Handler) waitUntilReady(ctx context.Context, key types.NamespacedName) error {
 	waitCtx, cancel := context.WithTimeout(ctx, h.Cfg.WakeTimeout)
 	defer cancel()
@@ -397,6 +517,10 @@ func (h *Handler) waitUntilReady(ctx context.Context, key types.NamespacedName) 
 			return err
 		}
 		if latest.Status.Phase == previewv1alpha1.PhaseReady && !latest.Status.Sleeping {
+			return nil
+		}
+		// The workloads already serve traffic while postReady hooks run, and those hooks may call them.
+		if runsPostReadyHooks(latest) {
 			return nil
 		}
 		if latest.Status.Phase == previewv1alpha1.PhaseFailed {

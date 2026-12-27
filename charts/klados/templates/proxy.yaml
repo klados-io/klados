@@ -111,6 +111,12 @@ spec:
             {{- if .Values.proxy.auth.forwardURL }}
             - --auth-forward-url={{ .Values.proxy.auth.forwardURL }}
             {{- end }}
+            {{- if .Values.proxy.auth.header }}
+            - --auth-header={{ .Values.proxy.auth.header }}
+            {{- end }}
+            {{- if .Values.proxy.auth.cookie }}
+            - --auth-cookie={{ .Values.proxy.auth.cookie }}
+            {{- end }}
           {{- if or .Values.proxy.auth.bearerToken .Values.proxy.auth.basic }}
           env:
             {{- if .Values.proxy.auth.bearerToken }}
@@ -164,6 +170,9 @@ spec:
     - name: http
       port: 80
       targetPort: 8080
+      {{- with .Values.proxy.service.appProtocol }}
+      appProtocol: {{ . | quote }}
+      {{- end }}
 {{- if .Values.proxy.gatewayRef.name }}
 ---
 apiVersion: gateway.networking.k8s.io/v1

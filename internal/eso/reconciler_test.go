@@ -258,7 +258,6 @@ func TestReconcile_WaitTimeoutError(t *testing.T) {
 				"name":              "app-es-prev-pr-9",
 				"namespace":         "staging",
 				"creationTimestamp": createdAt.Format(time.RFC3339),
-				"labels":            esoLabels("pr-9"),
 			},
 			"spec": map[string]interface{}{},
 			"status": map[string]interface{}{
@@ -268,6 +267,7 @@ func TestReconcile_WaitTimeoutError(t *testing.T) {
 			},
 		},
 	}
+	clonedES.SetLabels(esoLabels("pr-9"))
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseES, clonedES).Build()
 
 	preview := &previewv1alpha1.PreviewEnvironment{

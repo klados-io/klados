@@ -49,6 +49,11 @@ spec:
             mkdir -p "$(dirname "${KLADOS_OUTPUT_FILE}")"
             echo "SEED_TAG=nx-seeded-${PREVIEW_ID}" > "${KLADOS_OUTPUT_FILE}"
             echo "seeded preview ${PREVIEW_ID}"
+    postReady:
+      - name: smoke-nx
+        image: alpine:3.20
+        command: ["sh", "-c"]
+        args: ["wget -qO- http://api-${PREVIEW_ID}.staging.svc/healthz"]
     postTeardown:
       - name: cleanup-nx
         image: alpine:3.20

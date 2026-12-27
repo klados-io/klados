@@ -82,6 +82,20 @@ port_forward_get() {
   printf '%s' "${resp}"
 }
 
+wait_for_field() {
+  local jsonpath="$1" want="$2" label="$3" resource="$4" got="" i
+  for i in $(seq 1 90); do
+    got=$(kubectl -n staging get "${resource}" -o jsonpath="${jsonpath}" 2>/dev/null || true)
+    if [ "${got}" = "${want}" ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "FAIL [${label}]: expected '${want}', got '${got}'" >&2
+  kubectl -n staging describe "${resource}" >&2 || true
+  exit 1
+}
+
 echo "==> Building klados CLI, operator (${OPERATOR_IMG}), and proxy (${PROXY_IMG})..."
 go build -o bin/klados ./cmd/klados
 docker build -t "${OPERATOR_IMG}" .
@@ -223,6 +237,19 @@ for bad_pr in bad-registry bad-iam; do
   ./bin/klados down "${bad_pr}" --namespace staging --wait --timeout 60s
 done
 
+echo "==> [Dry run] Verifying klados up --dry-run finds problems and changes nothing..."
+./bin/klados up dry-ok --namespace staging --swap "web=klados-nx/web:pr-42" --dry-run
+for bad_swap in "web=evil.registry.io/web:pr-42" "iam" "no-such-service"; do
+  if ./bin/klados up dry-bad --namespace staging --swap "${bad_swap}" --dry-run; then
+    echo "FAIL: dry run should have refused --swap ${bad_swap}" >&2
+    exit 1
+  fi
+done
+if kubectl -n staging get previewenvironment dry-ok 2>/dev/null; then
+  echo "FAIL: dry run created a PreviewEnvironment" >&2
+  exit 1
+fi
+
 echo "==> [Nx Monorepo PR #42] Deploying multi-service preview (web + api -> expands to api + worker via ServiceProfile)..."
 ./bin/klados up nx-pr-42 \
   --namespace staging \
@@ -270,6 +297,7 @@ if [ -z "${HEADER_VAL}" ]; then
 fi
 COMPLETED_HOOKS=$(kubectl -n staging get previewenvironment nx-pr-42 -o jsonpath='{.status.completedHooks[*]}')
 assert_contains "${COMPLETED_HOOKS}" "pre:profile:seed-nx" "status.completedHooks"
+assert_contains "${COMPLETED_HOOKS}" "ready:profile:smoke-nx" "postReady hook in status.completedHooks"
 
 echo "==> Verifying live HTTP traffic on api-nx-pr-42 (PR code, locked SWEEP_ENABLED=false, hook-rendered ConfigMap, real Redis AUTH/SET/GET, real Postgres handshake, unswapped baseline billing)..."
 API_RESP=$(port_forward_get "api-nx-pr-42" 18081 "/info")
@@ -317,6 +345,13 @@ if printf '%s' "${PROXY_200}" | grep -qF "spoofed-other"; then
   echo "FAIL: klados-proxy allowed spoofed baggage token through!" >&2
   exit 1
 fi
+PROXY_WS=$(port_forward_get "klados-proxy" 18085 "/ws" -i -N --http1.1 --max-time 10 \
+  -H "Host: nx-pr-42.preview.staging.local" \
+  -H "Authorization: Bearer e2e-secret-token" \
+  -H "Connection: Upgrade" -H "Upgrade: websocket" \
+  -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" | tr -d '\0')
+assert_contains "${PROXY_WS}" "101 Switching Protocols" "WebSocket upgrade through klados-proxy"
+assert_contains "${PROXY_WS}" "websocket hello from web" "WebSocket message through klados-proxy"
 LAST_ACTIVE=$(kubectl -n staging get previewenvironment nx-pr-42 -o jsonpath='{.metadata.annotations.klados\.io/last-active-at}')
 if [ -z "${LAST_ACTIVE}" ]; then
   echo "FAIL: expected klados-proxy to patch klados.io/last-active-at annotation" >&2
@@ -383,6 +418,74 @@ assert_contains "${TUNNEL_RESP}" '"sslReply":' "preview Postgres through the tun
 assert_contains "${TUNNEL_RESP}" '"service": "billing"' "baseline billing through the tunnel"
 stop_dev
 ./bin/klados down dev-tunnel --namespace staging --wait --timeout 180s
+
+echo "==> [Skip + failing cleanup] Verifying onRefusedService and that a failing postTeardown hook is visible and recoverable..."
+kubectl apply -f - <<'EOF'
+apiVersion: klados.io/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: bad-cleanup
+  namespace: staging
+spec:
+  baseNamespace: staging
+  onRefusedService: Skip
+  services:
+    - targetService: web
+      image: klados-nx/web:pr-42
+    - targetService: iam
+  hooks:
+    postTeardown:
+      - name: needs-service
+        image: alpine:3.20
+        backoffLimit: 0
+        command: ["sh", "-c", "nslookup cleanup-allowed.staging.svc.cluster.local"]
+EOF
+wait_for_field '{.status.phase}' "Ready" "preview without the refused service" "previewenvironment/bad-cleanup"
+wait_for_field '{.status.skippedServices[*].targetService}' "iam" "status.skippedServices" "previewenvironment/bad-cleanup"
+./bin/klados down bad-cleanup --namespace staging
+wait_for_field '{.status.conditions[?(@.type=="HooksReady")].reason}' "PostTeardownFailed" "failing cleanup hook in status" "previewenvironment/bad-cleanup"
+BAD_CLEANUP_STATUS=$(./bin/klados status bad-cleanup --namespace staging)
+assert_contains "${BAD_CLEANUP_STATUS}" "needs-service" "klados status names the failing hook"
+kubectl -n staging create service clusterip cleanup-allowed --tcp=80:80
+kubectl -n staging delete job -l klados.io/environment=bad-cleanup
+./bin/klados down bad-cleanup --namespace staging --wait --timeout 120s
+
+echo "==> [Durable data] Verifying postgres.storage, postgres.tls and sleeping datastores..."
+kubectl apply -f - <<'EOF'
+apiVersion: klados.io/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: durable
+  namespace: staging
+spec:
+  baseNamespace: staging
+  idleSleepAfter: 40s
+  services:
+    - targetService: web
+      image: klados-nx/web:pr-42
+  postgres:
+    mode: ephemeral-schema
+    copyMode: empty
+    storage:
+      size: 256Mi
+    tls:
+      enabled: true
+  redis:
+    mode: ephemeral
+    sleepWhenIdle: true
+EOF
+wait_for_field '{.status.phase}' "Ready" "durable preview" "previewenvironment/durable"
+DURABLE_URL=$(kubectl -n staging get secret prev-durable-secrets -o jsonpath='{.data.DATABASE_URL}' | base64 -d)
+assert_contains "${DURABLE_URL}" "sslmode=require" "TLS in DATABASE_URL"
+kubectl -n staging exec deploy/pg-ephem-durable -- psql "${DURABLE_URL}" -v ON_ERROR_STOP=1 -c "CREATE TABLE kept AS SELECT 'still here' AS msg;"
+wait_for_field '{.status.phase}' "Sleeping" "idle preview sleeps" "previewenvironment/durable"
+wait_for_field '{.spec.replicas}' "0" "Postgres sleeps with the preview" "deployment/pg-ephem-durable"
+wait_for_field '{.spec.replicas}' "0" "Redis sleeps with the preview" "deployment/redis-prev-durable"
+./bin/klados renew durable --namespace staging
+wait_for_field '{.status.phase}' "Ready" "preview wakes with its datastores" "previewenvironment/durable"
+KEPT=$(kubectl -n staging exec deploy/pg-ephem-durable -- psql "${DURABLE_URL}" -tAc "SELECT msg FROM kept;")
+assert_contains "${KEPT}" "still here" "data survives sleep"
+./bin/klados down durable --namespace staging --wait --timeout 120s
 
 echo "==> [Postgres 18 E2E] Verifying pg18-reflink (serial + identity + non-public schema - P14) and ephemeral-schema copyMode:schema (pgmigrations - P16)..."
 kubectl apply -f - <<'EOF'

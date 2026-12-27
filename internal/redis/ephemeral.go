@@ -61,6 +61,8 @@ type EphemeralResult struct {
 type EphemeralProvisioner struct {
 	Scheme      *runtime.Scheme
 	PodDefaults *poddefaults.Config
+	// Asleep stops the pod when redis.sleepWhenIdle is set.
+	Asleep bool
 }
 
 // NewEphemeralProvisioner returns a new EphemeralProvisioner.
@@ -274,6 +276,9 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 	envVars := buildRedisEnvVars(spec, redisURL)
 
 	replicas := int32(1)
+	if p.Asleep && spec != nil && spec.SleepWhenIdle {
+		replicas = 0
+	}
 	selectorLabels := ephemeralSelectorLabels(preview.Name)
 	managedLabels := ephemeralManagedLabels(preview.Name)
 
@@ -384,6 +389,10 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 	})
 	if err != nil {
 		return EphemeralResult{}, fmt.Errorf("reconcile ephemeral redis deployment %s: %w", name, err)
+	}
+
+	if replicas == 0 {
+		deployReady = true
 	}
 
 	desiredSvc := &corev1.Service{

@@ -66,6 +66,26 @@ helm template app ./charts/app -f values-staging.yaml | \
 > [!TIP]
 > If a PR only changes Helm manifests (for example, ConfigMap values, probes, args, ports, or a brand-new workload using an existing image), you can omit `--swap` completely—`klados up` automatically creates preview workloads for every changed or added service detected in the diff.
 
+### 3. Control what a diff adds
+
+A chart change can reach many workloads at once: a new value in a shared ConfigMap adds every workload that reads it. Use these flags with `klados diff` and `klados up`:
+
+| Flag | Effect |
+| --- | --- |
+| `--exclude-workload <name or glob>` | Leaves matching workloads and their `Service`s out of the diff (repeatable) |
+| `--ignore-configmap <name or glob>` | Leaves matching ConfigMaps out, and with them the workloads that only those ConfigMaps would add (repeatable) |
+| `--max-diff-workloads <n>` | Fails when the diff adds more than `n` workloads that `--swap` doesn't name |
+| `--jobs-as-hooks` | Runs new and changed `Job`s as preview hooks |
+
+Try the result first with `klados up ... --dry-run`.
+
+With `--jobs-as-hooks`, Helm `post-install` and `post-upgrade` `Job`s become `postReady` hooks. Helm `pre-install` and `pre-upgrade` `Job`s, and plain `Job`s, become `preProvision` hooks. Before you turn it on:
+
+- The `Job` must read its database from the variables that Klados sets, such as `DATABASE_URL`. Klados refuses to run it when the preview has no database of its own, so a migration can't reach the baseline's data.
+- Render the baseline with `--helm-base-ref`, `--helm-base-chart`, or `--base-manifests`. Finished `Job`s are often gone from a live cluster, so against a live baseline every `Job` counts as new.
+
+`--helm-base-ref` also builds the dependencies of the baseline chart when they are charts in the same repository.
+
 ---
 
 ## Supported vs. unsupported manifest changes
@@ -78,6 +98,7 @@ helm template app ./charts/app -f values-staging.yaml | \
 | Modified `Service` ports / headless setting | **Yes** | Applied to preview `Service` `<svc>-<preview>`; baseline `Service` untouched |
 | Modified or new Gateway API `HTTPRoute` rules | **Yes** | Applied to preview header/subdomain `HTTPRoute`s with preview header/baggage match and rewritten `BackendRefs`; baseline `HTTPRoute` untouched |
 | Unchanged `Role`, `ServiceAccount`, `HPA`, `PDB`, etc. in the same chart | **Ignored cleanly** | Filtered out when unchanged (including `helm.sh/chart` and `app.kubernetes.io/version` label bumps) |
+| New or changed `Job` | **With `--jobs-as-hooks`** | Runs as a `preProvision` or `postReady` hook against the preview's own database |
 | Modified/added `Secret`, `Role`, `ClusterRole`, `RoleBinding`, `ServiceAccount`, `CRD`, `Ingress`, `Job`, `CronJob`, standalone `PVC`, or deleted baseline resources | **Reported as unsupported** | Controlled by `--on-unsupported-diff=warn\|fail\|ignore` (default `warn`) |
 
 ---

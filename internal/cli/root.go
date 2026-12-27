@@ -30,6 +30,7 @@ type PreviewSummary struct {
 	TargetService      string                                   `json:"targetService,omitempty"`
 	Image              string                                   `json:"image,omitempty"`
 	Services           []previewv1alpha1.ServiceStatus          `json:"services,omitempty"`
+	SkippedServices    []previewv1alpha1.SkippedService         `json:"skippedServices,omitempty"`
 	Phase              previewv1alpha1.PreviewPhase             `json:"phase"`
 	PreviewURL         string                                   `json:"previewUrl,omitempty"`
 	RoutingHeader      string                                   `json:"routingHeader,omitempty"`
@@ -78,6 +79,7 @@ func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
 		TargetService:      targetService,
 		Image:              image,
 		Services:           svcs,
+		SkippedServices:    p.Status.SkippedServices,
 		Phase:              p.Status.Phase,
 		PreviewURL:         p.Status.PreviewURL,
 		RoutingHeader:      p.Status.RoutingHeader,
@@ -102,6 +104,21 @@ func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
 		}
 	}
 	return s
+}
+
+// printProblems lists the conditions that keep a preview from being Ready, and incomplete copies.
+func printProblems(w io.Writer, s PreviewSummary) {
+	running := s.Phase == previewv1alpha1.PhaseReady || s.Phase == previewv1alpha1.PhaseSleeping
+	header := "Problems:\n"
+	seen := map[string]bool{}
+	for _, c := range s.Conditions {
+		if c.Status != "False" || seen[c.Message] || (running && c.Type != "BaselineComplete") {
+			continue
+		}
+		seen[c.Message] = true
+		fmt.Fprintf(w, "%s  - %s: %s (%s)\n", header, c.Type, c.Message, c.Reason)
+		header = ""
+	}
 }
 
 func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
@@ -141,7 +158,17 @@ func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
 		}
 	} else if s.TargetService != "" {
 		fmt.Fprintf(w, "Service:   %s (%s)\n", s.TargetService, s.Image)
+		if len(s.Services) == 1 && s.Services[0].Message != "" {
+			fmt.Fprintf(w, "Message:   %s\n", s.Services[0].Message)
+		}
 	}
+	if len(s.SkippedServices) > 0 {
+		fmt.Fprintln(w, "Skipped (refused by policy; the baseline serves them):")
+		for _, sk := range s.SkippedServices {
+			fmt.Fprintf(w, "  - %s: %s (%s)\n", sk.TargetService, sk.Reason, sk.Message)
+		}
+	}
+	printProblems(w, s)
 	if s.PreviewURL != "" {
 		fmt.Fprintf(w, "URL:       %s\n", s.PreviewURL)
 	}

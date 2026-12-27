@@ -80,7 +80,7 @@ func resolveProfiles(
 		ProfileEphemeralServiceNames: make(map[string]struct{}),
 	}
 
-	if preview.Spec.Hooks != nil && (len(preview.Spec.Hooks.PreProvision) > 0 || len(preview.Spec.Hooks.PostTeardown) > 0) {
+	if preview.Spec.Hooks != nil && (len(preview.Spec.Hooks.PreProvision) > 0 || len(preview.Spec.Hooks.PostReady) > 0 || len(preview.Spec.Hooks.PostTeardown) > 0) {
 		resolved.CallerHadCustomHooks = true
 	}
 	if len(preview.Spec.VolumeOverrides) > 0 {
@@ -113,6 +113,15 @@ func resolveProfiles(
 	ns := preview.Spec.BaseNamespace
 	workloadPriority := make(map[string]int)
 	seenLocked := make(map[string]struct{})
+	rawServices, workloadEntries, reason, err := groupServicesByProfile(ctx, c, ns, rawServices)
+	if err != nil && !forTeardown {
+		return nil, reason, err
+	}
+	for _, entry := range workloadEntries {
+		if len(entry.VolumeOverrides) > 0 {
+			resolved.CallerHadCustomVolumes = true
+		}
+	}
 	for _, callerSvc := range rawServices {
 		if len(callerSvc.VolumeOverrides) > 0 {
 			resolved.CallerHadCustomVolumes = true
@@ -125,6 +134,21 @@ func resolveProfiles(
 
 		profile := &previewv1alpha1.ServiceProfile{}
 		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: profileName}, profile)
+		forNewWorkload := false
+		if apierrors.IsNotFound(err) {
+			defaultProfile, polErr := newWorkloadProfileFor(ctx, c, preview, callerSvc)
+			if polErr != nil && !forTeardown {
+				return nil, "PolicyError", polErr
+			}
+			if defaultProfile != "" {
+				forNewWorkload = true
+				profileName = defaultProfile
+				err = c.Get(ctx, types.NamespacedName{Namespace: ns, Name: profileName}, profile)
+				if apierrors.IsNotFound(err) && !forTeardown {
+					return nil, "ProfileNotFound", fmt.Errorf("newWorkloadProfile: ServiceProfile %s/%s not found", ns, profileName)
+				}
+			}
+		}
 		if err != nil {
 			// Fail CLOSED on RBAC (IsForbidden); only tolerate NotFound or unregistered CRD.
 			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
@@ -154,33 +178,15 @@ func resolveProfiles(
 			// Empty callerSvc.Image inherits the baseline workload's existing image.
 			if len(profile.Spec.AllowedImageRegistries) > 0 {
 				pol := &PolicyConfig{AllowedImageRegistries: profile.Spec.AllowedImageRegistries}
-				if callerSvc.Image != "" && !pol.isImageAllowed(callerSvc.Image) {
-					return nil, "ImageNotAllowed", fmt.Errorf("image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
-						callerSvc.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
-				}
-				for _, co := range callerSvc.Containers {
-					if co.Image != "" && !pol.isImageAllowed(co.Image) {
-						return nil, "ImageNotAllowed", fmt.Errorf("container %q image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
-							co.Name, co.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
-					}
-				}
-				if callerSvc.Manifest != nil {
-					manifestImgs, imgErr := extractManifestImages(callerSvc.Manifest)
-					if imgErr != nil {
-						return nil, "InvalidManifestPatch", fmt.Errorf("service %q manifest images: %w", callerSvc.TargetService, imgErr)
-					}
-					for _, img := range manifestImgs {
-						if !pol.isImageAllowed(img) {
-							return nil, "ImageNotAllowed", fmt.Errorf("manifest image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
-								img, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+				for _, pw := range profile.Spec.Workloads {
+					if entry, ok := workloadEntries[pw.TargetService]; ok {
+						if reason, err := checkServiceImages(entry, pol, ns, profile); err != nil {
+							return nil, reason, err
 						}
 					}
 				}
-				if callerSvc.Dev.IsEnabled() && callerSvc.Dev.Sync != nil && callerSvc.Dev.Sync.Image != "" {
-					if !pol.isImageAllowed(callerSvc.Dev.Sync.Image) {
-						return nil, "ImageNotAllowed", fmt.Errorf("dev.sync.image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
-							callerSvc.Dev.Sync.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
-					}
+				if reason, err := checkServiceImages(callerSvc, pol, ns, profile); err != nil {
+					return nil, reason, err
 				}
 			}
 		}
@@ -190,13 +196,17 @@ func resolveProfiles(
 		if len(workloads) == 0 {
 			workloads = []previewv1alpha1.ServiceProfileWorkload{{TargetService: callerSvc.TargetService}}
 		}
+		if forNewWorkload {
+			workloads = []previewv1alpha1.ServiceProfileWorkload{newWorkloadEntry(profile, callerSvc.TargetService)}
+		}
 		locked := profile.Spec.IsLockOverrides()
 		expandedTargetNames := make([]string, 0, len(workloads))
 		namesWorkload := slices.ContainsFunc(workloads, func(pw previewv1alpha1.ServiceProfileWorkload) bool {
 			return pw.TargetService == callerSvc.TargetService
 		})
 		for _, pw := range workloads {
-			named := pw.TargetService == callerSvc.TargetService
+			entry := workloadEntries[pw.TargetService]
+			named := pw.TargetService == callerSvc.TargetService || entry.TargetService != ""
 			// Dev mode for one workload keeps its siblings running in-cluster without leaking
 			// caller-specific overrides (dev, httpRouteRef, containerName, etc.) onto them.
 			isAutoSibling := callerSvc.Dev.IsEnabled() && namesWorkload && !named
@@ -207,6 +217,7 @@ func resolveProfiles(
 					ProfileRef:    callerSvc.ProfileRef,
 				}
 			}
+			effectiveCaller = withWorkloadEntry(effectiveCaller, entry)
 			merged := mergeServiceWithProfileWorkload(effectiveCaller, pw, locked)
 			prio := profileWorkloadPriority(named, isAutoSibling)
 			resolved.Services = addProfileWorkload(resolved.Services, workloadPriority, merged, prio)
@@ -260,6 +271,9 @@ func resolveProfiles(
 		if profile.Spec.Hooks != nil {
 			for _, h := range profile.Spec.Hooks.PreProvision {
 				resolved.ProfileHookNames["pre:"+h.Name] = struct{}{}
+			}
+			for _, h := range profile.Spec.Hooks.PostReady {
+				resolved.ProfileHookNames["ready:"+h.Name] = struct{}{}
 			}
 			for _, h := range profile.Spec.Hooks.PostTeardown {
 				resolved.ProfileHookNames["post:"+h.Name] = struct{}{}
@@ -336,6 +350,150 @@ func addProfileWorkload(
 	return services
 }
 
+// groupServicesByProfile lets callers name a workload of a multi-workload or renamed ServiceProfile
+// directly, as manifest diffs do: they know Deployment names ("api-server"), not profile names ("api").
+// It returns the services to resolve by profile name, adding the profile of each such workload when the
+// caller did not request it, plus the caller's entry per workload.
+func groupServicesByProfile(
+	ctx context.Context,
+	c client.Client,
+	ns string,
+	services []previewv1alpha1.ServiceOverride,
+) ([]previewv1alpha1.ServiceOverride, map[string]previewv1alpha1.ServiceOverride, string, error) {
+	profiles := &previewv1alpha1.ServiceProfileList{}
+	if err := c.List(ctx, profiles, client.InNamespace(ns)); err != nil {
+		if meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) || apierrors.IsNotFound(err) {
+			return services, nil, "", nil
+		}
+		return services, nil, "ProfileError", fmt.Errorf("list ServiceProfiles in %s: %w", ns, err)
+	}
+	names := make(map[string]struct{}, len(profiles.Items))
+	owners := map[string][]string{}
+	for i := range profiles.Items {
+		p := &profiles.Items[i]
+		names[p.Name] = struct{}{}
+		for _, w := range p.Spec.Workloads {
+			owners[w.TargetService] = append(owners[w.TargetService], p.Name)
+		}
+	}
+
+	requested := map[string]struct{}{}
+	for _, svc := range services {
+		name := svc.ProfileRef
+		if name == "" {
+			name = svc.TargetService
+		}
+		requested[name] = struct{}{}
+	}
+
+	var grouped []previewv1alpha1.ServiceOverride
+	entries := map[string]previewv1alpha1.ServiceOverride{}
+	for _, svc := range services {
+		_, isProfile := names[svc.TargetService]
+		owner := owners[svc.TargetService]
+		isNew := svc.Manifest != nil && svc.Manifest.CreateIfMissing
+		if svc.ProfileRef != "" || isProfile || isNew || len(owner) == 0 {
+			grouped = append(grouped, svc)
+			continue
+		}
+		if len(owner) > 1 {
+			slices.Sort(owner)
+			return services, nil, "AmbiguousProfile", fmt.Errorf("workload %q belongs to several ServiceProfiles %v; set profileRef", svc.TargetService, owner)
+		}
+		entries[svc.TargetService] = svc
+		if _, ok := requested[owner[0]]; !ok {
+			requested[owner[0]] = struct{}{}
+			grouped = append(grouped, previewv1alpha1.ServiceOverride{TargetService: owner[0]})
+		}
+	}
+	return grouped, entries, "", nil
+}
+
+// withWorkloadEntry layers the caller's entry for one workload over its entry for the whole profile.
+func withWorkloadEntry(svc previewv1alpha1.ServiceOverride, entry previewv1alpha1.ServiceOverride) previewv1alpha1.ServiceOverride {
+	if entry.TargetService == "" {
+		return svc
+	}
+	out := *entry.DeepCopy()
+	if out.WorkloadKind == "" {
+		out.WorkloadKind = svc.WorkloadKind
+	}
+	if out.ServiceName == "" {
+		out.ServiceName = svc.ServiceName
+	}
+	if out.Image == "" {
+		out.Image = svc.Image
+	}
+	if out.ContainerName == "" {
+		out.ContainerName = svc.ContainerName
+	}
+	if out.HTTPRouteRef == "" {
+		out.HTTPRouteRef = svc.HTTPRouteRef
+	}
+	if out.SubdomainPrefix == "" {
+		out.SubdomainPrefix = svc.SubdomainPrefix
+	}
+	if out.UpdateInitContainers == nil {
+		out.UpdateInitContainers = svc.UpdateInitContainers
+	}
+	if out.Resources == nil {
+		out.Resources = svc.Resources
+	}
+	if out.Dev == nil {
+		out.Dev = svc.Dev
+	}
+	if out.Manifest == nil {
+		out.Manifest = svc.Manifest
+	}
+	out.MeshRouting = out.MeshRouting || svc.MeshRouting
+	out.HostEnvVars = mergeUniqueStrings(svc.HostEnvVars, out.HostEnvVars)
+	out.EnvOverrides = append(append([]previewv1alpha1.EnvVarOverride(nil), svc.EnvOverrides...), out.EnvOverrides...)
+	out.VolumeOverrides = mergeVolumeOverrides(svc.VolumeOverrides, out.VolumeOverrides)
+	out.ConfigMapOverrides = mergeConfigMapOverrides(svc.ConfigMapOverrides, out.ConfigMapOverrides)
+	out.SecretOverrides = mergeSecretOverrides(svc.SecretOverrides, out.SecretOverrides)
+	out.Containers = mergeContainerOverrides(svc.Containers, out.Containers)
+	return out
+}
+
+// checkServiceImages enforces a profile's image registry allowlist on every image a caller entry names (S1).
+// An empty image inherits the baseline workload's existing one.
+func checkServiceImages(
+	callerSvc previewv1alpha1.ServiceOverride,
+	pol *PolicyConfig,
+	ns string,
+	profile *previewv1alpha1.ServiceProfile,
+) (string, error) {
+	if callerSvc.Image != "" && !pol.isImageAllowed(callerSvc.Image) {
+		return "ImageNotAllowed", fmt.Errorf("image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+			callerSvc.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+	}
+	for _, co := range callerSvc.Containers {
+		if co.Image != "" && !pol.isImageAllowed(co.Image) {
+			return "ImageNotAllowed", fmt.Errorf("container %q image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+				co.Name, co.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+		}
+	}
+	if callerSvc.Manifest != nil {
+		manifestImgs, imgErr := extractManifestImages(callerSvc.Manifest)
+		if imgErr != nil {
+			return "InvalidManifestPatch", fmt.Errorf("service %q manifest images: %w", callerSvc.TargetService, imgErr)
+		}
+		for _, img := range manifestImgs {
+			if !pol.isImageAllowed(img) {
+				return "ImageNotAllowed", fmt.Errorf("manifest image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+					img, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+			}
+		}
+	}
+	if callerSvc.Dev.IsEnabled() && callerSvc.Dev.Sync != nil && callerSvc.Dev.Sync.Image != "" {
+		if !pol.isImageAllowed(callerSvc.Dev.Sync.Image) {
+			return "ImageNotAllowed", fmt.Errorf("dev.sync.image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+				callerSvc.Dev.Sync.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+		}
+	}
+	return "", nil
+}
+
 func mergeServiceWithProfileWorkload(
 	caller previewv1alpha1.ServiceOverride,
 	pw previewv1alpha1.ServiceProfileWorkload,
@@ -372,6 +530,8 @@ func mergeServiceWithProfileWorkload(
 	if pw.Dev != nil && out.Dev.IsEnabled() {
 		out.Dev = mergeServiceDevSpec(out.Dev, pw.Dev, locked)
 	}
+
+	out.HostEnvVars = mergeUniqueStrings(caller.HostEnvVars, pw.HostEnvVars)
 
 	// Merge EnvOverrides, VolumeOverrides, ConfigMapOverrides, and Containers.
 	// When locked=true, profile entries come LAST so they override/enforce over caller entries.
@@ -503,6 +663,13 @@ func mergePostgresSpecs(existing, profilePG *previewv1alpha1.PostgresSpec, targe
 		}
 	}
 
+	if profilePG.Storage != nil && (locked || out.Storage == nil) {
+		out.Storage = profilePG.Storage.DeepCopy()
+	}
+	if profilePG.TLS != nil && (locked || out.TLS == nil) {
+		out.TLS = profilePG.TLS.DeepCopy()
+	}
+
 	// Normalize existing databases list before merging profile databases.
 	existingDBs := out.EffectiveDatabases()
 	idxByKey := make(map[string]int, len(existingDBs))
@@ -609,7 +776,8 @@ func mergeHooksSpecs(callerHooks, profileHooks *previewv1alpha1.HooksSpec, locke
 		return dst
 	}
 
-	// Profile preProvision always runs first (and cannot be shadowed by a same-named caller hook).
+	// Profile preProvision and postReady always run first (and cannot be shadowed by a same-named caller hook).
+	out.PostReady = appendUnique(append([]previewv1alpha1.HookJobSpec(nil), profileHooks.PostReady...), out.PostReady)
 	out.PreProvision = appendUnique(append([]previewv1alpha1.HookJobSpec(nil), profileHooks.PreProvision...), out.PreProvision)
 
 	if locked {

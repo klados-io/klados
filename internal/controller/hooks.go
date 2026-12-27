@@ -270,13 +270,13 @@ func matchHookCompletionName(rest string, active map[string]struct{}) bool {
 	return false
 }
 
-// isActivePreCompletionKey reports whether a preProvision completion key still matches an active
+// isActiveCompletionKey reports whether a completion key of phase ("pre" or "ready") still matches an active
 // hook of the same origin (caller vs profile), supporting colons inside hook names (e.g. "db:seed").
-func isActivePreCompletionKey(key string, activeCaller, activeProfile map[string]struct{}) bool {
-	if !strings.HasPrefix(key, "pre:") {
+func isActiveCompletionKey(phase, key string, activeCaller, activeProfile map[string]struct{}) bool {
+	rest, ok := strings.CutPrefix(key, phase+":")
+	if !ok {
 		return true
 	}
-	rest := strings.TrimPrefix(key, "pre:")
 	if strings.HasPrefix(rest, "profile:") {
 		// Only treat as a caller hook if a caller hook literally starts with "profile:" and matches.
 		if matchHookCompletionName(rest, activeCaller) {
@@ -287,20 +287,21 @@ func isActivePreCompletionKey(key string, activeCaller, activeProfile map[string
 	return matchHookCompletionName(rest, activeCaller)
 }
 
-// forgetRemovedPreProvisionHooks drops the completion keys and Jobs of preProvision hooks that no longer
+// forgetRemovedHooks drops the completion keys and Jobs of a phase's ("pre" or "ready") hooks that no longer
 // apply, so they run again if their service is added back (L12) and so caller hooks cannot suppress
 // same-named ServiceProfile hooks added later (S10).
-func forgetRemovedPreProvisionHooks(
+func forgetRemovedHooks(
 	ctx context.Context,
 	c client.Client,
 	preview *previewv1alpha1.PreviewEnvironment,
+	hookPhase string,
 	current []previewv1alpha1.HookJobSpec,
 	profileHookNames map[string]struct{},
 ) error {
 	activeCaller := make(map[string]struct{}, len(current))
 	activeProfile := make(map[string]struct{}, len(current))
 	for _, h := range current {
-		if _, isProf := profileHookNames["pre:"+h.Name]; isProf {
+		if _, isProf := profileHookNames[hookPhase+":"+h.Name]; isProf {
 			activeProfile[h.Name] = struct{}{}
 		} else {
 			activeCaller[h.Name] = struct{}{}
@@ -308,7 +309,7 @@ func forgetRemovedPreProvisionHooks(
 	}
 	kept := make([]string, 0, len(preview.Status.CompletedHooks))
 	for _, key := range preview.Status.CompletedHooks {
-		if !isActivePreCompletionKey(key, activeCaller, activeProfile) {
+		if !isActiveCompletionKey(hookPhase, key, activeCaller, activeProfile) {
 			continue
 		}
 		kept = append(kept, key)
@@ -324,7 +325,7 @@ func forgetRemovedPreProvisionHooks(
 	bg := metav1.DeletePropagationBackground
 	for i := range jobs.Items {
 		phase, name := hookJobIdentity(&jobs.Items[i])
-		if phase != "pre" {
+		if phase != hookPhase {
 			continue
 		}
 		if hookJobIsProfile(&jobs.Items[i]) {
@@ -341,6 +342,47 @@ func forgetRemovedPreProvisionHooks(
 		}
 	}
 	return nil
+}
+
+// finishInterruptedTeardown handles postTeardown Jobs of hooks that apply again because their service
+// was added back. It returns a message while one still runs, and deletes finished ones so that the
+// next teardown runs the hook again.
+func finishInterruptedTeardown(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	current []previewv1alpha1.HookJobSpec,
+	profileHookNames map[string]struct{},
+) (string, error) {
+	if len(current) == 0 {
+		return "", nil
+	}
+	active := make(map[string]bool, len(current)) // hook name -> comes from a profile
+	for _, h := range current {
+		_, active[h.Name] = profileHookNames["post:"+h.Name]
+	}
+	jobs := &batchv1.JobList{}
+	labels := previewEnvLabels(preview.Name)
+	labels["klados.io/component"] = "hook"
+	if err := c.List(ctx, jobs, client.InNamespace(preview.Spec.BaseNamespace), client.MatchingLabels(labels)); err != nil {
+		return "", err
+	}
+	bg := metav1.DeletePropagationBackground
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		phase, name := hookJobIdentity(job)
+		fromProfile, applies := active[name]
+		if phase != "post" || !applies || fromProfile != hookJobIsProfile(job) {
+			continue
+		}
+		if job.Status.Succeeded == 0 && !isHookJobFailed(job) {
+			return fmt.Sprintf("Waiting for post hook %q (Job %s) to complete before the service is set up again", name, job.Name), nil
+		}
+		if err := c.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &bg}); err != nil && !apierrors.IsNotFound(err) {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 func deleteSpecificHookJobs(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, phase string, hooks []previewv1alpha1.HookJobSpec) {
@@ -799,4 +841,54 @@ func buildHookJob(
 	}
 	setOwnerRefIfSameNamespace(preview, job, scheme)
 	return job
+}
+
+// isolateManifestHooks points hooks made from chart Jobs at the preview's own data. A Job usually takes
+// its database from the same ConfigMap or Secret as the baseline app, so the variables Klados injects are
+// set explicitly: a container's env wins over its envFrom. envKeys maps variable names to keys in the
+// preview Secret, once for all services and once per service.
+func isolateManifestHooks(
+	secretName string,
+	secretData map[string]string,
+	envKeys []map[string]string,
+	hasIsolatedPostgres bool,
+	phases ...[]previewv1alpha1.HookJobSpec,
+) error {
+	keyByName := map[string]string{}
+	var ambiguous []string
+	for _, keys := range envKeys {
+		for name, key := range keys {
+			if other, dup := keyByName[name]; dup && secretData[other] != secretData[key] {
+				ambiguous = append(ambiguous, name)
+			}
+			keyByName[name] = key
+		}
+	}
+	names := make([]string, 0, len(keyByName))
+	for name := range keyByName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	sort.Strings(ambiguous)
+
+	for _, hooks := range phases {
+		for i := range hooks {
+			h := &hooks[i]
+			if !h.FromManifest {
+				continue
+			}
+			if !hasIsolatedPostgres || len(names) == 0 {
+				return fmt.Errorf("job %q from the manifests would run against baseline data: the preview has no database of its own", h.Name)
+			}
+			if len(ambiguous) > 0 {
+				return fmt.Errorf("job %q from the manifests: %s differs between the services of this preview; define the hook in the preview or a ServiceProfile instead", h.Name, ambiguous[0])
+			}
+			for _, name := range names {
+				h.Env = append(h.Env, previewv1alpha1.EnvVarOverride{Name: name, ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: secretName}, Key: keyByName[name]},
+				}})
+			}
+		}
+	}
+	return nil
 }

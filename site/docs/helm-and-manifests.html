@@ -178,6 +178,20 @@ helm template app ./charts/app -f values-staging.yaml | \
         </div>
       </section>
 
+      <section id="control-diff" class="docs-section">
+        <h2>Control what a diff adds</h2>
+        <p>
+          A chart change can reach many workloads at once: a new value in a shared ConfigMap adds every workload that reads it. Use these flags with <code>klados diff</code> and <code>klados up</code>, and try the result with <code>klados up ... --dry-run</code>:
+        </p>
+        <ul>
+          <li><strong><code>--exclude-workload &lt;name or glob&gt;</code>:</strong> Leaves matching workloads and their <code>Service</code>s out of the diff.</li>
+          <li><strong><code>--ignore-configmap &lt;name or glob&gt;</code>:</strong> Leaves matching ConfigMaps out, and with them the workloads that only those ConfigMaps would add.</li>
+          <li><strong><code>--max-diff-workloads &lt;n&gt;</code>:</strong> Fails when the diff adds more than <code>n</code> workloads that <code>--swap</code> doesn't name.</li>
+          <li><strong><code>--jobs-as-hooks</code>:</strong> Runs new and changed <code>Job</code>s as hooks: Helm <code>post-install</code> and <code>post-upgrade</code> jobs once the workloads are up, the others before they start. The job must read its database from the variables that Klados sets, and Klados refuses to run it when the preview has no database of its own. Use it with a rendered baseline such as <code>--helm-base-ref</code>, because against a live cluster every job counts as new.</li>
+        </ul>
+        <p><code>--helm-base-ref</code> also builds the dependencies of the baseline chart when they are charts in the same repository.</p>
+      </section>
+
       <section id="supported-changes" class="docs-section">
         <h2>Supported vs. unsupported resource diffs</h2>
         <div class="table-wrap">
@@ -221,6 +235,11 @@ helm template app ./charts/app -f values-staging.yaml | \
                 <td>Filtered cleanly (including <code>helm.sh/chart</code> and <code>app.kubernetes.io/version</code> bumps).</td>
               </tr>
               <tr>
+                <td>New or changed <code>Job</code></td>
+                <td><strong>With <code>--jobs-as-hooks</code></strong></td>
+                <td>Runs as a <code>preProvision</code> or <code>postReady</code> hook against the preview's own database.</td>
+              </tr>
+              <tr>
                 <td>Modified/added <code>Secret</code>, <code>Role</code>, <code>ClusterRole</code>, <code>ServiceAccount</code>, <code>CRD</code>, <code>Ingress</code>, <code>Job</code>, <code>CronJob</code>, standalone <code>PVC</code>, or deleted baseline resources</td>
                 <td><strong>Reported</strong></td>
                 <td>Controlled by <code>--on-unsupported-diff=warn|fail|ignore</code> (default <code>warn</code>).</td>
@@ -260,6 +279,7 @@ helm template app ./charts/app -f values-staging.yaml | \
       <div class="docs-toc-title">On this page</div>
       <a class="docs-toc-link active" href="#how-it-works">How it works</a>
       <a class="docs-toc-link" href="#cli-workflow">CLI workflow</a>
+      <a class="docs-toc-link" href="#control-diff">Control the diff</a>
       <a class="docs-toc-link" href="#supported-changes">Supported diffs</a>
       <a class="docs-toc-link" href="#security">Security &amp; policies</a>
     </aside>

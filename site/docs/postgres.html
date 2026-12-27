@@ -182,8 +182,19 @@
       - name: insights
         templateDatabase: insights
         copyMode: empty
-        services: ["insights"]</pre>
+        services: ["insights"]
+    storage:                     # optional: keep the data in a volume
+      size: 5Gi
+    tls:                         # optional: self-signed certificate
+      enabled: true
+      sslMode: require</pre>
         </div>
+        <p>
+          <strong>Storage:</strong> By default, the data lives in the pod, and Klados creates the databases again when the pod restarts. With <code>storage</code>, the data lives as long as the preview, and the pod stops while the preview sleeps (<code>idleSleepAfter</code>). Without it, the pod keeps running. For a new major version of PostgreSQL, create a new preview.
+        </p>
+        <p>
+          <strong>TLS:</strong> Klados adds <code>?sslmode=&lt;sslMode&gt;</code> to the connection URLs. Some clients verify the certificate even with <code>require</code>. For node-postgres, use <code>sslMode: no-verify</code>. With <code>splitEnv</code>, set the mode with your client's own variable, such as <code>PGSSLMODE</code>.
+        </p>
       </section>
 
       <!-- pg18-reflink -->

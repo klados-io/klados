@@ -193,6 +193,7 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 
 	reconciler := &controller.PreviewEnvironmentReconciler{
 		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
 		Recorder:       mgr.GetEventRecorderFor("klados-controller"),
 		RedisAllocator: redis.NewAllocator(),

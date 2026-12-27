@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -36,7 +40,34 @@ type ManifestSet struct {
 	Services     map[string]*corev1.Service
 	ConfigMaps   map[string]*corev1.ConfigMap
 	HTTPRoutes   map[string]*gatewayv1.HTTPRoute
-	Other        map[ResourceKey]map[string]any
+	// Jobs holds the Jobs of Other again, unmodified, for ConvertJobsToHooks.
+	Jobs  map[string]*batchv1.Job
+	Other map[ResourceKey]map[string]any
+}
+
+// Exclude removes workloads, the Services that belong to them, and ConfigMaps whose names match one of
+// the glob patterns.
+func (s *ManifestSet) Exclude(workloads, configMaps []string) error {
+	for _, pattern := range append(append([]string(nil), workloads...), configMaps...) {
+		if _, err := path.Match(pattern, ""); err != nil {
+			return fmt.Errorf("invalid pattern %q: %w", pattern, err)
+		}
+	}
+	matches := func(patterns []string, name string) bool {
+		return slices.ContainsFunc(patterns, func(pattern string) bool {
+			ok, _ := path.Match(pattern, name)
+			return ok
+		})
+	}
+	for name, svc := range s.Services {
+		if owner := matchServiceToWorkload(svc, s); owner != "" && matches(workloads, owner) {
+			delete(s.Services, name)
+		}
+	}
+	maps.DeleteFunc(s.Deployments, func(name string, _ *appsv1.Deployment) bool { return matches(workloads, name) })
+	maps.DeleteFunc(s.StatefulSets, func(name string, _ *appsv1.StatefulSet) bool { return matches(workloads, name) })
+	maps.DeleteFunc(s.ConfigMaps, func(name string, _ *corev1.ConfigMap) bool { return matches(configMaps, name) })
+	return nil
 }
 
 // NewManifestSet returns an initialized empty ManifestSet.
@@ -47,6 +78,7 @@ func NewManifestSet() *ManifestSet {
 		Services:     map[string]*corev1.Service{},
 		ConfigMaps:   map[string]*corev1.ConfigMap{},
 		HTTPRoutes:   map[string]*gatewayv1.HTTPRoute{},
+		Jobs:         map[string]*batchv1.Job{},
 		Other:        map[ResourceKey]map[string]any{},
 	}
 }
@@ -244,6 +276,13 @@ func (s *ManifestSet) addJSONObject(jsonBytes []byte, namespace string) error {
 		s.HTTPRoutes[name] = &obj
 
 	default:
+		if kind == "Job" && apiVersion == "batch/v1" {
+			var obj batchv1.Job
+			if err := json.Unmarshal(jsonBytes, &obj); err != nil {
+				return fmt.Errorf("unmarshal Job %s: %w", name, err)
+			}
+			s.Jobs[name] = &obj
+		}
 		key := ResourceKey{APIVersion: apiVersion, Kind: kind, Name: name}
 		s.Other[key] = normalizeOtherObject(raw)
 	}

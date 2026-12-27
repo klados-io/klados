@@ -138,6 +138,11 @@ spec:
                       subdomainPrefix:
                         type: string
                         maxLength: 63
+                      hostEnvVars:
+                        type: array
+                        items:
+                          type: string
+                        description: Environment variables whose whole value is a Service host (or host:port); pointed at the preview's copy with routing.rewriteServiceURLs.
                       envOverrides:
                         type: array
                         items:
@@ -455,6 +460,27 @@ spec:
                     image:
                       type: string
                       description: Optional container image override for ephemeral-schema Postgres pods (defaults to operator --postgres-image or postgres:18-alpine).
+                    storage:
+                      type: object
+                      required: [size]
+                      description: Keep the ephemeral-schema Postgres data in a volume, so it survives restarts and sleeps with the preview.
+                      properties:
+                        size:
+                          type: string
+                          pattern: '^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$'
+                        storageClassName:
+                          type: string
+                    tls:
+                      type: object
+                      required: [enabled]
+                      description: Accept TLS on the ephemeral-schema Postgres pod with a self-signed certificate.
+                      properties:
+                        enabled:
+                          type: boolean
+                        sslMode:
+                          type: string
+                          default: require
+                          pattern: '^[a-z-]+$'
                     resources:
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
@@ -606,6 +632,10 @@ spec:
                       type: boolean
                       default: true
                       description: Create a NetworkPolicy restricting ephemeral Redis access to preview pods.
+                    sleepWhenIdle:
+                      type: boolean
+                      default: false
+                      description: Also stop ephemeral Redis while the preview sleeps; its data is lost.
                     resources:
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
@@ -855,6 +885,30 @@ spec:
                   type: array
                   items:
                     type: string
+                failFast:
+                  type: object
+                  description: When pods that cannot start mark the preview Failed.
+                  properties:
+                    maxRestarts:
+                      type: integer
+                      format: int32
+                      minimum: 0
+                      default: 5
+                      description: Container restarts before the preview is Failed (0 = never).
+                    imagePullTimeout:
+                      type: string
+                      default: 2m
+                      pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
+                      description: How long a pod may fail to pull an image before the preview is Failed (0s = never).
+                onRefusedService:
+                  type: string
+                  enum: [Fail, Skip]
+                  default: Fail
+                  description: Fail the preview when policy refuses a service, or skip the service and list it in status.skippedServices.
+                pinBaseline:
+                  type: boolean
+                  default: false
+                  description: Keep services on the baseline workload they were first copied from.
                 hooks:
                   type: object
                   properties:
@@ -914,6 +968,68 @@ spec:
                             type: string
                             enum: [Once, OnUpdate]
                             default: Once
+                          fromManifest:
+                            type: boolean
+                            description: Made from a Job in a manifest diff; the preview's own database, Redis and ephemeral service variables win over the Job's.
+                    postReady:
+                      type: array
+                      items:
+                        type: object
+                        required: [name, image]
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                          image:
+                            type: string
+                            minLength: 1
+                          command:
+                            type: array
+                            items:
+                              type: string
+                          args:
+                            type: array
+                            items:
+                              type: string
+                          env:
+                            type: array
+                            items:
+                              type: object
+                              required: [name]
+                              properties:
+                                name:
+                                  type: string
+                                value:
+                                  type: string
+                                valueFrom:
+                                  type: object
+                                  x-kubernetes-preserve-unknown-fields: true
+                                remove:
+                                  type: boolean
+                          envFrom:
+                            type: array
+                            items:
+                              type: object
+                              x-kubernetes-preserve-unknown-fields: true
+                          serviceAccountName:
+                            type: string
+                          tokenAudience:
+                            type: string
+                          timeoutSeconds:
+                            type: integer
+                            minimum: 1
+                          backoffLimit:
+                            type: integer
+                            minimum: 0
+                          continueOnFailure:
+                            type: boolean
+                          runPolicy:
+                            type: string
+                            enum: [Once, OnUpdate]
+                            default: Once
+                          fromManifest:
+                            type: boolean
+                            description: Made from a Job in a manifest diff; the preview's own database, Redis and ephemeral service variables win over the Job's.
                     postTeardown:
                       type: array
                       items:
@@ -1108,6 +1224,17 @@ spec:
                         items:
                           type: integer
                       devSecretName:
+                        type: string
+                skippedServices:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      targetService:
+                        type: string
+                      reason:
+                        type: string
+                      message:
                         type: string
                 conditions:
                   type: array

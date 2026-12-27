@@ -76,6 +76,17 @@ type KladosPolicySpec struct {
 	// +optional
 	BlockNewWorkloads bool `json:"blockNewWorkloads,omitempty"`
 
+	// NewWorkloadProfile names a ServiceProfile in baseNamespace that is applied to brand-new workloads
+	// without a profile of their own, so requireServiceProfile does not refuse them. Its first workload
+	// entry supplies the settings; a namespaced policy wins over a cluster policy.
+	// +optional
+	NewWorkloadProfile string `json:"newWorkloadProfile,omitempty"`
+
+	// ImageEnvVars names environment variables that hold a container image (e.g. of a sandbox the app
+	// starts). Values set by callers are checked against allowedImageRegistries.
+	// +optional
+	ImageEnvVars []string `json:"imageEnvVars,omitempty"`
+
 	// AllowDevMode permits services[].dev.enabled=true ("tunnel" or "sync" local dev mode).
 	// Nil inherits operator default (--allow-dev-mode); false denies dev mode under most-restrictive-wins.
 	// +optional

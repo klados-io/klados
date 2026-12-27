@@ -63,6 +63,8 @@ type Options struct {
 	Scheme      *runtime.Scheme
 	PodDefaults *poddefaults.Config
 	Now         func() time.Time
+	// Asleep stops the ephemeral Postgres pod when its data is in a volume.
+	Asleep bool
 }
 
 func (o Options) now() time.Time {

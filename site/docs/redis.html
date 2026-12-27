@@ -160,7 +160,8 @@
     auth: true                   # default true: random per-preview --requirepass
     networkPolicy: true          # default true: restrict ingress to this preview's pods
     maxMemory: "192mb"           # optional
-    maxMemoryPolicy: noeviction  # default noeviction (safe for queues; set allkeys-lru for pure caches)</pre>
+    maxMemoryPolicy: noeviction  # default noeviction (safe for queues; set allkeys-lru for pure caches)
+    sleepWhenIdle: false         # default false: set true to stop Redis while the preview sleeps</pre>
         </div>
 
         <p>In <code>ephemeral</code> mode, Klados automatically:</p>
@@ -169,6 +170,7 @@
           <li>Injects <code>redis://:&lt;password&gt;@redis-prev-&lt;name&gt;:6379/0</code> into all configured Redis environment variables across preview workloads and init containers.</li>
           <li>Deletes all ephemeral Redis resources on teardown—avoiding Pub/Sub leakage, the numbered-database limit, and <code>FLUSHDB</code> calls.</li>
         </ul>
+        <p>Redis keeps running while the preview sleeps. With <code>sleepWhenIdle: true</code> it stops too, and everything in it is lost, such as sessions and queued jobs.</p>
       </section>
 
       <!-- logical-db mode -->

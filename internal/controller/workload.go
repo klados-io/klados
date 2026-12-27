@@ -9,7 +9,9 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -478,9 +480,19 @@ func buildPreviewPodTemplateFull(
 	}
 	sort.Strings(secretEnvNames)
 
-	applyPreviewEnvs := func(envs []corev1.EnvVar, extraOverrides []previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+	var hostEnvErr error
+	applyPreviewEnvs := func(envs []corev1.EnvVar, envFrom []corev1.EnvFromSource, extraOverrides []previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
 		if preview.Spec.Routing != nil && preview.Spec.Routing.RewriteServiceURLs && len(swappedSvcHosts) > 0 {
 			envs = rewriteEnvServiceURLs(envs, ns, swappedSvcHosts)
+			resolver := hostEnvResolver{
+				client: c, namespace: ns, hosts: swappedSvcHosts,
+				configMaps: mergeConfigMapOverrides(preview.Spec.ConfigMapOverrides, svc.ConfigMapOverrides),
+				secrets:    mergeSecretOverrides(preview.Spec.SecretOverrides, svc.SecretOverrides),
+			}
+			var err error
+			if envs, err = resolver.apply(ctx, svc.HostEnvVars, envs, envFrom); err != nil {
+				hostEnvErr = err
+			}
 		}
 		// Prepend PREVIEW_ID at index 0 so Kubernetes $(PREVIEW_ID) expansion works in any subsequent env var.
 		// Injected credentials follow it, so any override can reference them the same way.
@@ -525,12 +537,12 @@ func buildPreviewPodTemplateFull(
 			if co.Image != "" {
 				ctr.Image = co.Image
 			}
-			ctr.Env = applyPreviewEnvs(ctr.Env, co.EnvOverrides)
+			ctr.Env = applyPreviewEnvs(ctr.Env, ctr.EnvFrom, co.EnvOverrides)
 			if co.Resources != nil {
 				ctr.Resources = *co.Resources.DeepCopy()
 			}
 		} else if i == targetIdx {
-			ctr.Env = applyPreviewEnvs(ctr.Env, nil)
+			ctr.Env = applyPreviewEnvs(ctr.Env, ctr.EnvFrom, nil)
 		}
 
 		// Apply service-level or spec-level resource overrides on primary container if not set per-container (W9).
@@ -557,7 +569,7 @@ func buildPreviewPodTemplateFull(
 			} else if updateInits && matchesBaselineImage(ic.Image) {
 				ic.Image = effectiveImage
 			}
-			ic.Env = applyPreviewEnvs(ic.Env, co.EnvOverrides)
+			ic.Env = applyPreviewEnvs(ic.Env, ic.EnvFrom, co.EnvOverrides)
 			if co.Resources != nil {
 				ic.Resources = *co.Resources.DeepCopy()
 			}
@@ -565,8 +577,12 @@ func buildPreviewPodTemplateFull(
 			if matchesBaselineImage(ic.Image) {
 				ic.Image = effectiveImage
 			}
-			ic.Env = applyPreviewEnvs(ic.Env, nil)
+			ic.Env = applyPreviewEnvs(ic.Env, ic.EnvFrom, nil)
 		}
+	}
+
+	if hostEnvErr != nil {
+		return corev1.PodTemplateSpec{}, hostEnvErr
 	}
 
 	// Apply ConfigMap overrides: clone baseline ConfigMaps with modified keys, hook outputs (X4),
@@ -1267,6 +1283,10 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 		}
 		for i := range pvcs.Items {
 			pvc := &pvcs.Items[i]
+			// The Postgres provisioner owns the volume of the ephemeral Postgres pod.
+			if pvc.Labels["klados.io/component"] == "postgres-ephemeral" {
+				continue
+			}
 			// Keep live PVCs created by active preview StatefulSet VolumeClaimTemplates.
 			if pvc.Labels["klados.io/component"] == "statefulset-pvc" {
 				if svcName := pvc.Labels["klados.io/service"]; svcName != "" {
@@ -1447,35 +1467,150 @@ func isStatefulSetRolloutComplete(s *appsv1.StatefulSet, desired int32) bool {
 	return s.Status.ReadyReplicas >= desired || s.Status.AvailableReplicas >= desired
 }
 
+func podNewerThan(a, b *corev1.Pod) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return b.CreationTimestamp.Before(&a.CreationTimestamp)
+	}
+	rvA, errA := strconv.ParseUint(a.ResourceVersion, 10, 64)
+	rvB, errB := strconv.ParseUint(b.ResourceVersion, 10, 64)
+	return errA == nil && errB == nil && rvA > rvB
+}
+
+// newestRevisionPods drops terminating pods and pods of older revisions, so an old crash is never
+// reported for the new version.
+func newestRevisionPods(pods []corev1.Pod) []*corev1.Pod {
+	revision := func(p *corev1.Pod) string {
+		return p.Labels[appsv1.DefaultDeploymentUniqueLabelKey] + "/" + p.Labels[appsv1.ControllerRevisionHashLabelKey]
+	}
+	var newest *corev1.Pod
+	for i := range pods {
+		p := &pods[i]
+		if p.DeletionTimestamp.IsZero() && (newest == nil || podNewerThan(p, newest)) {
+			newest = p
+		}
+	}
+	var out []*corev1.Pod
+	for i := range pods {
+		if p := &pods[i]; p.DeletionTimestamp.IsZero() && revision(p) == revision(newest) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// podIssue explains why a preview service is not ready.
+type podIssue struct {
+	Message string
+	// NoCapacity: the pod waits for room on a node, which can appear at any time.
+	NoCapacity bool
+	// Fatal: the pod went over the preview's failFast limits.
+	Fatal bool
+}
+
+func (i podIssue) severity() int {
+	switch {
+	case i.Message == "":
+		return 0
+	case i.Fatal:
+		return 3
+	case !i.NoCapacity:
+		return 2
+	default:
+		return 1
+	}
+}
+
 // inspectPreviewPodIssues inspects pods for a preview service and returns a concise diagnostic
 // message for ImagePullBackOff, CrashLoopBackOff, CreateContainerConfigError, OOMKilled, or Unschedulable (L6).
 func inspectPreviewPodIssues(ctx context.Context, c client.Client, ns, previewName, targetService string) string {
+	return inspectPodIssue(ctx, c, ns, previewName, targetService, 0, 0, time.Time{}).Message
+}
+
+// inspectPodIssue is inspectPreviewPodIssues with the failFast limits applied (0 = no limit).
+func inspectPodIssue(ctx context.Context, c client.Client, ns, previewName, targetService string, maxRestarts int32, imagePullTimeout time.Duration, now time.Time) podIssue {
 	pods := &corev1.PodList{}
 	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(previewSelectorLabels(previewName, targetService))); err != nil {
-		return ""
+		return podIssue{}
 	}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
+	var best podIssue
+	consider := func(candidate podIssue) {
+		if candidate.severity() > best.severity() {
+			best = candidate
+		}
+	}
+	for _, pod := range newestRevisionPods(pods.Items) {
+		startedAt := pod.CreationTimestamp.Time
+		unschedulable := false
 		for _, cond := range pod.Status.Conditions {
-			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Reason == corev1.PodReasonUnschedulable {
-				return fmt.Sprintf("pod %s unschedulable: %s", pod.Name, cond.Message)
+			if cond.Type != corev1.PodScheduled {
+				continue
 			}
+			if cond.Status == corev1.ConditionTrue && cond.LastTransitionTime.After(startedAt) {
+				startedAt = cond.LastTransitionTime.Time
+			}
+			if cond.Status == corev1.ConditionFalse && cond.Reason == corev1.PodReasonUnschedulable {
+				unschedulable = true
+				if strings.Contains(cond.Message, "Insufficient") || strings.Contains(cond.Message, "Too many pods") {
+					consider(podIssue{NoCapacity: true, Message: fmt.Sprintf("waiting for capacity: pod %s unschedulable: %s", pod.Name, cond.Message)})
+				} else {
+					consider(podIssue{Message: fmt.Sprintf("pod %s unschedulable: %s", pod.Name, cond.Message)})
+				}
+			}
+		}
+		if unschedulable {
+			continue
 		}
 		allStatuses := append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...)
 		allStatuses = append(allStatuses, pod.Status.ContainerStatuses...)
 		for _, cs := range allStatuses {
-			if cs.State.Waiting != nil {
-				switch cs.State.Waiting.Reason {
-				case "ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff", "CreateContainerConfigError", "CreateContainerError", "InvalidImageName":
-					return fmt.Sprintf("pod %s container %s: %s (%s)", pod.Name, cs.Name, cs.State.Waiting.Reason, cs.State.Waiting.Message)
+			last := cs.LastTerminationState.Terminated
+			if w := cs.State.Waiting; w != nil {
+				issue := podIssue{Message: fmt.Sprintf("pod %s container %s: %s (%s)", pod.Name, cs.Name, w.Reason, w.Message)}
+				switch w.Reason {
+				case "CrashLoopBackOff":
+					if last != nil {
+						issue.Message = fmt.Sprintf("pod %s container %s: %s after %d restart(s), last exit: %s (code %d)", pod.Name, cs.Name, w.Reason, cs.RestartCount, last.Reason, last.ExitCode)
+					}
+					issue.Fatal = maxRestarts > 0 && cs.RestartCount >= maxRestarts
+					consider(issue)
+					continue
+				case "ImagePullBackOff", "ErrImagePull":
+					issue.Fatal = imagePullTimeout > 0 && now.Sub(startedAt) >= imagePullTimeout
+					consider(issue)
+					continue
+				case "InvalidImageName":
+					issue.Fatal = imagePullTimeout > 0
+					consider(issue)
+					continue
+				case "CreateContainerConfigError", "CreateContainerError":
+					consider(issue)
+					continue
 				}
 			}
-			if cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.Reason == "OOMKilled" {
-				return fmt.Sprintf("pod %s container %s: OOMKilled", pod.Name, cs.Name)
+			if last != nil && last.Reason == "OOMKilled" {
+				issue := podIssue{
+					Message: fmt.Sprintf("pod %s container %s: OOMKilled", pod.Name, cs.Name),
+					Fatal:   maxRestarts > 0 && !cs.Ready && cs.RestartCount >= maxRestarts,
+				}
+				if issue.Fatal {
+					issue.Message = fmt.Sprintf("pod %s container %s: OOMKilled after %d restart(s)", pod.Name, cs.Name, cs.RestartCount)
+				}
+				consider(issue)
+				continue
+			}
+			if maxRestarts > 0 && !cs.Ready && cs.RestartCount >= maxRestarts {
+				msg := fmt.Sprintf("pod %s container %s: restarted %d time(s) without becoming ready", pod.Name, cs.Name, cs.RestartCount)
+				if last != nil {
+					msg = fmt.Sprintf("pod %s container %s: %d restart(s), last exit: %s (code %d)", pod.Name, cs.Name, cs.RestartCount, last.Reason, last.ExitCode)
+				}
+				consider(podIssue{Message: msg, Fatal: true})
 			}
 		}
+		if best.Fatal {
+			return best
+		}
 	}
-	return ""
+	return best
 }
 
 // --- Volume & ConfigMap override helpers (W2) ---

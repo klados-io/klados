@@ -126,7 +126,7 @@ func upsertPreview(
 				err = getErr
 				break
 			}
-			if getErr != nil {
+			if getErr != nil && !isDeadlineError(delCtx, getErr) {
 				return nil, getErr
 			}
 			select {
@@ -171,6 +171,12 @@ func upsertPreview(
 	return updated, nil
 }
 
+// isDeadlineError also covers client-go's rate limiter, which gives up before the deadline when the
+// next request would not fit in the remaining time.
+func isDeadlineError(ctx context.Context, err error) bool {
+	return ctx.Err() == context.DeadlineExceeded || strings.Contains(err.Error(), "would exceed context deadline")
+}
+
 // waitForReady polls until the controller has observed expectedGen (L2) and reached Ready or Failed.
 func waitForReady(
 	ctx context.Context,
@@ -204,9 +210,19 @@ func waitForPreview(
 	defer ticker.Stop()
 
 	var latest *previewv1alpha1.PreviewEnvironment
+	timeoutErr := func() error {
+		if latest == nil {
+			return fmt.Errorf("timed out waiting for PreviewEnvironment %s/%s to become Ready", key.Namespace, key.Name)
+		}
+		return fmt.Errorf("timed out waiting for PreviewEnvironment %s/%s to become Ready (last phase: %s, observedGeneration: %d, expectedGeneration: %d)",
+			key.Namespace, key.Name, latest.Status.Phase, latest.Status.ObservedGeneration, expectedGen)
+	}
 	for {
 		cur := &previewv1alpha1.PreviewEnvironment{}
 		if getErr := c.Get(waitCtx, key, cur); getErr != nil {
+			if isDeadlineError(waitCtx, getErr) {
+				return latest, timeoutErr()
+			}
 			return latest, getErr
 		}
 		latest = cur
@@ -224,8 +240,7 @@ func waitForPreview(
 
 		select {
 		case <-waitCtx.Done():
-			return latest, fmt.Errorf("timed out waiting for PreviewEnvironment %s/%s to become Ready (last phase: %s, observedGeneration: %d, expectedGeneration: %d)",
-				key.Namespace, key.Name, latest.Status.Phase, latest.Status.ObservedGeneration, expectedGen)
+			return latest, timeoutErr()
 		case <-ticker.C:
 		}
 	}
@@ -271,7 +286,10 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 		idleSleepAfter     string
 		envOverrides       []string
 		unsetEnvs          []string
+		pinBaseline        bool
+		onRefusedService   string
 		mf                 manifestFlags
+		dryRun             bool
 		wait               bool
 		timeout            time.Duration
 	)
@@ -320,6 +338,13 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				if err := mf.handleDiffWarningsAndPolicy(cmd.ErrOrStderr(), diffRes); err != nil {
 					return err
 				}
+				swapped := services
+				if len(swapped) == 0 && targetService != "" {
+					swapped = []previewv1alpha1.ServiceOverride{{TargetService: targetService}}
+				}
+				if err := mf.checkWorkloadLimit(diffRes, swapped); err != nil {
+					return err
+				}
 			}
 
 			var overrides []previewv1alpha1.EnvVarOverride
@@ -347,6 +372,14 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				TTL:            ttl,
 				IdleSleepAfter: idleSleepAfter,
 				EnvOverrides:   overrides,
+				PinBaseline:    pinBaseline,
+			}
+			switch strings.ToLower(onRefusedService) {
+			case "", "fail":
+			case "skip":
+				spec.OnRefusedService = previewv1alpha1.RefusedServiceSkip
+			default:
+				return fmt.Errorf("invalid --on-refused-service %q (expected fail or skip)", onRefusedService)
 			}
 			if len(services) > 0 {
 				spec.Services = services
@@ -424,6 +457,9 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 
 			ctx := cmd.Context()
 			key := types.NamespacedName{Namespace: gf.namespace, Name: name}
+			if dryRun {
+				return dryRunPreview(ctx, cmd.OutOrStdout(), c, key, spec, diffRes, gf.asJSON)
+			}
 			existing, err := upsertPreview(ctx, c, key, spec, timeout, 2*time.Second)
 			if err != nil {
 				return err
@@ -482,6 +518,9 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().StringVar(&idleSleepAfter, "idle-sleep-after", "", "Idle duration before scaling preview workloads to 0 replicas (e.g. 30m)")
 	cmd.Flags().StringArrayVar(&envOverrides, "env", nil, "Additional environment variable override (KEY=VALUE, repeatable)")
 	cmd.Flags().StringArrayVar(&unsetEnvs, "unset-env", nil, "Remove an environment variable from preview pods (repeatable)")
+	cmd.Flags().BoolVar(&pinBaseline, "pin-baseline", false, "Keep services on the baseline workload they were first copied from")
+	cmd.Flags().StringVar(&onRefusedService, "on-refused-service", "fail", "When policy refuses a service: fail the preview, or skip the service and leave it to the baseline")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the changes and check the preview against schema, profiles, policies and baselines, without creating it")
 	mf.addFlags(cmd)
 	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until PreviewEnvironment reaches Ready phase for the new generation")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "Maximum duration to wait when --wait is set")

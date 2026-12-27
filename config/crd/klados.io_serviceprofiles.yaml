@@ -72,6 +72,11 @@ spec:
                         type: boolean
                       subdomainPrefix:
                         type: string
+                      hostEnvVars:
+                        type: array
+                        items:
+                          type: string
+                        description: Environment variables whose whole value is a Service host (or host:port).
                       envOverrides:
                         type: array
                         items:

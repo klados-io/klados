@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,7 +19,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
@@ -335,5 +338,41 @@ func TestCLICommands_LogsStreamingFlagsAndErrorsWithMockAPIServer(t *testing.T) 
 	// down --wait timeout when object never disappears
 	if _, _, err := run("--kubeconfig", kc, "--namespace", "staging", "down", "pr-log", "--wait", "--timeout", "30ms"); err == nil {
 		t.Fatal("expected timeout on down --wait")
+	}
+}
+
+// client-go's rate limiter refuses a request that would not fit before the deadline, which used to
+// surface instead of the timeout message.
+func TestWaitForReadyReportsRateLimiterErrorAsTimeout(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = previewv1alpha1.AddToScheme(scheme)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("client rate limiter Wait returned an error: rate: Wait(n=1) would exceed context deadline")
+		},
+	}).Build()
+	_, err := waitForReady(context.Background(), c, types.NamespacedName{Namespace: "staging", Name: "pr-1"}, 1, time.Second, time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "timed out waiting for PreviewEnvironment staging/pr-1") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSummaryExplainsWhyAPreviewIsNotReady(t *testing.T) {
+	s := PreviewSummary{
+		Name: "pr-1", Namespace: "staging", Phase: previewv1alpha1.PhaseFailed, TargetService: "api",
+		Services: []previewv1alpha1.ServiceStatus{{TargetService: "api", Message: "pod api-1 container app: CrashLoopBackOff"}},
+		Conditions: []previewv1alpha1.PreviewCondition{
+			{Type: "PostgresReady", Status: "True", Message: "Provisioned 1 Postgres database(s)"},
+			{Type: "WorkloadReady", Status: "False", Reason: "PodIssue", Message: "crash details"},
+			{Type: "Ready", Status: "False", Reason: "PodFailed", Message: "crash details"},
+		},
+	}
+	var buf bytes.Buffer
+	if err := printSummary(&buf, s, false); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "CrashLoopBackOff") || strings.Count(out, "crash details") != 1 || strings.Contains(out, "Provisioned") {
+		t.Fatalf("got:\n%s", out)
 	}
 }

@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
+
+	"sigs.k8s.io/yaml"
 )
 
 // HelmRenderOptions configures invoking `helm template` for a local Helm chart.
@@ -111,7 +114,11 @@ func RenderHelmChartAtGitRef(ctx context.Context, gitRef string, opts HelmRender
 	}
 	defer os.RemoveAll(tmpDir)
 
-	archivePaths := []string{chartRel}
+	localCharts, needsBuild, err := localChartDependencies(ctx, repoRoot, gitRef, chartRel)
+	if err != nil {
+		return nil, err
+	}
+	archivePaths := append([]string{chartRel}, localCharts...)
 	mappedValues := make([]string, 0, len(opts.ValuesFiles))
 	for _, vf := range opts.ValuesFiles {
 		vf = strings.TrimSpace(vf)
@@ -152,8 +159,109 @@ func RenderHelmChartAtGitRef(ctx context.Context, gitRef string, opts HelmRender
 		return nil, fmt.Errorf("extract git archive %q failed: %w: %s", gitRef, err, strings.TrimSpace(tarStderr.String()))
 	}
 
+	// Charts are usually committed without their packaged dependencies, so fetch those first.
+	for _, chart := range needsBuild {
+		if err := helmDependencyBuild(ctx, opts.HelmBinary, filepath.Join(tmpDir, filepath.FromSlash(chart))); err != nil {
+			return nil, err
+		}
+	}
+
 	baseOpts := opts
 	baseOpts.ChartPath = filepath.Join(tmpDir, filepath.FromSlash(chartRel))
 	baseOpts.ValuesFiles = mappedValues
 	return RenderHelmChart(ctx, baseOpts)
+}
+
+// localChartDependencies reads Chart.yaml at gitRef and returns the charts it references by file://,
+// also indirectly, and the charts with dependencies in the order they have to be built.
+func localChartDependencies(ctx context.Context, repoRoot, gitRef, chartRel string) (local, needsBuild []string, err error) {
+	seen := map[string]bool{}
+	var visit func(chart string) error
+	visit = func(chart string) error {
+		if seen[chart] {
+			return nil
+		}
+		seen[chart] = true
+		raw, err := exec.CommandContext(ctx, "git", "-C", repoRoot, "show", gitRef+":"+path.Join(chart, "Chart.yaml")).Output()
+		if err != nil {
+			return nil // helm reports a missing chart better than git does
+		}
+		var meta struct {
+			Dependencies []struct {
+				Repository string `json:"repository"`
+			} `json:"dependencies"`
+		}
+		if err := yaml.Unmarshal(raw, &meta); err != nil {
+			return fmt.Errorf("parse %s at %q: %w", path.Join(chart, "Chart.yaml"), gitRef, err)
+		}
+		for _, dep := range meta.Dependencies {
+			rel, isLocal := strings.CutPrefix(dep.Repository, "file://")
+			if !isLocal {
+				continue
+			}
+			depPath := path.Join(chart, rel)
+			if path.IsAbs(rel) || strings.HasPrefix(depPath, "..") {
+				return fmt.Errorf("chart dependency %q is outside the git repository", dep.Repository)
+			}
+			if !seen[depPath] {
+				local = append(local, depPath)
+			}
+			if err := visit(depPath); err != nil {
+				return err
+			}
+		}
+		if len(meta.Dependencies) > 0 {
+			needsBuild = append(needsBuild, chart)
+		}
+		return nil
+	}
+	err = visit(chartRel)
+	return local, needsBuild, err
+}
+
+func chartDependenciesPresent(chartDir string) bool {
+	raw, err := os.ReadFile(filepath.Join(chartDir, "Chart.yaml"))
+	if err != nil {
+		return false
+	}
+	var meta struct {
+		Dependencies []struct {
+			Name string `json:"name"`
+		} `json:"dependencies"`
+	}
+	if err := yaml.Unmarshal(raw, &meta); err != nil || len(meta.Dependencies) == 0 {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(chartDir, "charts"))
+	if err != nil {
+		return false
+	}
+	for _, dep := range meta.Dependencies {
+		found := false
+		for _, e := range entries {
+			name := e.Name()
+			if name == dep.Name || (strings.HasPrefix(name, dep.Name+"-") && strings.HasSuffix(name, ".tgz")) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// helmDependencyBuild fetches the dependencies of a chart unless they are already present under charts/.
+func helmDependencyBuild(ctx context.Context, bin, chartDir string) error {
+	if bin == "" {
+		bin = "helm"
+	}
+	if chartDependenciesPresent(chartDir) {
+		return nil
+	}
+	if out, err := exec.CommandContext(ctx, bin, "dependency", "build", chartDir).CombinedOutput(); err != nil {
+		return fmt.Errorf("helm dependency build for the baseline chart failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

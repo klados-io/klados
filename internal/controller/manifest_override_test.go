@@ -837,3 +837,80 @@ func TestManifestSecurityPolicies(t *testing.T) {
 		})
 	}
 }
+
+// Manifest diffs name Deployments while a ServiceProfile may be named after an app with several of them.
+func TestManifestDiffWorkloadsResolveThroughTheirProfile(t *testing.T) {
+	ctx := context.Background()
+	profile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "billing", Namespace: "staging"},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			LockOverrides:          boolPtr(true),
+			AllowedImageRegistries: []string{"ghcr.io/org/"},
+			Workloads: []previewv1alpha1.ServiceProfileWorkload{
+				{TargetService: "billing-api", EnvOverrides: []previewv1alpha1.EnvVarOverride{{Name: "MODE", Value: "preview"}}},
+				{TargetService: "billing-worker"},
+			},
+		},
+	}
+	never := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "identity", Namespace: "staging"},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			Cloneable: boolPtr(false),
+			Workloads: []previewv1alpha1.ServiceProfileWorkload{{TargetService: "identity-api"}},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(buildTestScheme(t)).WithObjects(profile, never).Build()
+	patch := func(image string) *previewv1alpha1.ServiceManifestOverride {
+		return &previewv1alpha1.ServiceManifestOverride{PodSpecPatch: &runtime.RawExtension{
+			Raw: []byte(`{"containers":[{"name":"side","image":"` + image + `"}]}`)}}
+	}
+	resolve := func(services ...previewv1alpha1.ServiceOverride) (*ResolvedPreview, string) {
+		p := &previewv1alpha1.PreviewEnvironment{
+			ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "staging"},
+			Spec:       previewv1alpha1.PreviewEnvironmentSpec{BaseNamespace: "staging", Services: services},
+		}
+		resolved, reason, _ := resolvePreviewWithProfiles(ctx, c, p)
+		return resolved, reason
+	}
+	worker := previewv1alpha1.ServiceOverride{TargetService: "billing-worker", Manifest: patch("ghcr.io/org/side:1")}
+
+	for name, services := range map[string][]previewv1alpha1.ServiceOverride{
+		"with the app swapped": {{TargetService: "billing", Image: "ghcr.io/org/billing:pr"}, worker},
+		"workload only":        {worker},
+	} {
+		resolved, reason := resolve(services...)
+		if reason != "" || len(resolved.UnmatchedServices) > 0 || len(resolved.Services) != 2 {
+			t.Fatalf("%s: reason=%q resolved=%+v", name, reason, resolved)
+		}
+		api, w := resolved.Services[0], resolved.Services[1]
+		if api.TargetService != "billing-api" || api.Manifest != nil || w.TargetService != "billing-worker" || w.Manifest == nil {
+			t.Fatalf("%s: the patch must reach billing-worker only: %+v", name, resolved.Services)
+		}
+		if api.Image != services[0].Image || w.Image != services[0].Image {
+			t.Fatalf("%s: images %q, %q", name, api.Image, w.Image)
+		}
+	}
+
+	if _, reason := resolve(previewv1alpha1.ServiceOverride{TargetService: "billing-worker", Manifest: patch("evil.io/side:1")}); reason != "ImageNotAllowed" {
+		t.Fatalf("profile registry allowlist must cover workload entries, got %q", reason)
+	}
+	if _, reason := resolve(previewv1alpha1.ServiceOverride{TargetService: "identity-api"}); reason != "ServiceNotCloneable" {
+		t.Fatalf("a workload of a non-cloneable profile must be rejected, got %q", reason)
+	}
+	resolved, _ := resolve(previewv1alpha1.ServiceOverride{TargetService: "billing-api", VolumeOverrides: []previewv1alpha1.VolumeOverride{{Name: "v"}}})
+	if !resolved.CallerHadCustomVolumes {
+		t.Fatal("custom volumes on a workload entry must count as custom volumes")
+	}
+}
+
+// Copies are made from typed objects, so a source newer than the Kubernetes libraries would be dropped.
+func TestCloneKeepsPodCertificateSource(t *testing.T) {
+	var deploy appsv1.Deployment
+	raw := `{"spec":{"template":{"spec":{"volumes":[{"name":"client","projected":{"sources":[{"podCertificate":{"signerName":"example.com/s","keyType":"ED25519","credentialBundlePath":"b.pem"}}]}}]}}}}`
+	if err := json.Unmarshal([]byte(raw), &deploy); err != nil {
+		t.Fatal(err)
+	}
+	if deploy.Spec.Template.Spec.Volumes[0].Projected.Sources[0].PodCertificate == nil {
+		t.Fatal("podCertificate source was dropped")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 	"github.com/klados-io/klados/internal/manifestdiff"
 )
 
@@ -132,5 +133,16 @@ func TestManifestFlagsValidation(t *testing.T) {
 	mf = &manifestFlags{helmBaseRef: "main"}
 	if err := mf.validate(); err == nil {
 		t.Fatalf("expected error when --helm-base-ref is set without --helm-chart")
+	}
+}
+
+func TestMaxDiffWorkloads(t *testing.T) {
+	res := &manifestdiff.DiffResult{Services: []previewv1alpha1.ServiceOverride{{TargetService: "api"}, {TargetService: "web"}, {TargetService: "worker"}}}
+	mf := &manifestFlags{maxDiffWorkloads: 2}
+	if err := mf.checkWorkloadLimit(res, []previewv1alpha1.ServiceOverride{{TargetService: "api"}}); err != nil {
+		t.Fatalf("api was asked for, so only two workloads are added: %v", err)
+	}
+	if err := mf.checkWorkloadLimit(res, nil); err == nil || !strings.Contains(err.Error(), "api, web, worker") {
+		t.Fatalf("got %v", err)
 	}
 }

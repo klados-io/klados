@@ -507,8 +507,9 @@ func resolveDevTargets(ctx context.Context, c client.Client, namespace string, p
 	return nil
 }
 
-// devAttachable reports whether dev sessions can start: the preview is Ready, or it only waits for
-// this session's sync workloads, which usually cannot become ready before their files are uploaded.
+// devAttachable reports whether dev sessions can start: the preview is Ready, postReady hooks are
+// running against already-ready workloads, or it only waits for this session's sync workloads, which
+// usually cannot become ready before their files are uploaded.
 func devAttachable(cur *previewv1alpha1.PreviewEnvironment, plans []devServicePlan) bool {
 	if cur.Status.Phase == previewv1alpha1.PhaseReady {
 		return true
@@ -516,12 +517,22 @@ func devAttachable(cur *previewv1alpha1.PreviewEnvironment, plans []devServicePl
 	if cur.Status.Phase != previewv1alpha1.PhaseProvisioning {
 		return false
 	}
+	runsPostReady := false
+	for _, cond := range cur.Status.Conditions {
+		if cond.Type == "Ready" && cond.Status == "False" && cond.Reason == "HooksRunning" {
+			runsPostReady = true
+		}
+	}
 	for _, cond := range cur.Status.Conditions {
 		if cond.Status != "False" {
 			continue
 		}
 		switch cond.Type {
-		case "PostgresReady", "RedisReady", "EphemeralServicesReady", "HooksReady", "ExternalSecretsReady", "RoutingReady":
+		case "HooksReady":
+			if !runsPostReady {
+				return false
+			}
+		case "PostgresReady", "RedisReady", "EphemeralServicesReady", "ExternalSecretsReady", "RoutingReady":
 			return false
 		}
 	}
@@ -544,7 +555,7 @@ func devAttachable(cur *previewv1alpha1.PreviewEnvironment, plans []devServicePl
 			return false
 		}
 	}
-	return len(syncing) > 0
+	return len(syncing) > 0 || runsPostReady
 }
 
 type devSpecInputs struct {
