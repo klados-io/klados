@@ -15,8 +15,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/cli"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/cli"
 )
 
 func runCLI(t *testing.T, args ...string) (string, string, error) {

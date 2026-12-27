@@ -1,4 +1,4 @@
-module github.com/spichen/klados
+module github.com/klados-io/klados
 
 go 1.26.0
 

@@ -27,9 +27,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/poddefaults"
-	"github.com/spichen/klados/internal/redis"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/poddefaults"
+	"github.com/klados-io/klados/internal/redis"
 )
 
 type fakeRESPServer struct {

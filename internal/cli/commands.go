@@ -18,8 +18,8 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/version"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/version"
 )
 
 func newStatusCmd(gf *globalFlags) *cobra.Command {

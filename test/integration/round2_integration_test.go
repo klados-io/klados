@@ -18,8 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/proxy"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/proxy"
 )
 
 func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *testing.T) {

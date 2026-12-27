@@ -20,7 +20,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
 
 func writeMockKubeconfig(t *testing.T, serverURL string) string {

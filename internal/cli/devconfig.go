@@ -10,7 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
 
 // DevConfig is the repo-checked-in klados.yaml configuration for mixed-workload monorepos.

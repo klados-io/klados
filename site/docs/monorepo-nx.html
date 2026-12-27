@@ -162,7 +162,7 @@ variables:
         <h3>What the template does</h3>
         <ol class="step-list">
           <li><strong>Builds affected apps:</strong> <code>build_affected_apps</code> runs <code>nx show projects --affected --type=app --json</code>, builds and pushes only those Docker images to <code>$CI_REGISTRY_IMAGE</code>, and exports <code>AFFECTED_APPS</code> via a <code>dotenv</code> artifact.</li>
-          <li><strong>Expands Nx projects to Kubernetes workloads:</strong> <code>deploy_preview</code> runs inside <code>ghcr.io/spichen/klados-cli:latest</code>, expands each affected Nx project using <code>APP_DEPLOYMENTS_MAP</code> (or falls back to <code>INGRESS_APPS</code> / <code>WORKER_APPS</code> / cluster-side <code>ServiceProfile</code> CRDs), and runs a single <code>klados up mr-$CI_MERGE_REQUEST_IID --wait --json</code>.</li>
+          <li><strong>Expands Nx projects to Kubernetes workloads:</strong> <code>deploy_preview</code> runs inside <code>ghcr.io/klados-io/klados-cli:latest</code>, expands each affected Nx project using <code>APP_DEPLOYMENTS_MAP</code> (or falls back to <code>INGRESS_APPS</code> / <code>WORKER_APPS</code> / cluster-side <code>ServiceProfile</code> CRDs), and runs a single <code>klados up mr-$CI_MERGE_REQUEST_IID --wait --json</code>.</li>
           <li><strong>Publishes the live MR URL:</strong> Writes <code>PREVIEW_URL=...</code> to <code>deploy.env</code> (<code>artifacts.reports.dotenv</code>) so GitLab displays a clickable <strong>View app</strong> button on the Merge Request.</li>
           <li><strong>Cleans up automatically:</strong> Wires <code>on_stop: stop_preview</code> and <code>auto_stop_in: 24 hours</code> with <code>allow_failure: true</code> and <code>GIT_STRATEGY: none</code>.</li>
         </ol>

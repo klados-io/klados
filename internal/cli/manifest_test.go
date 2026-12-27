@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spichen/klados/internal/manifestdiff"
+	"github.com/klados-io/klados/internal/manifestdiff"
 )
 
 func TestDiffCommandYAMLAndUnsupportedPolicy(t *testing.T) {

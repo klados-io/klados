@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRD_DIR="${ROOT_DIR}/config/crd"
 OUT_FILE="${1:-${ROOT_DIR}/site/install.yaml}"
-IMAGE="${KLADOS_IMAGE:-ghcr.io/spichen/klados:latest}"
+IMAGE="${KLADOS_IMAGE:-ghcr.io/klados-io/klados:latest}"
 
 cat > "${OUT_FILE}" <<EOF
 # Klados Kubernetes Operator — Single-File Cluster Installer

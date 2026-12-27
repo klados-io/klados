@@ -27,9 +27,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/poddefaults"
-	"github.com/spichen/klados/internal/postgres"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/poddefaults"
+	"github.com/klados-io/klados/internal/postgres"
 )
 
 func seedBaselineApp(t *testing.T, ns, name string) {

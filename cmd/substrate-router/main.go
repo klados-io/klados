@@ -21,9 +21,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/substraterouter"
-	"github.com/spichen/klados/internal/version"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/substraterouter"
+	"github.com/klados-io/klados/internal/version"
 )
 
 func run(ctx context.Context, args []string, getConfig func() (*rest.Config, error)) error {

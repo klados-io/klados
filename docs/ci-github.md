@@ -174,5 +174,5 @@ For multi-service monorepo path filtering and Nx affected workflows, see the ded
 
 ## Container image & security notes
 
-- **Container image alternative:** Jobs that only run `klados` (such as `teardown-preview`) can use `container: ghcr.io/spichen/klados-cli:latest`, which bundles `klados`, `jq`, and `curl`.
+- **Container image alternative:** Jobs that only run `klados` (such as `teardown-preview`) can use `container: ghcr.io/klados-io/klados-cli:latest`, which bundles `klados`, `jq`, and `curl`.
 - **Fork pull requests:** Keep previews on `pull_request` (not `pull_request_target`) so repository secrets are never exposed to untrusted fork code.

@@ -1,7 +1,7 @@
 replicaCount: 1
 
 image:
-  repository: ghcr.io/spichen/klados
+  repository: ghcr.io/klados-io/klados
   # Overrides the image tag whose default is the chart appVersion.
   tag: ""
   pullPolicy: IfNotPresent
@@ -62,7 +62,7 @@ proxy:
   enabled: false
   replicaCount: 1
   image:
-    repository: ghcr.io/spichen/klados-proxy
+    repository: ghcr.io/klados-io/klados-proxy
     # Overrides the image tag whose default is the chart appVersion.
     tag: ""
     pullPolicy: IfNotPresent
@@ -98,7 +98,7 @@ substrateRouter:
   enabled: false
   replicaCount: 2
   image:
-    repository: ghcr.io/spichen/klados-substrate-router
+    repository: ghcr.io/klados-io/klados-substrate-router
     # Overrides the image tag whose default is the chart appVersion.
     tag: ""
     pullPolicy: IfNotPresent

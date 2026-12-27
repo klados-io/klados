@@ -23,11 +23,11 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
-	"github.com/spichen/klados/internal/controller"
-	"github.com/spichen/klados/internal/poddefaults"
-	"github.com/spichen/klados/internal/redis"
-	"github.com/spichen/klados/internal/version"
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/controller"
+	"github.com/klados-io/klados/internal/poddefaults"
+	"github.com/klados-io/klados/internal/redis"
+	"github.com/klados-io/klados/internal/version"
 )
 
 var (
