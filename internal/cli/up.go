@@ -286,6 +286,8 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 		idleSleepAfter     string
 		envOverrides       []string
 		unsetEnvs          []string
+		pinBaseline        bool
+		onRefusedService   string
 		mf                 manifestFlags
 		wait               bool
 		timeout            time.Duration
@@ -335,6 +337,13 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				if err := mf.handleDiffWarningsAndPolicy(cmd.ErrOrStderr(), diffRes); err != nil {
 					return err
 				}
+				swapped := services
+				if len(swapped) == 0 && targetService != "" {
+					swapped = []previewv1alpha1.ServiceOverride{{TargetService: targetService}}
+				}
+				if err := mf.checkWorkloadLimit(diffRes, swapped); err != nil {
+					return err
+				}
 			}
 
 			var overrides []previewv1alpha1.EnvVarOverride
@@ -362,6 +371,14 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				TTL:            ttl,
 				IdleSleepAfter: idleSleepAfter,
 				EnvOverrides:   overrides,
+				PinBaseline:    pinBaseline,
+			}
+			switch strings.ToLower(onRefusedService) {
+			case "", "fail":
+			case "skip":
+				spec.OnRefusedService = previewv1alpha1.RefusedServiceSkip
+			default:
+				return fmt.Errorf("invalid --on-refused-service %q (expected fail or skip)", onRefusedService)
 			}
 			if len(services) > 0 {
 				spec.Services = services
@@ -497,6 +514,8 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().StringVar(&idleSleepAfter, "idle-sleep-after", "", "Idle duration before scaling preview workloads to 0 replicas (e.g. 30m)")
 	cmd.Flags().StringArrayVar(&envOverrides, "env", nil, "Additional environment variable override (KEY=VALUE, repeatable)")
 	cmd.Flags().StringArrayVar(&unsetEnvs, "unset-env", nil, "Remove an environment variable from preview pods (repeatable)")
+	cmd.Flags().BoolVar(&pinBaseline, "pin-baseline", false, "Keep services on the baseline workload they were first copied from")
+	cmd.Flags().StringVar(&onRefusedService, "on-refused-service", "fail", "When policy refuses a service: fail the preview, or skip the service and leave it to the baseline")
 	mf.addFlags(cmd)
 	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until PreviewEnvironment reaches Ready phase for the new generation")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "Maximum duration to wait when --wait is set")

@@ -127,4 +127,13 @@ func ApplyDiffToSpec(spec *previewv1alpha1.PreviewEnvironmentSpec, diff *DiffRes
 			}
 		}
 	}
+
+	if diff.Hooks != nil {
+		if spec.Hooks == nil {
+			spec.Hooks = &previewv1alpha1.HooksSpec{}
+		}
+		hooks := diff.Hooks.DeepCopy()
+		spec.Hooks.PreProvision = append(spec.Hooks.PreProvision, hooks.PreProvision...)
+		spec.Hooks.PostReady = append(spec.Hooks.PostReady, hooks.PostReady...)
+	}
 }

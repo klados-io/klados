@@ -50,6 +50,7 @@ type DiffSummary struct {
 	ConfigMaps                  []ResourceChange    `json:"configMaps,omitempty"`
 	Services                    []ResourceChange    `json:"services,omitempty"`
 	HTTPRoutes                  []ResourceChange    `json:"httpRoutes,omitempty"`
+	Hooks                       []ResourceChange    `json:"hooks,omitempty"`
 	Unsupported                 []UnsupportedChange `json:"unsupported,omitempty"`
 	Warnings                    []string            `json:"warnings,omitempty"`
 }
@@ -63,6 +64,7 @@ func (s DiffSummary) HasChanges() bool {
 		len(s.ConfigMaps) > 0 ||
 		len(s.Services) > 0 ||
 		len(s.HTTPRoutes) > 0 ||
+		len(s.Hooks) > 0 ||
 		len(s.Unsupported) > 0
 }
 
@@ -71,6 +73,7 @@ type DiffResult struct {
 	Services           []previewv1alpha1.ServiceOverride   `json:"services,omitempty"`
 	ConfigMapOverrides []previewv1alpha1.ConfigMapOverride `json:"configMapOverrides,omitempty"`
 	HTTPRouteOverrides []previewv1alpha1.HTTPRouteOverride `json:"httpRouteOverrides,omitempty"`
+	Hooks              *previewv1alpha1.HooksSpec          `json:"hooks,omitempty"`
 	Summary            DiffSummary                         `json:"summary"`
 }
 
@@ -471,7 +474,7 @@ func unsupportedReasonForKind(kind string) string {
 	case "CustomResourceDefinition":
 		return "CRDs are cluster-scoped and cannot be previewed per branch"
 	case "CronJob", "Job":
-		return "Job/CronJob resources are not cloned as workloads; use spec.hooks.preProvision for one-off setup jobs"
+		return "Job/CronJob resources are not cloned as workloads; use --jobs-as-hooks or spec.hooks for one-off setup jobs"
 	case "Ingress":
 		return "Klados routes previews via Gateway API HTTPRoutes (Ingress resources are not branched)"
 	case "PersistentVolumeClaim":

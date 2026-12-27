@@ -842,3 +842,53 @@ func buildHookJob(
 	setOwnerRefIfSameNamespace(preview, job, scheme)
 	return job
 }
+
+// isolateManifestHooks points hooks made from chart Jobs at the preview's own data. A Job usually takes
+// its database from the same ConfigMap or Secret as the baseline app, so the variables Klados injects are
+// set explicitly: a container's env wins over its envFrom. envKeys maps variable names to keys in the
+// preview Secret, once for all services and once per service.
+func isolateManifestHooks(
+	secretName string,
+	secretData map[string]string,
+	envKeys []map[string]string,
+	sharedPostgres bool,
+	phases ...[]previewv1alpha1.HookJobSpec,
+) error {
+	keyByName := map[string]string{}
+	var ambiguous []string
+	for _, keys := range envKeys {
+		for name, key := range keys {
+			if other, dup := keyByName[name]; dup && secretData[other] != secretData[key] {
+				ambiguous = append(ambiguous, name)
+			}
+			keyByName[name] = key
+		}
+	}
+	names := make([]string, 0, len(keyByName))
+	for name := range keyByName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	sort.Strings(ambiguous)
+
+	for _, hooks := range phases {
+		for i := range hooks {
+			h := &hooks[i]
+			if !h.FromManifest {
+				continue
+			}
+			if len(names) == 0 || sharedPostgres {
+				return fmt.Errorf("job %q from the manifests would run against baseline data: the preview has no database of its own", h.Name)
+			}
+			if len(ambiguous) > 0 {
+				return fmt.Errorf("job %q from the manifests: %s differs between the services of this preview; define the hook in the preview or a ServiceProfile instead", h.Name, ambiguous[0])
+			}
+			for _, name := range names {
+				h.Env = append(h.Env, previewv1alpha1.EnvVarOverride{Name: name, ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: secretName}, Key: keyByName[name]},
+				}})
+			}
+		}
+	}
+	return nil
+}

@@ -196,3 +196,44 @@ func TestPostReadyHookRunsAfterWorkloadsAndHoldsBackReady(t *testing.T) {
 		t.Fatalf("phase %s after postReady finished", p.Status.Phase)
 	}
 }
+
+func TestManifestHooksOnlyReachPreviewData(t *testing.T) {
+	data := map[string]string{"ConnectionStrings__Default": "preview-db", "orders__DATABASE_URL": "orders-db", "users__DATABASE_URL": "users-db"}
+	global := map[string]string{"ConnectionStrings__Default": "ConnectionStrings__Default"}
+	orders := map[string]string{"DATABASE_URL": "orders__DATABASE_URL"}
+	users := map[string]string{"DATABASE_URL": "users__DATABASE_URL"}
+	hooks := func() []previewv1alpha1.HookJobSpec {
+		return []previewv1alpha1.HookJobSpec{
+			{Name: "migrate", Image: "app:1", FromManifest: true, Env: []previewv1alpha1.EnvVarOverride{{Name: "ConnectionStrings__Default", Value: "shared-db"}}},
+			{Name: "own", Image: "app:1"},
+		}
+	}
+
+	pre := hooks()
+	if err := isolateManifestHooks("prev-secret", data, []map[string]string{global, orders}, false, pre); err != nil {
+		t.Fatal(err)
+	}
+	p := &previewv1alpha1.PreviewEnvironment{ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "staging"}}
+	job := buildHookJob("staging", "job", "pre", p, pre[0], true, false, nil, nil, nil)
+	got := map[string]string{}
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		if e.ValueFrom != nil {
+			got[e.Name] = e.ValueFrom.SecretKeyRef.Key
+		} else if e.Value == "shared-db" {
+			t.Fatalf("%s still points at the baseline", e.Name)
+		}
+	}
+	if got["ConnectionStrings__Default"] != "ConnectionStrings__Default" || got["DATABASE_URL"] != "orders__DATABASE_URL" || len(pre[1].Env) != 0 {
+		t.Fatalf("got %v, own hook env %v", got, pre[1].Env)
+	}
+
+	if err := isolateManifestHooks("s", nil, nil, false, hooks()); err == nil {
+		t.Fatal("a chart Job must not run when the preview has no data of its own")
+	}
+	if err := isolateManifestHooks("s", data, []map[string]string{global}, true, hooks()); err == nil {
+		t.Fatal("a chart Job must not run against a shared database")
+	}
+	if err := isolateManifestHooks("s", data, []map[string]string{orders, users}, false, hooks()); err == nil {
+		t.Fatal("two databases behind one variable must be refused")
+	}
+}

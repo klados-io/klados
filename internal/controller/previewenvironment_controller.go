@@ -604,6 +604,20 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		currentPreHooks = resolved.Hooks.PreProvision
 		currentReadyHooks = resolved.Hooks.PostReady
 	}
+	sharedPostgres := false
+	if effectivePreview.Spec.Postgres.IsEnabled() {
+		for _, db := range effectivePreview.Spec.Postgres.EffectiveDatabases() {
+			sharedPostgres = sharedPostgres || db.Mode == previewv1alpha1.PostgresModeShared
+		}
+	}
+	envKeys := []map[string]string{globalSecretEnvs}
+	for _, keys := range perSvcSecretEnvs {
+		envKeys = append(envKeys, keys)
+	}
+	if err := isolateManifestHooks(preview.SecretName(), secretData, envKeys, sharedPostgres, currentPreHooks, currentReadyHooks); err != nil {
+		setCondition(preview, "HooksReady", "False", "NotIsolated", err.Error())
+		return r.failPreview(ctx, preview, "HookNotIsolated", err.Error())
+	}
 	if err := forgetRemovedHooks(ctx, r.Client, preview, "pre", currentPreHooks, resolved.ProfileHookNames); err != nil {
 		return ctrl.Result{}, fmt.Errorf("forget removed preProvision hooks: %w", err)
 	}

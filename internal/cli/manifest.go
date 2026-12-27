@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 	"github.com/klados-io/klados/internal/manifestdiff"
 )
 
@@ -24,6 +26,10 @@ type manifestFlags struct {
 	helmBaseValues    []string
 	helmSet           []string
 	onUnsupportedDiff string
+	excludeWorkloads  []string
+	ignoreConfigMaps  []string
+	maxDiffWorkloads  int
+	jobsAsHooks       bool
 }
 
 func (mf *manifestFlags) addFlags(cmd *cobra.Command) {
@@ -37,6 +43,27 @@ func (mf *manifestFlags) addFlags(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&mf.helmBaseValues, "helm-base-values", nil, "Optional Helm values YAML file(s) for rendering the baseline chart (defaults to --helm-values)")
 	cmd.Flags().StringArrayVar(&mf.helmSet, "helm-set", nil, "Helm --set key=value override passed to 'helm template' (repeatable)")
 	cmd.Flags().StringVar(&mf.onUnsupportedDiff, "on-unsupported-diff", "warn", "Action when unsupported manifest changes (RBAC, Secrets, CRDs, deleted resources) are detected: warn, fail, or ignore")
+	cmd.Flags().StringArrayVar(&mf.excludeWorkloads, "exclude-workload", nil, "Leave workloads matching this name or glob, and their Services, out of the manifest diff (repeatable)")
+	cmd.Flags().StringArrayVar(&mf.ignoreConfigMaps, "ignore-configmap", nil, "Leave ConfigMaps matching this name or glob out of the manifest diff (repeatable)")
+	cmd.Flags().IntVar(&mf.maxDiffWorkloads, "max-diff-workloads", 0, "Fail when the manifest diff adds more than this many workloads that were not named with --swap (0 = no limit)")
+	cmd.Flags().BoolVar(&mf.jobsAsHooks, "jobs-as-hooks", false, "Run new and changed Jobs as preview hooks, against the preview's own database. The Job must read its database from the variables Klados sets")
+}
+
+// checkWorkloadLimit enforces --max-diff-workloads on the workloads the diff adds to the preview.
+func (mf *manifestFlags) checkWorkloadLimit(res *manifestdiff.DiffResult, swapped []previewv1alpha1.ServiceOverride) error {
+	if mf.maxDiffWorkloads <= 0 || res == nil {
+		return nil
+	}
+	var added []string
+	for _, svc := range res.Services {
+		if !slices.ContainsFunc(swapped, func(s previewv1alpha1.ServiceOverride) bool { return s.TargetService == svc.TargetService }) {
+			added = append(added, svc.TargetService)
+		}
+	}
+	if len(added) > mf.maxDiffWorkloads {
+		return fmt.Errorf("the manifest diff adds %d workloads, more than --max-diff-workloads=%d: %s", len(added), mf.maxDiffWorkloads, strings.Join(added, ", "))
+	}
+	return nil
 }
 
 func (mf *manifestFlags) enabled() bool {
@@ -109,6 +136,11 @@ func (mf *manifestFlags) computeManifestDiff(
 		}
 	}
 
+	// Before the live baseline is fetched, which only looks up what head contains.
+	if err := head.Exclude(mf.excludeWorkloads, mf.ignoreConfigMaps); err != nil {
+		return nil, err
+	}
+
 	base := manifestdiff.NewManifestSet()
 	if mf.hasExplicitBase() {
 		if len(mf.baseManifests) > 0 {
@@ -162,7 +194,14 @@ func (mf *manifestFlags) computeManifestDiff(
 		base = liveBase
 	}
 
-	return manifestdiff.ComputeDiff(base, head)
+	if err := base.Exclude(mf.excludeWorkloads, mf.ignoreConfigMaps); err != nil {
+		return nil, err
+	}
+	res, err := manifestdiff.ComputeDiff(base, head)
+	if err == nil && mf.jobsAsHooks {
+		manifestdiff.ConvertJobsToHooks(head, res)
+	}
+	return res, err
 }
 
 func (mf *manifestFlags) handleDiffWarningsAndPolicy(stderr io.Writer, res *manifestdiff.DiffResult) error {
@@ -212,6 +251,9 @@ func mergeManifestSets(dst, src *manifestdiff.ManifestSet) {
 	for k, v := range src.HTTPRoutes {
 		dst.HTTPRoutes[k] = v
 	}
+	for k, v := range src.Jobs {
+		dst.Jobs[k] = v
+	}
 	for k, v := range src.Other {
 		dst.Other[k] = v
 	}
@@ -256,6 +298,12 @@ func printDiffResult(w io.Writer, res *manifestdiff.DiffResult, asJSON bool) err
 		fmt.Fprintln(w, "HTTPRoutes:")
 		for _, c := range s.HTTPRoutes {
 			fmt.Fprintf(w, "  - [%s] %s (%s)\n", c.Action, c.Name, c.Detail)
+		}
+	}
+	if len(s.Hooks) > 0 {
+		fmt.Fprintln(w, "Jobs run as hooks:")
+		for _, c := range s.Hooks {
+			fmt.Fprintf(w, "  - %s (%s)\n", c.Name, c.Detail)
 		}
 	}
 	if len(s.Warnings) > 0 {
@@ -307,6 +355,9 @@ func newDiffCmd(gf *globalFlags) *cobra.Command {
 				return err
 			}
 			if err := printDiffResult(cmd.OutOrStdout(), res, gf.asJSON); err != nil {
+				return err
+			}
+			if err := mf.checkWorkloadLimit(res, nil); err != nil {
 				return err
 			}
 			if mf.onUnsupportedDiff == "fail" && len(res.Summary.Unsupported) > 0 {
