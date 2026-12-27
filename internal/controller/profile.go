@@ -223,8 +223,11 @@ func resolveProfiles(
 			}
 			effectiveCaller = withWorkloadEntry(effectiveCaller, entry)
 			merged := mergeServiceWithProfileWorkload(effectiveCaller, pw, locked)
-			if merged.MeshRouting && !pw.MeshRouting && !named {
+			explicitMesh := pw.MeshRouting || entry.MeshRouting || (pw.TargetService == callerSvc.TargetService && callerSvc.MeshRouting)
+			if merged.MeshRouting && !explicitMesh {
 				resolved.OptionalMesh[merged.TargetService] = struct{}{}
+			} else if explicitMesh {
+				delete(resolved.OptionalMesh, merged.TargetService)
 			}
 			prio := profileWorkloadPriority(named, isAutoSibling)
 			resolved.Services = addProfileWorkload(resolved.Services, workloadPriority, merged, prio)
@@ -454,7 +457,7 @@ func withWorkloadEntry(svc previewv1alpha1.ServiceOverride, entry previewv1alpha
 	}
 	out.MeshRouting = out.MeshRouting || svc.MeshRouting
 	if len(out.MeshPorts) == 0 {
-		out.MeshPorts = svc.MeshPorts
+		out.MeshPorts = slices.Clone(svc.MeshPorts)
 	}
 	out.HostEnvVars = mergeUniqueStrings(svc.HostEnvVars, out.HostEnvVars)
 	out.EnvOverrides = append(append([]previewv1alpha1.EnvVarOverride(nil), svc.EnvOverrides...), out.EnvOverrides...)

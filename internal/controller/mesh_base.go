@@ -82,8 +82,14 @@ func (r *MeshBaseRouteReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 					Name:      safeRouteName(svcName, fmt.Sprintf("meshbase-p%d", port), profile.Name),
 				}}
 				if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, route, func() error {
+					if route.ResourceVersion != "" && (route.Labels["app.kubernetes.io/managed-by"] != "klados" ||
+						route.Labels[labelRouteType] != routeTypeMeshBase ||
+						route.Labels[labelMeshProfile] != string(profile.UID)) {
+						return fmt.Errorf("refusing to modify existing HTTPRoute %s/%s not owned by ServiceProfile %s/%s",
+							route.Namespace, route.Name, profile.Namespace, profile.Name)
+					}
 					route.Labels = labels
-					if want := meshRouteSpec(svcName, "", port, nil); !equality.Semantic.DeepDerivative(want, route.Spec) {
+					if want := meshRouteSpec(svcName, "", port, nil); !meshBaseRouteSpecMatches(route.Spec, want) {
 						route.Spec = want
 					}
 					return controllerutil.SetControllerReference(profile, route, r.Scheme, controllerutil.WithBlockOwnerDeletion(false))
@@ -138,4 +144,45 @@ func (r *MeshBaseRouteReconciler) mapServiceToProfiles(ctx context.Context, obj 
 		}
 	}
 	return reqs
+}
+
+// meshBaseRouteSpecMatches reports whether got matches want up to Gateway API defaults (a single
+// PathPrefix "/" match and backend group/kind/weight defaults) while still catching drift such as
+// hostnames, filters, custom matches, cross-namespace backends, or non-default weights.
+func meshBaseRouteSpecMatches(got, want gatewayv1.HTTPRouteSpec) bool {
+	if !equality.Semantic.DeepDerivative(want, got) {
+		return false
+	}
+	if len(got.Hostnames) != 0 || len(got.ParentRefs) != len(want.ParentRefs) || len(got.Rules) != 1 {
+		return false
+	}
+	if pr := got.ParentRefs[0]; (pr.Namespace != nil && *pr.Namespace != "") || (pr.SectionName != nil && *pr.SectionName != "") {
+		return false
+	}
+	rule := got.Rules[0]
+	if len(rule.Filters) != 0 || len(rule.BackendRefs) != 1 {
+		return false
+	}
+	br := rule.BackendRefs[0]
+	if len(br.Filters) != 0 ||
+		(br.Group != nil && *br.Group != "") ||
+		(br.Kind != nil && *br.Kind != "Service") ||
+		(br.Namespace != nil && *br.Namespace != "") ||
+		(br.Weight != nil && *br.Weight != 1) {
+		return false
+	}
+	if len(rule.Matches) == 0 {
+		return true
+	}
+	if len(rule.Matches) != 1 {
+		return false
+	}
+	m := rule.Matches[0]
+	if len(m.Headers) != 0 || len(m.QueryParams) != 0 || m.Method != nil || m.Path == nil {
+		return false
+	}
+	if m.Path.Type == nil || *m.Path.Type != gatewayv1.PathMatchPathPrefix {
+		return false
+	}
+	return m.Path.Value != nil && *m.Path.Value == "/"
 }

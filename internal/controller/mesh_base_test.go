@@ -29,17 +29,19 @@ func TestMeshRoutePorts(t *testing.T) {
 	svc := twoPortService("api")
 	for _, tc := range []struct {
 		name  string
+		svc   *corev1.Service
 		ports []int32
 		want  []gatewayv1.PortNumber
 		fails bool
 	}{
-		{name: "first port by default", want: []gatewayv1.PortNumber{8000}},
-		{name: "chosen port", ports: []int32{9465}, want: []gatewayv1.PortNumber{9465}},
-		{name: "each port once", ports: []int32{9465, 8000, 9465}, want: []gatewayv1.PortNumber{9465, 8000}},
-		{name: "unknown port", ports: []int32{1}, fails: true},
+		{name: "first port by default", svc: svc, want: []gatewayv1.PortNumber{8000}},
+		{name: "chosen port", svc: svc, ports: []int32{9465}, want: []gatewayv1.PortNumber{9465}},
+		{name: "each port once", svc: svc, ports: []int32{9465, 8000, 9465}, want: []gatewayv1.PortNumber{9465, 8000}},
+		{name: "unknown port", svc: svc, ports: []int32{1}, fails: true},
+		{name: "portless service", svc: &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "empty"}}, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := meshRoutePorts(svc, tc.ports)
+			got, err := meshRoutePorts(tc.svc, tc.ports)
 			if (err != nil) != tc.fails || !slices.Equal(got, tc.want) {
 				t.Fatalf("got %v, %v; want %v (error: %v)", got, err, tc.want, tc.fails)
 			}
@@ -80,7 +82,9 @@ func TestMeshForWholeProfileSkipsWorkers(t *testing.T) {
 		wantFailed bool
 	}{
 		{name: "whole profile", services: []previewv1alpha1.ServiceOverride{{TargetService: "shop", MeshRouting: true}}},
+		{name: "whole profile with worker image override", services: []previewv1alpha1.ServiceOverride{{TargetService: "shop", MeshRouting: true}, {TargetService: "shop-worker", Image: "img:pr-1"}}},
 		{name: "worker by name", services: []previewv1alpha1.ServiceOverride{{TargetService: "shop"}, {TargetService: "shop-worker", MeshRouting: true}}, wantFailed: true},
+		{name: "whole profile plus explicit worker profileRef mesh", services: []previewv1alpha1.ServiceOverride{{TargetService: "shop", MeshRouting: true}, {TargetService: "shop-worker", ProfileRef: "shop", MeshRouting: true}}, wantFailed: true},
 		{name: "worker in profile", services: []previewv1alpha1.ServiceOverride{{TargetService: "shop"}}, workerMesh: true, wantFailed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,5 +233,100 @@ func TestMeshBaseRoutes(t *testing.T) {
 	}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(previewRoute), previewRoute); err != nil {
 		t.Fatalf("a preview's own route must stay (deleted: %v): %v", apierrors.IsNotFound(err), err)
+	}
+}
+
+func TestMeshBaseRouteDriftRepairAndOwnership(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	profile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "staging", UID: "uid-1"},
+		Spec: previewv1alpha1.ServiceProfileSpec{Workloads: []previewv1alpha1.ServiceProfileWorkload{
+			{TargetService: "shop-api", MeshRouting: true},
+		}},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(profile, twoPortService("shop-api")).Build()
+	r := &MeshBaseRouteReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(profile)}
+	routeKey := types.NamespacedName{Namespace: "staging", Name: "shop-api-meshbase-p8000-shop"}
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Gateway API defaults (PathPrefix "/", Weight 1, Group "", Kind "Service") -> must NOT rewrite.
+	route := &gatewayv1.HTTPRoute{}
+	if err := c.Get(ctx, routeKey, route); err != nil {
+		t.Fatal(err)
+	}
+	prefix := gatewayv1.PathMatchPathPrefix
+	rootPath := "/"
+	weightOne := int32(1)
+	coreGroup := gatewayv1.Group("")
+	svcKind := gatewayv1.Kind("Service")
+	route.Spec.Rules[0].Matches = []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{Type: &prefix, Value: &rootPath}}}
+	route.Spec.Rules[0].BackendRefs[0].Group = &coreGroup
+	route.Spec.Rules[0].BackendRefs[0].Kind = &svcKind
+	route.Spec.Rules[0].BackendRefs[0].Weight = &weightOne
+	if err := c.Update(ctx, route); err != nil {
+		t.Fatal(err)
+	}
+	defaultedRV := route.ResourceVersion
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, routeKey, route); err != nil || route.ResourceVersion != defaultedRV {
+		t.Fatalf("Gateway API defaults triggered spurious update (err %v, rv %s vs %s)", err, route.ResourceVersion, defaultedRV)
+	}
+
+	// Drift (hostnames, restrictive path, zero weight) MUST be repaired back to the pass-through spec.
+	brokenPath := "/broken"
+	weightZero := int32(0)
+	route.Spec.Hostnames = []gatewayv1.Hostname{"wrong.local"}
+	route.Spec.Rules[0].Matches[0].Path.Value = &brokenPath
+	route.Spec.Rules[0].BackendRefs[0].Weight = &weightZero
+	if err := c.Update(ctx, route); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, routeKey, route); err != nil {
+		t.Fatal(err)
+	}
+	if len(route.Spec.Hostnames) != 0 || len(route.Spec.Rules[0].Matches) != 0 || route.Spec.Rules[0].BackendRefs[0].Weight != nil {
+		t.Fatalf("drifted permanent route was not repaired: %+v", route.Spec)
+	}
+
+	// Pre-existing unowned HTTPRoute with a colliding name must be refused without modification.
+	unowned := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "other-meshbase-p8000-other", Namespace: "staging"},
+		Spec:       gatewayv1.HTTPRouteSpec{Hostnames: []gatewayv1.Hostname{"keep.example.com"}},
+	}
+	otherProfile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "staging", UID: "uid-2"},
+		Spec: previewv1alpha1.ServiceProfileSpec{Workloads: []previewv1alpha1.ServiceProfileWorkload{
+			{TargetService: "other", MeshRouting: true},
+		}},
+	}
+	if err := c.Create(ctx, twoPortService("other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, unowned); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, otherProfile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(otherProfile)}); err == nil {
+		t.Fatal("expected error refusing to adopt unowned HTTPRoute")
+	}
+	gotUnowned := &gatewayv1.HTTPRoute{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(unowned), gotUnowned); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotUnowned.Spec.Hostnames) != 1 || gotUnowned.Spec.Hostnames[0] != "keep.example.com" {
+		t.Fatalf("unowned HTTPRoute was modified: %+v", gotUnowned.Spec)
 	}
 }

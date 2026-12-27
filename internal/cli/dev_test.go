@@ -44,6 +44,8 @@ services:
         local: 5173
   api:
     dir: apps/api
+    meshRouting: true
+    meshPorts: [8080]
     command: ["pnpm", "dev"]
     ports:
       - remote: 8080
@@ -96,6 +98,9 @@ services:
 	}
 	if plans[0].Override.Dev.EffectiveMode() != previewv1alpha1.DevModeTunnel || plans[0].PortMap[8080] != 3000 {
 		t.Fatalf("unexpected api plan: %+v", plans[0])
+	}
+	if !plans[0].Override.MeshRouting || len(plans[0].Override.MeshPorts) != 1 || plans[0].Override.MeshPorts[0] != 8080 {
+		t.Fatalf("unexpected mesh config on api override: routing=%v ports=%v", plans[0].Override.MeshRouting, plans[0].Override.MeshPorts)
 	}
 	if got := plans[0].Config.SkipEnvRewrite; len(got) != 1 || got[0] != "EGRESS_ALLOWED" {
 		t.Fatalf("unexpected skipEnvRewrite: %v", got)

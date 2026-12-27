@@ -82,6 +82,7 @@ type DevServiceConfig struct {
 	ContainerName      string                           `yaml:"containerName,omitempty"`
 	HTTPRouteRef       string                           `yaml:"httpRouteRef,omitempty"`
 	MeshRouting        bool                             `yaml:"meshRouting,omitempty"`
+	MeshPorts          []int32                          `yaml:"meshPorts,omitempty"`
 	SubdomainPrefix    string                           `yaml:"subdomainPrefix,omitempty"`
 	Mode               string                           `yaml:"mode,omitempty"` // "tunnel" (default) or "sync"
 	Dir                string                           `yaml:"dir,omitempty"`
@@ -236,6 +237,7 @@ func (svc *DevServiceConfig) ToServiceOverride() previewv1alpha1.ServiceOverride
 		ContainerName:   svc.ContainerName,
 		HTTPRouteRef:    svc.HTTPRouteRef,
 		MeshRouting:     svc.MeshRouting,
+		MeshPorts:       append([]int32(nil), svc.MeshPorts...),
 		SubdomainPrefix: svc.SubdomainPrefix,
 		Dev:             devSpec,
 	}

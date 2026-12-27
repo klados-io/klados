@@ -703,8 +703,15 @@ func upsertHTTPRoute(
 // ports is empty. It never defaults to every port, because Cilium ignores parentRefs[].port and merges the
 // routes of one Service, which sends calls for one port to another (https://github.com/cilium/cilium/pull/49327).
 func meshRoutePorts(svc *corev1.Service, ports []int32) ([]gatewayv1.PortNumber, error) {
+	if svc == nil || len(svc.Spec.Ports) == 0 {
+		name := ""
+		if svc != nil {
+			name = svc.Name
+		}
+		return nil, fmt.Errorf("meshRouting: Service %s has no ports", name)
+	}
 	if len(ports) == 0 {
-		return []gatewayv1.PortNumber{servicePort(svc)}, nil
+		return []gatewayv1.PortNumber{gatewayv1.PortNumber(svc.Spec.Ports[0].Port)}, nil
 	}
 	out := make([]gatewayv1.PortNumber, 0, len(ports))
 	for _, p := range ports {
