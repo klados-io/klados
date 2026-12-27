@@ -111,6 +111,12 @@ spec:
             {{- if .Values.proxy.auth.forwardURL }}
             - --auth-forward-url={{ .Values.proxy.auth.forwardURL }}
             {{- end }}
+            {{- if .Values.proxy.auth.header }}
+            - --auth-header={{ .Values.proxy.auth.header }}
+            {{- end }}
+            {{- if .Values.proxy.auth.cookie }}
+            - --auth-cookie={{ .Values.proxy.auth.cookie }}
+            {{- end }}
           {{- if or .Values.proxy.auth.bearerToken .Values.proxy.auth.basic }}
           env:
             {{- if .Values.proxy.auth.bearerToken }}

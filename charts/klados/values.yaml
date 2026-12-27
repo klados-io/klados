@@ -81,6 +81,11 @@ proxy:
     bearerToken: ""
     # Static HTTP Basic Auth ("user:pass"; prefer existingSecret for production).
     basic: ""
+    # Second header that may carry the credential (e.g. "X-Klados-Authorization"), so that Authorization
+    # stays free for the previewed application.
+    header: ""
+    # Cookie set after a login (e.g. "klados_auth"); it replaces the credential on later requests.
+    cookie: ""
     # Name of an existing Secret with KLADOS_PROXY_AUTH_BEARER_TOKEN / KLADOS_PROXY_AUTH_BASIC / KLADOS_PROXY_AUTH_FORWARD_URL.
     existingSecret: ""
   gatewayRef:
