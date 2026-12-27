@@ -189,6 +189,16 @@
           <li><strong>Linkerd:</strong> Version 2.14 or later with lightweight Rust proxy sidecars.</li>
         </ul>
 
+        <h3>Which Service ports are routed</h3>
+        <p>
+          Klados routes the first port of each <code>Service</code>. To route another port, set <code>meshPorts</code> next to <code>meshRouting</code>. List more than one port only if your mesh keeps the routes of each port apart. Cilium doesn't: it merges all routes of a <code>Service</code>, so a call to one port can reach another (<a href="https://github.com/cilium/cilium/issues/49288">cilium/cilium#49288</a>).
+        </p>
+
+        <h3>Permanent routes</h3>
+        <p>
+          For every workload with <code>meshRouting: true</code> in a cloneable <code>ServiceProfile</code>, Klados also keeps a route that sends all calls to the baseline <code>Service</code>. A mesh such as Cilium cuts the open connections to a <code>Service</code> when its first route appears and when its last one goes. With the permanent route, previews come and go without that.
+        </p>
+
         <h3>Generated GAMMA <code>HTTPRoute</code></h3>
         <div class="terminal">
           <div class="terminal-bar">

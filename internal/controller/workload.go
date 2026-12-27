@@ -2451,8 +2451,8 @@ func rewriteStringServiceURLs(input, ns string, swappedSvcHosts map[string]strin
 	for _, baseSvc := range names {
 		prevSvc := swappedSvcHosts[baseSvc]
 		quoted := regexp.QuoteMeta(baseSvc)
-		reFQDN := regexp.MustCompile(`(^|[/:@\s"'=])` + quoted + `(\.` + regexp.QuoteMeta(ns) + `\.svc(?:\.cluster\.local)?\.?)(:|/|$|\?|\s|"|')`)
-		reURL := regexp.MustCompile(`(://)` + quoted + `(:|/|$|\?|\s|"|')`)
+		reFQDN := regexp.MustCompile(`(^|[/:@\s"'=,])` + quoted + `(\.` + regexp.QuoteMeta(ns) + `\.svc(?:\.cluster\.local)?\.?)(:|/|$|\?|\s|"|'|,)`)
+		reURL := regexp.MustCompile(`(://)` + quoted + `(:|/|$|\?|\s|"|'|,)`)
 		// Run up to 2 passes so adjacent occurrences sharing a single delimiter (e.g. "api.ns.svc api.ns.svc") are all rewritten.
 		for pass := 0; pass < 2; pass++ {
 			next := reFQDN.ReplaceAllString(v, "${1}"+prevSvc+"${2}${3}")

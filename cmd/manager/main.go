@@ -204,6 +204,10 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		setupLog.Error(err, "unable to create controller", "controller", "PreviewEnvironment")
 		return err
 	}
+	if err := (&controller.MeshBaseRouteReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "MeshBaseRoute")
+		return err
+	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "unable to set up health check")

@@ -142,6 +142,12 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
+	if err := (&controller.MeshBaseRouteReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to setup mesh route reconciler with manager: %v\n", err)
+		_ = testEnv.Stop()
+		os.Exit(1)
+	}
+
 	mgrCtx, cancelMgr := context.WithCancel(context.Background())
 	mgrDone := make(chan error, 1)
 	go func() {

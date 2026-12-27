@@ -35,6 +35,9 @@ type ResolvedPreview struct {
 	// ProfileEphemeralServiceNames tracks ephemeral service names originating from ServiceProfiles
 	// so their InjectEnv outputs are trusted for profile-owned hooks (S9).
 	ProfileEphemeralServiceNames map[string]struct{}
+	// OptionalMesh names workloads that got meshRouting only because the caller set it for their whole
+	// profile. One without a Service, such as a queue worker, has no calls to route.
+	OptionalMesh map[string]struct{}
 	// CallerHadCustom* track caller-provided fields before profile merge so KladosPolicy rules
 	// allow profile-owned definitions while blocking untrusted caller ones.
 	CallerHadCustomHooks             bool
@@ -76,6 +79,7 @@ func resolveProfiles(
 	resolved := &ResolvedPreview{
 		MatchedProfiles:              make(map[string]*previewv1alpha1.ServiceProfile),
 		LockedEnvOverrides:           make(map[string][]previewv1alpha1.EnvVarOverride),
+		OptionalMesh:                 make(map[string]struct{}),
 		ProfileHookNames:             make(map[string]struct{}),
 		ProfileEphemeralServiceNames: make(map[string]struct{}),
 	}
@@ -219,6 +223,12 @@ func resolveProfiles(
 			}
 			effectiveCaller = withWorkloadEntry(effectiveCaller, entry)
 			merged := mergeServiceWithProfileWorkload(effectiveCaller, pw, locked)
+			explicitMesh := pw.MeshRouting || entry.MeshRouting || (pw.TargetService == callerSvc.TargetService && callerSvc.MeshRouting)
+			if merged.MeshRouting && !explicitMesh {
+				resolved.OptionalMesh[merged.TargetService] = struct{}{}
+			} else if explicitMesh {
+				delete(resolved.OptionalMesh, merged.TargetService)
+			}
 			prio := profileWorkloadPriority(named, isAutoSibling)
 			resolved.Services = addProfileWorkload(resolved.Services, workloadPriority, merged, prio)
 			expandedTargetNames = append(expandedTargetNames, merged.TargetService)
@@ -446,6 +456,9 @@ func withWorkloadEntry(svc previewv1alpha1.ServiceOverride, entry previewv1alpha
 		out.Manifest = svc.Manifest
 	}
 	out.MeshRouting = out.MeshRouting || svc.MeshRouting
+	if len(out.MeshPorts) == 0 {
+		out.MeshPorts = slices.Clone(svc.MeshPorts)
+	}
 	out.HostEnvVars = mergeUniqueStrings(svc.HostEnvVars, out.HostEnvVars)
 	out.EnvOverrides = append(append([]previewv1alpha1.EnvVarOverride(nil), svc.EnvOverrides...), out.EnvOverrides...)
 	out.VolumeOverrides = mergeVolumeOverrides(svc.VolumeOverrides, out.VolumeOverrides)
@@ -516,6 +529,9 @@ func mergeServiceWithProfileWorkload(
 	}
 	if pw.MeshRouting {
 		out.MeshRouting = true
+	}
+	if len(pw.MeshPorts) > 0 && (locked || len(out.MeshPorts) == 0) {
+		out.MeshPorts = slices.Clone(pw.MeshPorts)
 	}
 	if pw.SubdomainPrefix != "" && (locked || out.SubdomainPrefix == "") {
 		out.SubdomainPrefix = pw.SubdomainPrefix

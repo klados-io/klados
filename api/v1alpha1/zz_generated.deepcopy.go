@@ -712,6 +712,11 @@ func (in *RoutingSpec) DeepCopy() *RoutingSpec {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *ServiceOverride) DeepCopyInto(out *ServiceOverride) {
 	*out = *in
+	if in.MeshPorts != nil {
+		in, out := &in.MeshPorts, &out.MeshPorts
+		*out = make([]int32, len(*in))
+		copy(*out, *in)
+	}
 	if in.HostEnvVars != nil {
 		in, out := &in.HostEnvVars, &out.HostEnvVars
 		*out = make([]string, len(*in))
@@ -1008,6 +1013,11 @@ func (in *KladosClusterPolicyList) DeepCopyObject() runtime.Object {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *ServiceProfileWorkload) DeepCopyInto(out *ServiceProfileWorkload) {
 	*out = *in
+	if in.MeshPorts != nil {
+		in, out := &in.MeshPorts, &out.MeshPorts
+		*out = make([]int32, len(*in))
+		copy(*out, *in)
+	}
 	if in.HostEnvVars != nil {
 		in, out := &in.HostEnvVars, &out.HostEnvVars
 		*out = make([]string, len(*in))
