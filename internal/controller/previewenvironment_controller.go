@@ -187,6 +187,11 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.failPreview(ctx, preview, "InvalidIdleSleepAfter", idleErr.Error())
 	}
 
+	imagePullTimeout, pullErr := preview.Spec.FailFast.EffectiveImagePullTimeout()
+	if pullErr != nil {
+		return r.failPreview(ctx, preview, "InvalidSpec", fmt.Sprintf("invalid failFast.imagePullTimeout: %v", pullErr))
+	}
+
 	// 4. Resolve platform-owned ServiceProfiles (expanding logical apps -> workloads, locked overrides, DBs, Redis, hooks).
 	resolved, profReason, profErr := resolvePreviewWithProfiles(ctx, r.Client, preview)
 	if profErr != nil {
@@ -937,9 +942,18 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			sort.Strings(podDiagnostics)
 			waitReason = "PodIssue"
 			waitMsg = strings.Join(podDiagnostics, "; ")
-			r.recordEvent(preview, corev1.EventTypeWarning, "PodIssue", waitMsg)
+			fatal, noCapacity := r.classifyPodIssues(ctx, preview, imagePullTimeout)
+			if noCapacity {
+				waitReason = "WaitingForCapacity"
+			}
+			if len(fatal) > 0 {
+				setCondition(preview, "WorkloadReady", "False", waitReason, waitMsg)
+				return r.failPreview(ctx, preview, "PodFailed", strings.Join(fatal, "; "))
+			}
+			r.recordEvent(preview, corev1.EventTypeWarning, waitReason, waitMsg)
 		}
 		setCondition(preview, "WorkloadReady", "False", waitReason, waitMsg)
+		setCondition(preview, "Ready", "False", waitReason, waitMsg)
 		if err := r.Status().Update(ctx, preview); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1170,6 +1184,24 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// classifyPodIssues returns the issues that went over the failFast limits, and whether all issues are
+// pods waiting for capacity.
+func (r *PreviewEnvironmentReconciler) classifyPodIssues(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment, imagePullTimeout time.Duration) (fatal []string, noCapacity bool) {
+	noCapacity = true
+	for _, st := range preview.Status.Services {
+		if st.Ready || st.Message == "" {
+			continue
+		}
+		issue := inspectPodIssue(ctx, r.Client, preview.Spec.BaseNamespace, preview.Name, st.TargetService,
+			preview.Spec.FailFast.EffectiveMaxRestarts(), imagePullTimeout, r.now())
+		if issue.Fatal {
+			fatal = append(fatal, issue.Message)
+		}
+		noCapacity = noCapacity && issue.NoCapacity
+	}
+	return fatal, noCapacity
 }
 
 func (r *PreviewEnvironmentReconciler) failPreview(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment, reason, message string) (ctrl.Result, error) {

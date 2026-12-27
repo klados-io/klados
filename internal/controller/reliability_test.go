@@ -128,3 +128,35 @@ func TestReaddedServiceWaitsForItsCleanup(t *testing.T) {
 	f.settle()
 	f.expectRan("delete", "post:platform:1")
 }
+
+func TestFailFastLimits(t *testing.T) {
+	ctx := context.Background()
+	crash := previewPod("crash", "pr-1", "api", "r1", time.Minute, "CrashLoopBackOff")
+	crash.Status.ContainerStatuses[0].RestartCount = 5
+	crash.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}
+	pull := previewPod("pull", "pr-1", "web", "r1", 3*time.Minute, "ImagePullBackOff")
+	full := previewPod("full", "pr-1", "worker", "r1", time.Hour, "")
+	full.Status = corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+		Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: "0/3 nodes are available: 3 Insufficient cpu."}}}
+	c := fake.NewClientBuilder().WithScheme(buildTestScheme(t)).WithObjects(crash, pull, full).Build()
+
+	for _, tc := range []struct {
+		service     string
+		maxRestarts int32
+		pullTimeout time.Duration
+		want        podIssue
+		text        string
+	}{
+		{"api", 5, 0, podIssue{Fatal: true}, "after 5 restart(s), last exit: OOMKilled (code 137)"},
+		{"api", 6, 0, podIssue{}, "CrashLoopBackOff"},
+		{"api", 0, 0, podIssue{}, "CrashLoopBackOff"},
+		{"web", 0, 2 * time.Minute, podIssue{Fatal: true}, "ImagePullBackOff"},
+		{"web", 0, 5 * time.Minute, podIssue{}, "ImagePullBackOff"},
+		{"worker", 5, time.Minute, podIssue{NoCapacity: true}, "waiting for capacity"},
+	} {
+		got := inspectPodIssue(ctx, c, "staging", "pr-1", tc.service, tc.maxRestarts, tc.pullTimeout, time.Now())
+		if got.Fatal != tc.want.Fatal || got.NoCapacity != tc.want.NoCapacity || !strings.Contains(got.Message, tc.text) {
+			t.Errorf("%s restarts=%d pull=%s: got %+v", tc.service, tc.maxRestarts, tc.pullTimeout, got)
+		}
+	}
+}

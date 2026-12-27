@@ -356,3 +356,23 @@ func TestWaitForReadyReportsRateLimiterErrorAsTimeout(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestSummaryExplainsWhyAPreviewIsNotReady(t *testing.T) {
+	s := PreviewSummary{
+		Name: "pr-1", Namespace: "staging", Phase: previewv1alpha1.PhaseFailed, TargetService: "api",
+		Services: []previewv1alpha1.ServiceStatus{{TargetService: "api", Message: "pod api-1 container app: CrashLoopBackOff"}},
+		Conditions: []previewv1alpha1.PreviewCondition{
+			{Type: "PostgresReady", Status: "True", Message: "Provisioned 1 Postgres database(s)"},
+			{Type: "WorkloadReady", Status: "False", Reason: "PodIssue", Message: "crash details"},
+			{Type: "Ready", Status: "False", Reason: "PodFailed", Message: "crash details"},
+		},
+	}
+	var buf bytes.Buffer
+	if err := printSummary(&buf, s, false); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "CrashLoopBackOff") || strings.Count(out, "crash details") != 1 || strings.Contains(out, "Provisioned") {
+		t.Fatalf("got:\n%s", out)
+	}
+}

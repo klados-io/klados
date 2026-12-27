@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1469,34 +1470,72 @@ func newestRevisionPods(pods []corev1.Pod) []*corev1.Pod {
 	return out
 }
 
+// podIssue explains why a preview service is not ready.
+type podIssue struct {
+	Message string
+	// NoCapacity: the pod waits for room on a node, which can appear at any time.
+	NoCapacity bool
+	// Fatal: the pod went over the preview's failFast limits.
+	Fatal bool
+}
+
 // inspectPreviewPodIssues inspects pods for a preview service and returns a concise diagnostic
 // message for ImagePullBackOff, CrashLoopBackOff, CreateContainerConfigError, OOMKilled, or Unschedulable (L6).
 func inspectPreviewPodIssues(ctx context.Context, c client.Client, ns, previewName, targetService string) string {
+	return inspectPodIssue(ctx, c, ns, previewName, targetService, 0, 0, time.Time{}).Message
+}
+
+// inspectPodIssue is inspectPreviewPodIssues with the failFast limits applied (0 = no limit).
+func inspectPodIssue(ctx context.Context, c client.Client, ns, previewName, targetService string, maxRestarts int32, imagePullTimeout time.Duration, now time.Time) podIssue {
 	pods := &corev1.PodList{}
 	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(previewSelectorLabels(previewName, targetService))); err != nil {
-		return ""
+		return podIssue{}
 	}
 	for _, pod := range newestRevisionPods(pods.Items) {
+		startedAt := pod.CreationTimestamp.Time
 		for _, cond := range pod.Status.Conditions {
-			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Reason == corev1.PodReasonUnschedulable {
-				return fmt.Sprintf("pod %s unschedulable: %s", pod.Name, cond.Message)
+			if cond.Type != corev1.PodScheduled {
+				continue
+			}
+			if cond.Status == corev1.ConditionTrue && cond.LastTransitionTime.After(startedAt) {
+				startedAt = cond.LastTransitionTime.Time
+			}
+			if cond.Status == corev1.ConditionFalse && cond.Reason == corev1.PodReasonUnschedulable {
+				if strings.Contains(cond.Message, "Insufficient") || strings.Contains(cond.Message, "Too many pods") {
+					return podIssue{NoCapacity: true, Message: fmt.Sprintf("waiting for capacity: pod %s unschedulable: %s", pod.Name, cond.Message)}
+				}
+				return podIssue{Message: fmt.Sprintf("pod %s unschedulable: %s", pod.Name, cond.Message)}
 			}
 		}
 		allStatuses := append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...)
 		allStatuses = append(allStatuses, pod.Status.ContainerStatuses...)
 		for _, cs := range allStatuses {
-			if cs.State.Waiting != nil {
-				switch cs.State.Waiting.Reason {
-				case "ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff", "CreateContainerConfigError", "CreateContainerError", "InvalidImageName":
-					return fmt.Sprintf("pod %s container %s: %s (%s)", pod.Name, cs.Name, cs.State.Waiting.Reason, cs.State.Waiting.Message)
+			last := cs.LastTerminationState.Terminated
+			if w := cs.State.Waiting; w != nil {
+				issue := podIssue{Message: fmt.Sprintf("pod %s container %s: %s (%s)", pod.Name, cs.Name, w.Reason, w.Message)}
+				switch w.Reason {
+				case "CrashLoopBackOff":
+					if last != nil {
+						issue.Message = fmt.Sprintf("pod %s container %s: %s after %d restart(s), last exit: %s (code %d)", pod.Name, cs.Name, w.Reason, cs.RestartCount, last.Reason, last.ExitCode)
+					}
+					issue.Fatal = maxRestarts > 0 && cs.RestartCount >= maxRestarts
+					return issue
+				case "ImagePullBackOff", "ErrImagePull":
+					issue.Fatal = imagePullTimeout > 0 && now.Sub(startedAt) >= imagePullTimeout
+					return issue
+				case "InvalidImageName":
+					issue.Fatal = imagePullTimeout > 0
+					return issue
+				case "CreateContainerConfigError", "CreateContainerError":
+					return issue
 				}
 			}
-			if cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.Reason == "OOMKilled" {
-				return fmt.Sprintf("pod %s container %s: OOMKilled", pod.Name, cs.Name)
+			if last != nil && last.Reason == "OOMKilled" {
+				return podIssue{Message: fmt.Sprintf("pod %s container %s: OOMKilled", pod.Name, cs.Name)}
 			}
 		}
 	}
-	return ""
+	return podIssue{}
 }
 
 // --- Volume & ConfigMap override helpers (W2) ---
