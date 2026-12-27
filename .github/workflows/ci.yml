@@ -64,3 +64,4 @@ jobs:
           go build -o bin/klados ./cmd/klados
           go build -o bin/klados-proxy ./cmd/proxy
           go build -o bin/klados-substrate-router ./cmd/substrate-router
+          go build -o bin/klados-tunnel ./cmd/tunnel
