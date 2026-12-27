@@ -1447,6 +1447,28 @@ func isStatefulSetRolloutComplete(s *appsv1.StatefulSet, desired int32) bool {
 	return s.Status.ReadyReplicas >= desired || s.Status.AvailableReplicas >= desired
 }
 
+// newestRevisionPods drops terminating pods and pods of older revisions, so an old crash is never
+// reported for the new version.
+func newestRevisionPods(pods []corev1.Pod) []*corev1.Pod {
+	revision := func(p *corev1.Pod) string {
+		return p.Labels[appsv1.DefaultDeploymentUniqueLabelKey] + "/" + p.Labels[appsv1.ControllerRevisionHashLabelKey]
+	}
+	var newest *corev1.Pod
+	for i := range pods {
+		p := &pods[i]
+		if p.DeletionTimestamp.IsZero() && (newest == nil || newest.CreationTimestamp.Before(&p.CreationTimestamp)) {
+			newest = p
+		}
+	}
+	var out []*corev1.Pod
+	for i := range pods {
+		if p := &pods[i]; p.DeletionTimestamp.IsZero() && revision(p) == revision(newest) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // inspectPreviewPodIssues inspects pods for a preview service and returns a concise diagnostic
 // message for ImagePullBackOff, CrashLoopBackOff, CreateContainerConfigError, OOMKilled, or Unschedulable (L6).
 func inspectPreviewPodIssues(ctx context.Context, c client.Client, ns, previewName, targetService string) string {
@@ -1454,8 +1476,7 @@ func inspectPreviewPodIssues(ctx context.Context, c client.Client, ns, previewNa
 	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(previewSelectorLabels(previewName, targetService))); err != nil {
 		return ""
 	}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
+	for _, pod := range newestRevisionPods(pods.Items) {
 		for _, cond := range pod.Status.Conditions {
 			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Reason == corev1.PodReasonUnschedulable {
 				return fmt.Sprintf("pod %s unschedulable: %s", pod.Name, cond.Message)

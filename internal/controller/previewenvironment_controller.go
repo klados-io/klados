@@ -595,6 +595,17 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, fmt.Errorf("forget removed preProvision hooks: %w", err)
 	}
 
+	// 9e. A service that was removed and added back may still have its cleanup running. Let it finish,
+	// so it cannot delete what the setup hooks below create.
+	if msg, err := finishInterruptedTeardown(ctx, r.Client, preview, currentPostHooks, resolved.ProfileHookNames); err != nil {
+		return ctrl.Result{}, fmt.Errorf("finish interrupted teardown hooks: %w", err)
+	} else if msg != "" {
+		setCondition(preview, "HooksReady", "False", "TeardownRunning", msg)
+		preview.Status.ObservedGeneration = preview.Generation
+		_ = r.Status().Update(ctx, preview)
+		return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+	}
+
 	// 10. Run preProvision lifecycle hooks (X1, X3, X4, S9) and collect dynamic key/value outputs into preview Secret & ConfigMaps!
 	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
 		hooksDone, hookOutRes, newlyCompleted, hookMsg, hookErr := reconcileHooks(
@@ -961,6 +972,24 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
+// podStopTimeout bounds how long teardown waits for the app's pods, for example when a node is gone.
+const podStopTimeout = 2 * time.Minute
+
+// appPodsRunning reports whether pods of the preview's own services still exist.
+func appPodsRunning(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (bool, error) {
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(preview.Spec.BaseNamespace),
+		client.MatchingLabels(previewEnvLabels(preview.Name)), client.HasLabels{"klados.io/service"}); err != nil {
+		return false, err
+	}
+	for i := range pods.Items {
+		if p := &pods.Items[i]; p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(preview, FinalizerName) {
 		return ctrl.Result{}, nil
@@ -1003,6 +1032,17 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, fmt.Errorf("cleanup externalSecrets: %w", err)
 	}
 
+	// 2b. Let the app's pods stop first, so they never lose their database or volumes while they shut down.
+	if r.now().Sub(preview.DeletionTimestamp.Time) < podStopTimeout {
+		running, err := appPodsRunning(ctx, r.Client, preview)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("list preview pods for teardown: %w", err)
+		}
+		if running {
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+	}
+
 	// 3. Run postTeardown hooks (X1, X3, X4, S9, L11) — combining currently active hooks with any
 	// previously registered hooks from Status.RegisteredTeardownHooks so removed services or deleted
 	// ServiceProfiles can never skip cleanup.
@@ -1030,6 +1070,8 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		}
 		if hookErr != nil {
 			r.recordEvent(preview, corev1.EventTypeWarning, "PostTeardownHookFailed", hookErr.Error())
+			setCondition(preview, "HooksReady", "False", "PostTeardownFailed", hookErr.Error())
+			_ = r.Status().Update(ctx, preview)
 			return ctrl.Result{}, fmt.Errorf("postTeardown hooks: %w", hookErr)
 		}
 		if !hooksDone {
@@ -1224,10 +1266,14 @@ func setCondition(preview *previewv1alpha1.PreviewEnvironment, condType, status,
 	now := metav1.Now()
 	for i := range preview.Status.Conditions {
 		if preview.Status.Conditions[i].Type == condType {
+			// Stamping an unchanged status would make every status write a change, and each change
+			// triggers another reconcile.
+			if preview.Status.Conditions[i].Status != status {
+				preview.Status.Conditions[i].LastTransitionTime = now
+			}
 			preview.Status.Conditions[i].Status = status
 			preview.Status.Conditions[i].Reason = reason
 			preview.Status.Conditions[i].Message = message
-			preview.Status.Conditions[i].LastTransitionTime = now
 			return
 		}
 	}

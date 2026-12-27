@@ -1,0 +1,130 @@
+package controller
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+)
+
+func (f *hookFixture) preview() *previewv1alpha1.PreviewEnvironment {
+	f.t.Helper()
+	p := &previewv1alpha1.PreviewEnvironment{}
+	if err := f.c.Get(context.Background(), f.req.NamespacedName, p); err != nil {
+		f.t.Fatal(err)
+	}
+	return p
+}
+
+func condition(p *previewv1alpha1.PreviewEnvironment, condType string) previewv1alpha1.PreviewCondition {
+	for _, c := range p.Status.Conditions {
+		if c.Type == condType {
+			return c
+		}
+	}
+	return previewv1alpha1.PreviewCondition{}
+}
+
+func previewPod(name, preview, service, revision string, age time.Duration, waiting string) *corev1.Pod {
+	labels := previewManagedLabels(preview, service)
+	labels["pod-template-hash"] = revision
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "staging", Labels: labels, CreationTimestamp: metav1.NewTime(time.Now().Add(-age))},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "app", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: waiting}},
+		}}},
+	}
+}
+
+func TestPodIssuesComeFromTheNewestRevisionOnly(t *testing.T) {
+	ctx := context.Background()
+	old := previewPod("old", "pr-1", "api", "r1", time.Hour, "CrashLoopBackOff")
+	stopping := previewPod("stopping", "pr-1", "api", "r2", time.Second, "ImagePullBackOff")
+	stopping.Finalizers = []string{"test/hold"}
+	now := metav1.Now()
+	stopping.DeletionTimestamp = &now
+	fresh := previewPod("fresh", "pr-1", "api", "r2", time.Minute, "ContainerCreating")
+
+	c := fake.NewClientBuilder().WithScheme(buildTestScheme(t)).WithObjects(old, stopping, fresh).Build()
+	if msg := inspectPreviewPodIssues(ctx, c, "staging", "pr-1", "api"); msg != "" {
+		t.Fatalf("the new revision has no issue, got %q", msg)
+	}
+	c = fake.NewClientBuilder().WithScheme(buildTestScheme(t)).WithObjects(old).Build()
+	if msg := inspectPreviewPodIssues(ctx, c, "staging", "pr-1", "api"); !strings.Contains(msg, "CrashLoopBackOff") {
+		t.Fatalf("the only revision crashes, got %q", msg)
+	}
+}
+
+func TestTeardownWaitsForAppPods(t *testing.T) {
+	f := newHookFixture(t)
+	f.settle()
+	f.expectRan("create", "pre:platform:1")
+	if err := f.c.Create(context.Background(), previewPod("core-pod", "mr-1", "core", "r1", time.Minute, "")); err != nil {
+		t.Fatal(err)
+	}
+	f.delete()
+	f.settle()
+	f.expectRan("app pod still running")
+
+	f.r.Now = func() time.Time { return time.Now().Add(podStopTimeout + time.Second) }
+	f.settle()
+	f.expectRan("gave up waiting", "post:platform:1")
+}
+
+func TestFailedTeardownHookIsReportedInStatus(t *testing.T) {
+	ctx := context.Background()
+	f := newHookFixture(t)
+	f.settle()
+	f.delete()
+	f.reconcile()
+
+	job := &batchv1.Job{}
+	key := types.NamespacedName{Namespace: "staging", Name: hookJobName("post", "mr-1", "cleanup", 1, "")}
+	if err := f.c.Get(ctx, key, job); err != nil {
+		t.Fatal(err)
+	}
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	if err := f.c.Status().Update(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.r.Reconcile(ctx, f.req); err == nil {
+		t.Fatal("a failed cleanup hook must keep the preview")
+	}
+	got := condition(f.preview(), "HooksReady")
+	if got.Reason != "PostTeardownFailed" || !strings.Contains(got.Message, `"cleanup"`) || !strings.Contains(got.Message, key.Name) {
+		t.Fatalf("the condition must name the hook and its Job, got %+v", got)
+	}
+}
+
+func TestReaddedServiceWaitsForItsCleanup(t *testing.T) {
+	ctx := context.Background()
+	f := newHookFixture(t)
+	f.settle()
+	f.expectRan("create", "pre:platform:1")
+	f.edit([]string{"web"}, "")
+	f.reconcile() // starts the cleanup Job, which is left running
+	f.edit([]string{"web", "core"}, "")
+	f.reconcile()
+
+	setup := types.NamespacedName{Namespace: "staging", Name: hookJobName("pre", "mr-1", "setup", 1, "")}
+	if err := f.c.Get(ctx, setup, &batchv1.Job{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("setup must not start while cleanup runs: %v", err)
+	}
+	if got := condition(f.preview(), "HooksReady"); got.Reason != "TeardownRunning" {
+		t.Fatalf("got %+v", got)
+	}
+	f.settle()
+	f.expectRan("re-add core", "post:platform:1", "pre:platform:1")
+	f.delete()
+	f.settle()
+	f.expectRan("delete", "post:platform:1")
+}

@@ -343,6 +343,47 @@ func forgetRemovedPreProvisionHooks(
 	return nil
 }
 
+// finishInterruptedTeardown handles postTeardown Jobs of hooks that apply again because their service
+// was added back. It returns a message while one still runs, and deletes finished ones so that the
+// next teardown runs the hook again.
+func finishInterruptedTeardown(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	current []previewv1alpha1.HookJobSpec,
+	profileHookNames map[string]struct{},
+) (string, error) {
+	if len(current) == 0 {
+		return "", nil
+	}
+	active := make(map[string]bool, len(current)) // hook name -> comes from a profile
+	for _, h := range current {
+		_, active[h.Name] = profileHookNames["post:"+h.Name]
+	}
+	jobs := &batchv1.JobList{}
+	labels := previewEnvLabels(preview.Name)
+	labels["klados.io/component"] = "hook"
+	if err := c.List(ctx, jobs, client.InNamespace(preview.Spec.BaseNamespace), client.MatchingLabels(labels)); err != nil {
+		return "", err
+	}
+	bg := metav1.DeletePropagationBackground
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		phase, name := hookJobIdentity(job)
+		fromProfile, applies := active[name]
+		if phase != "post" || !applies || fromProfile != hookJobIsProfile(job) {
+			continue
+		}
+		if job.Status.Succeeded == 0 && !isHookJobFailed(job) {
+			return fmt.Sprintf("Waiting for post hook %q (Job %s) to complete before the service is set up again", name, job.Name), nil
+		}
+		if err := c.Delete(ctx, job, &client.DeleteOptions{PropagationPolicy: &bg}); err != nil && !apierrors.IsNotFound(err) {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
 func deleteSpecificHookJobs(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, phase string, hooks []previewv1alpha1.HookJobSpec) {
 	ns := preview.Spec.BaseNamespace
 	bg := metav1.DeletePropagationBackground
