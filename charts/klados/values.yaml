@@ -70,6 +70,9 @@ proxy:
   upstreamURL: ""
   upstreamHost: ""
   wakeTimeout: "60s"
+  service:
+    # Set "kubernetes.io/ws" when the Gateway needs it to pass WebSocket upgrades (for example, APISIX).
+    appProtocol: ""
   # Optional authentication on klados-proxy before preview lookup/wake/proxying (S3).
   auth:
     # External forward-auth URL (e.g. "http://oauth2-proxy.auth.svc:4180/oauth2/auth").

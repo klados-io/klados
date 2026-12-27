@@ -164,6 +164,9 @@ spec:
     - name: http
       port: 80
       targetPort: 8080
+      {{- with .Values.proxy.service.appProtocol }}
+      appProtocol: {{ . }}
+      {{- end }}
 {{- if .Values.proxy.gatewayRef.name }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
