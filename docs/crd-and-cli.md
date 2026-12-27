@@ -95,7 +95,7 @@ Klados fails a preview early, with the reason in `Ready` and `WorkloadReady`, wh
 
 A preview follows its baseline: a new rollout of the baseline also updates the preview's copy. `pinBaseline: true` (`--pin-baseline`) keeps the workload as it was when the service was first added. The pin covers the `Deployment` or `StatefulSet` only. ConfigMaps, Secrets, `Service`s, and routes still follow the baseline, and so does an image tag that moves. To take a new baseline, set `pinBaseline` to `false` and then to `true` again.
 
-If the cluster is newer than Klados, a baseline can have pod fields that Klados doesn't know and can't copy. The condition `BaselineComplete` is then `False` and names them. Upgrade Klados when a missing field matters.
+If the cluster is newer than Klados, a baseline workload or `HTTPRoute` can have fields that Klados doesn't know and can't copy. The condition `BaselineComplete` is then `False` and names them. Upgrade Klados when a missing field matters.
 
 ### Variables that hold only a host
 

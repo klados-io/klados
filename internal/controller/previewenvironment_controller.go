@@ -306,6 +306,11 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if err := r.prunePinnedBaselines(ctx, preview, keep); err != nil {
 			return ctrl.Result{}, err
 		}
+		routeFields, err := r.unknownRouteFields(ctx, preview, services)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		unknownFields = append(unknownFields, routeFields...)
 		if len(unknownFields) > 0 {
 			msg := "This Klados version does not know these fields and leaves them out of the copy: " + strings.Join(unknownFields, ", ")
 			setCondition(preview, "BaselineComplete", "False", "UnknownFields", msg)

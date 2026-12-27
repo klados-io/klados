@@ -11,11 +11,14 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
@@ -127,17 +130,48 @@ func (r *PreviewEnvironmentReconciler) prunePinnedBaselines(ctx context.Context,
 }
 
 // unknownBaselineFields lists fields of a live baseline workload that this operator was not built with.
-// Copying the workload through its Go types drops them silently.
 func (r *PreviewEnvironmentReconciler) unknownBaselineFields(ctx context.Context, ns string, bw *baselineWorkload) ([]string, error) {
-	live := &unstructured.Unstructured{}
-	live.SetAPIVersion("apps/v1")
-	live.SetKind(string(bw.Kind))
-	if err := r.reader().Get(ctx, types.NamespacedName{Namespace: ns, Name: bw.Name}, live); err != nil {
-		return nil, client.IgnoreNotFound(err)
-	}
-	var typed any = &appsv1.Deployment{}
+	var typed runtime.Object = &appsv1.Deployment{}
 	if bw.Kind == previewv1alpha1.WorkloadKindStatefulSet {
 		typed = &appsv1.StatefulSet{}
+	}
+	return r.unknownFields(ctx, types.NamespacedName{Namespace: ns, Name: bw.Name}, appsv1.SchemeGroupVersion.WithKind(string(bw.Kind)), typed)
+}
+
+// unknownRouteFields does the same for the baseline HTTPRoutes that the preview copies.
+func (r *PreviewEnvironmentReconciler) unknownRouteFields(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment, services []previewv1alpha1.ServiceOverride) ([]string, error) {
+	var refs []string
+	for _, svc := range services {
+		refs = append(refs, effectiveHTTPRouteRef(preview, svc))
+	}
+	if preview.Spec.Routing != nil {
+		refs = append(refs, preview.Spec.Routing.ExtraHTTPRouteRefs...)
+	}
+	slices.Sort(refs)
+	var out []string
+	for _, ref := range slices.Compact(refs) {
+		if ref == "" {
+			continue
+		}
+		key := types.NamespacedName{Namespace: preview.Spec.BaseNamespace, Name: ref}
+		fields, err := r.unknownFields(ctx, key, gatewayv1.SchemeGroupVersion.WithKind("HTTPRoute"), &gatewayv1.HTTPRoute{})
+		if err != nil && !meta.IsNoMatchError(err) {
+			return nil, fmt.Errorf("check HTTPRoute %s for unknown fields: %w", ref, err)
+		}
+		for _, field := range fields {
+			out = append(out, "HTTPRoute "+ref+": "+field)
+		}
+	}
+	return out, nil
+}
+
+// unknownFields compares a live object with its Go type. A copy made through the type drops the
+// fields that the type lacks, without an error.
+func (r *PreviewEnvironmentReconciler) unknownFields(ctx context.Context, key types.NamespacedName, gvk schema.GroupVersionKind, typed runtime.Object) ([]string, error) {
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(gvk)
+	if err := r.reader().Get(ctx, key, live); err != nil {
+		return nil, client.IgnoreNotFound(err)
 	}
 	err := runtime.DefaultUnstructuredConverter.FromUnstructuredWithValidation(live.Object, typed, true)
 	strict, ok := runtime.AsStrictDecodingError(err)

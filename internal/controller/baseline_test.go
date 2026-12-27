@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
@@ -87,6 +88,9 @@ func (n newerReader) Get(ctx context.Context, key client.ObjectKey, obj client.O
 	if u, ok := obj.(*unstructured.Unstructured); ok && u.GetName() == "web" {
 		return unstructured.SetNestedField(u.Object, "value", "spec", "template", "spec", "futureField")
 	}
+	if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "HTTPRoute" {
+		return unstructured.SetNestedField(u.Object, "value", "spec", "futureRouteField")
+	}
 	return nil
 }
 
@@ -97,6 +101,20 @@ func TestUnknownBaselineFieldsAreReported(t *testing.T) {
 	c := condition(f.preview(), "BaselineComplete")
 	if c.Status != "False" || !strings.Contains(c.Message, "web: spec.template.spec.futureField") || strings.Contains(c.Message, "core") {
 		t.Fatalf("got %+v", c)
+	}
+}
+
+func TestUnknownRouteFields(t *testing.T) {
+	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "web-route", Namespace: "staging"}}
+	c := fake.NewClientBuilder().WithScheme(buildTestScheme(t)).WithObjects(route).Build()
+	r := &PreviewEnvironmentReconciler{Client: c, APIReader: newerReader{c}}
+	preview := &previewv1alpha1.PreviewEnvironment{Spec: previewv1alpha1.PreviewEnvironmentSpec{
+		BaseNamespace: "staging",
+		Routing:       &previewv1alpha1.RoutingSpec{HTTPRouteRef: "web-route", ExtraHTTPRouteRefs: []string{"missing", "web-route"}},
+	}}
+	got, err := r.unknownRouteFields(context.Background(), preview, []previewv1alpha1.ServiceOverride{{TargetService: "web"}, {TargetService: "api"}})
+	if err != nil || len(got) != 1 || got[0] != "HTTPRoute web-route: spec.futureRouteField" {
+		t.Fatalf("got %q, %v", got, err)
 	}
 }
 
