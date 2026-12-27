@@ -162,6 +162,12 @@ func NewHandler(c client.Client, cfg Config) (*Handler, error) {
 	}
 	if cfg.Transport != nil {
 		rp.Transport = cfg.Transport
+	} else {
+		// Every request goes to one upstream host. The default of 2 idle connections per host makes a
+		// dev-server page (thousands of modules) use up the pod's ephemeral ports.
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.MaxIdleConns, t.MaxIdleConnsPerHost = 512, 512
+		rp.Transport = t
 	}
 	h.proxy = rp
 	return h, nil

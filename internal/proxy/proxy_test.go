@@ -2,8 +2,11 @@ package proxy
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,5 +257,65 @@ func TestProxyHandler_AuthenticationBearerBasicAndForwardAuth(t *testing.T) {
 	hFwd.ServeHTTP(recCookie, reqCookie)
 	if recCookie.Code != http.StatusOK {
 		t.Fatalf("expected 200 when forward auth accepts cookie, got %d", recCookie.Code)
+	}
+}
+
+// A dev-server page loads thousands of modules in parallel bursts. Opening a new upstream connection
+// for each one uses up the pod's ephemeral ports.
+func TestProxyHandler_ReusesUpstreamConnections(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = previewv1alpha1.AddToScheme(scheme)
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-42", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Routing:       &previewv1alpha1.RoutingSpec{Mode: previewv1alpha1.RoutingModeProxy, UseBaggage: true},
+		},
+		Status: previewv1alpha1.PreviewEnvironmentStatus{Phase: previewv1alpha1.PhaseReady},
+	}
+
+	const parallel, rounds = 32, 5
+	var opened atomic.Int32
+	arrived := make(chan struct{}, parallel)
+	release := make(chan struct{})
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		arrived <- struct{}{}
+		<-release
+	}))
+	upstream.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	upstream.Start()
+	defer upstream.Close()
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(preview).WithObjects(preview).Build()
+	h, err := NewHandler(c, Config{ProxyBaseDomain: "preview.example.com", UpstreamURL: upstream.URL, Namespace: "staging"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range rounds {
+		var wg sync.WaitGroup
+		for range parallel {
+			wg.Go(func() {
+				req := httptest.NewRequest(http.MethodGet, "http://mr-42.preview.example.com/module.js", nil)
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Errorf("status %d", rec.Code)
+				}
+			})
+		}
+		for range parallel {
+			<-arrived
+		}
+		for range parallel {
+			release <- struct{}{}
+		}
+		wg.Wait()
+	}
+	if got := opened.Load(); got > 2*parallel {
+		t.Fatalf("opened %d upstream connections for %d rounds of %d requests; want them reused", got, rounds, parallel)
 	}
 }

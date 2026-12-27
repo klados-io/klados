@@ -1599,6 +1599,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - --leader-elect
+            - --tunnel-image=ghcr.io/klados-io/klados-tunnel:latest
             - --health-probe-bind-address=:8081
           ports:
             - containerPort: 8080

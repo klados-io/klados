@@ -73,9 +73,7 @@ spec:
             {{- if .Values.helperPodDefaults.tolerations }}
             - --helper-tolerations={{ .Values.helperPodDefaults.tolerations | toJson }}
             {{- end }}
-            {{- if .Values.helperPodDefaults.tunnelImage }}
-            - --tunnel-image={{ .Values.helperPodDefaults.tunnelImage }}
-            {{- end }}
+            - --tunnel-image={{ .Values.helperPodDefaults.tunnelImage | default (printf "ghcr.io/klados-io/klados-tunnel:%s" .Chart.AppVersion) }}
           ports:
             - containerPort: 8080
               name: metrics

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/yamux"
+
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
 
@@ -657,5 +659,76 @@ func TestRewriteEnvTrailingDotWildcardAndSkipKeys(t *testing.T) {
 		if out[k] != in[k] {
 			t.Errorf("%s changed to %s", k, out[k])
 		}
+	}
+}
+
+// A dev server closes idle keep-alive connections (Node after 5s). If the close does not reach the
+// cluster side, gateways reuse the dead connection and the next request hangs.
+func TestPipeConnsForwardsCloseAcrossYamuxStream(t *testing.T) {
+	clientSide, serverSide := net.Pipe()
+	client, err := yamux.Client(clientSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server, err := yamux.Server(serverSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	tcpPair := func() (net.Conn, net.Conn) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		dialed, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dialed, accepted
+	}
+	gateway, podConn := tcpPair()
+	defer gateway.Close()
+	laptopConn, devServer := tcpPair()
+	defer devServer.Close()
+
+	podStream, err := server.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	laptopStream, err := client.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go pipeConns(podConn, podStream)
+	go pipeConns(laptopConn, laptopStream)
+
+	// The dev server half-closes after its last byte; the gateway must see that byte, then EOF.
+	if _, err := devServer.Write([]byte("bye")); err != nil {
+		t.Fatal(err)
+	}
+	if err := devServer.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = gateway.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got, err := io.ReadAll(gateway)
+	if err != nil || string(got) != "bye" {
+		t.Fatalf("gateway read %q, err %v; want the last bytes and then EOF", got, err)
+	}
+
+	// The other direction must still work after a half-close.
+	if _, err := gateway.Write([]byte("late")); err != nil {
+		t.Fatal(err)
+	}
+	_ = devServer.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(devServer, buf); err != nil || string(buf) != "late" {
+		t.Fatalf("dev server read %q, err %v; want \"late\"", buf, err)
 	}
 }
