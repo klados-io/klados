@@ -15,12 +15,21 @@ func Install(dir string) error {
 	if err != nil {
 		return err
 	}
-	program, err := os.ReadFile(self)
+	in, err := os.Open(self)
 	if err != nil {
 		return err
 	}
+	defer in.Close()
 	to := filepath.Join(dir, filepath.Base(self))
-	if err := os.WriteFile(to, program, 0o755); err != nil {
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
 		return err
 	}
 	return os.Chmod(to, 0o755) // whatever the umask is
@@ -48,7 +57,7 @@ func Copy(from, to string) error {
 	var dirs []dir
 	err = fs.WalkDir(src.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		// The root directory of an ext4 volume holds a lost+found that only root may read.
-		if name == "lost+found" {
+		if name == "lost+found" && d != nil && d.IsDir() {
 			return fs.SkipDir
 		}
 		if err != nil {
@@ -63,7 +72,20 @@ func Copy(from, to string) error {
 		}
 		switch {
 		case d.IsDir():
-			if err := dst.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			if err := dst.Mkdir(name, 0o700); errors.Is(err, fs.ErrExist) {
+				existing, statErr := dst.Lstat(name)
+				if statErr != nil {
+					return statErr
+				}
+				if !existing.IsDir() {
+					if err := dst.Remove(name); err != nil {
+						return err
+					}
+					if err := dst.Mkdir(name, 0o700); err != nil {
+						return err
+					}
+				}
+			} else if err != nil {
 				return err
 			}
 			dirs = append(dirs, dir{name, info})
@@ -118,17 +140,14 @@ func copyFile(src, dst *os.Root, name string, info fs.FileInfo) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := dst.Chmod(name, info.Mode()); err != nil {
+	if err := dst.Chtimes(name, info.ModTime(), info.ModTime()); err != nil {
 		return err
 	}
-	return dst.Chtimes(name, info.ModTime(), info.ModTime())
+	return dst.Chmod(name, info.Mode())
 }
 
 func removeOld(dst *os.Root, name string) error {
-	if err := dst.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
+	return dst.RemoveAll(name)
 }
 
 func ignoreGone(name string, err error) error {

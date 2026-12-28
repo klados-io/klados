@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -36,8 +37,14 @@ func copyPreviewVolumes(
 	services []previewv1alpha1.ServiceOverride,
 	baselines map[string]*baselineWorkload,
 ) (string, error) {
+	type volumeCopyPlan struct {
+		claimName string
+		source    string
+		volume    string
+		template  *corev1.PodSpec
+	}
 	sources := map[string]string{}
-	var running []string
+	var plans []volumeCopyPlan
 	for _, svc := range services {
 		for _, ov := range mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides) {
 			if ov.Mode != previewv1alpha1.VolumeOverrideEphemeralPVC || ov.PVC == nil || ov.PVC.Data != previewv1alpha1.VolumeDataCopy {
@@ -56,24 +63,28 @@ func copyPreviewVolumes(
 				continue
 			}
 			sources[name] = source
+			plans = append(plans, volumeCopyPlan{claimName: name, source: source, volume: ov.Name, template: template})
+		}
+	}
 
-			claim := &corev1.PersistentVolumeClaim{}
-			if err := c.Get(ctx, types.NamespacedName{Namespace: preview.Spec.BaseNamespace, Name: name}, claim); apierrors.IsNotFound(err) {
-				running = append(running, source) // created a moment ago
-				continue
-			} else if err != nil {
-				return "", err
-			}
-			if claim.Annotations[volumeCopyAnnotation] != volumeCopyPending {
-				continue
-			}
-			done, err := copyVolume(ctx, c, scheme, defaults, preview, template, ov.Name, source, claim)
-			if err != nil {
-				return "", err
-			}
-			if !done {
-				running = append(running, source)
-			}
+	var running []string
+	for _, p := range plans {
+		claim := &corev1.PersistentVolumeClaim{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: preview.Spec.BaseNamespace, Name: p.claimName}, claim); apierrors.IsNotFound(err) {
+			running = append(running, p.source) // created a moment ago
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		if claim.Annotations[volumeCopyAnnotation] != volumeCopyPending {
+			continue
+		}
+		done, err := copyVolume(ctx, c, scheme, defaults, preview, p.template, p.volume, p.source, claim)
+		if err != nil {
+			return "", err
+		}
+		if !done {
+			running = append(running, p.source)
 		}
 	}
 	if len(running) > 0 {
@@ -129,7 +140,7 @@ func buildVolumeCopyJob(name string, preview *previewv1alpha1.PreviewEnvironment
 		RestartPolicy:                corev1.RestartPolicyNever,
 		ServiceAccountName:           template.ServiceAccountName,
 		AutomountServiceAccountToken: &noToken,
-		ImagePullSecrets:             template.ImagePullSecrets,
+		ImagePullSecrets:             slices.Clone(template.ImagePullSecrets),
 		SecurityContext:              template.SecurityContext.DeepCopy(),
 		InitContainers: []corev1.Container{{
 			Name:         "install",
@@ -183,20 +194,43 @@ func claimOfVolume(pod *corev1.PodSpec, volume string) string {
 	return ""
 }
 
-// containerOfVolume returns the image and the user of the first container that mounts a volume.
+// containerOfVolume returns the image and the user of the first container that mounts a volume
+// read-write, falling back to the first read-only mounter or the first container in the pod.
 func containerOfVolume(pod *corev1.PodSpec, volume string) corev1.Container {
 	containers := append(append([]corev1.Container{}, pod.Containers...), pod.InitContainers...)
-	for _, container := range containers {
-		for _, m := range container.VolumeMounts {
+	var readOnly *corev1.Container
+	for i := range containers {
+		for _, m := range containers[i].VolumeMounts {
 			if m.Name != volume {
 				continue
 			}
-			found := corev1.Container{Image: container.Image, ImagePullPolicy: container.ImagePullPolicy}
-			if sc := container.SecurityContext; sc != nil {
-				found.SecurityContext = &corev1.SecurityContext{RunAsUser: sc.RunAsUser, RunAsGroup: sc.RunAsGroup, RunAsNonRoot: sc.RunAsNonRoot}
+			if !m.ReadOnly {
+				return copyContainerIdentity(containers[i])
 			}
-			return found
+			if readOnly == nil {
+				c := copyContainerIdentity(containers[i])
+				readOnly = &c
+			}
 		}
 	}
-	return corev1.Container{Image: containers[0].Image}
+	if readOnly != nil {
+		return *readOnly
+	}
+	if len(containers) > 0 {
+		return copyContainerIdentity(containers[0])
+	}
+	return corev1.Container{}
+}
+
+func copyContainerIdentity(container corev1.Container) corev1.Container {
+	found := corev1.Container{Image: container.Image, ImagePullPolicy: container.ImagePullPolicy}
+	if sc := container.SecurityContext; sc != nil {
+		copied := sc.DeepCopy()
+		found.SecurityContext = &corev1.SecurityContext{
+			RunAsUser:    copied.RunAsUser,
+			RunAsGroup:   copied.RunAsGroup,
+			RunAsNonRoot: copied.RunAsNonRoot,
+		}
+	}
+	return found
 }

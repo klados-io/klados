@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
+	"github.com/klados-io/klados/internal/poddefaults"
 )
 
 func copyOverride(volume, shared string) previewv1alpha1.ServiceOverride {
@@ -147,11 +148,23 @@ func TestCopyPreviewVolumesErrors(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
 			scheme := buildTestScheme(t)
 			c := fake.NewClientBuilder().WithScheme(scheme).Build()
-			_, err := copyPreviewVolumes(context.Background(), c, scheme, nil, round3Preview(), tc.services, tc.baselines)
+			preview := round3Preview()
+			if _, err := preCreatePreviewPVCs(ctx, c, scheme, preview, tc.services); err != nil {
+				t.Fatal(err)
+			}
+			_, err := copyPreviewVolumes(ctx, c, scheme, nil, preview, tc.services, tc.baselines)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+			jobs := &batchv1.JobList{}
+			if err := c.List(ctx, jobs, client.InNamespace(preview.Spec.BaseNamespace)); err != nil {
+				t.Fatal(err)
+			}
+			if len(jobs.Items) != 0 {
+				t.Fatalf("expected no copy Jobs when validation fails, got %d", len(jobs.Items))
 			}
 		})
 	}
@@ -160,5 +173,41 @@ func TestCopyPreviewVolumesErrors(t *testing.T) {
 	mixed[1].VolumeOverrides[0].PVC.Data = ""
 	if err := validateSharedEphemeralPVCs(round3Preview(), mixed); err == nil || !strings.Contains(err.Error(), "same pvc.data") {
 		t.Fatalf("services that share a claim must agree on its data, got %v", err)
+	}
+}
+
+func TestCopyJobPrefersWritableContainerAndClonesPullSecrets(t *testing.T) {
+	sidecarUID, appUID := int64(101), int64(1000)
+	pullSecrets := make([]corev1.LocalObjectReference, 1, 4)
+	pullSecrets[0] = corev1.LocalObjectReference{Name: "app-pull"}
+	template := &corev1.PodSpec{
+		ImagePullSecrets: pullSecrets,
+		Containers: []corev1.Container{
+			{
+				Name: "nginx", Image: "nginx:1", SecurityContext: &corev1.SecurityContext{RunAsUser: &sidecarUID},
+				VolumeMounts: []corev1.VolumeMount{{Name: "uploads", MountPath: "/var/www", ReadOnly: true}},
+			},
+			{
+				Name: "app", Image: "app:1", ImagePullPolicy: corev1.PullAlways,
+				SecurityContext: &corev1.SecurityContext{RunAsUser: &appUID},
+				VolumeMounts:    []corev1.VolumeMount{{Name: "uploads", MountPath: "/data"}},
+			},
+		},
+		Volumes: []corev1.Volume{claimVolume("uploads", "main-uploads")},
+	}
+	defaults := &poddefaults.Config{
+		ImagePullSecrets: []corev1.LocalObjectReference{{Name: "helper-pull"}},
+	}
+
+	job := buildVolumeCopyJob("copy-job", round3Preview(), template, "uploads", "main-uploads", "prev-uploads", defaults)
+	copyCtr := job.Spec.Template.Spec.Containers[0]
+	if copyCtr.Image != "app:1" || copyCtr.ImagePullPolicy != corev1.PullAlways || *copyCtr.SecurityContext.RunAsUser != appUID {
+		t.Fatalf("expected writable app container, got image=%q pullPolicy=%q uid=%v", copyCtr.Image, copyCtr.ImagePullPolicy, copyCtr.SecurityContext.RunAsUser)
+	}
+	if len(job.Spec.Template.Spec.ImagePullSecrets) != 2 {
+		t.Fatalf("expected both app and helper pull secrets, got %+v", job.Spec.Template.Spec.ImagePullSecrets)
+	}
+	if len(template.ImagePullSecrets) != 1 || pullSecrets[:2][1].Name != "" {
+		t.Fatalf("baseline ImagePullSecrets backing array was mutated: %+v", pullSecrets[:2])
 	}
 }

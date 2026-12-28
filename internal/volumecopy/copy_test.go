@@ -71,6 +71,52 @@ func TestCopyReportsUnreadableFiles(t *testing.T) {
 	}
 }
 
+func TestCopyReplacesTypeConflictsOnRetry(t *testing.T) {
+	from, to := t.TempDir(), t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// First run: "flip" is a file and "flop" is a non-empty directory.
+	must(os.WriteFile(filepath.Join(from, "flip"), []byte("file"), 0o644))
+	must(os.MkdirAll(filepath.Join(from, "flop", "sub"), 0o755))
+	must(os.WriteFile(filepath.Join(from, "flop", "sub", "item"), []byte("v1"), 0o644))
+	must(Copy(from, to))
+
+	// Baseline swaps both types before a retry.
+	must(os.Remove(filepath.Join(from, "flip")))
+	must(os.MkdirAll(filepath.Join(from, "flip"), 0o755))
+	must(os.WriteFile(filepath.Join(from, "flip", "child"), []byte("dir"), 0o644))
+	must(os.RemoveAll(filepath.Join(from, "flop")))
+	must(os.WriteFile(filepath.Join(from, "flop"), []byte("now-file"), 0o644))
+
+	must(Copy(from, to))
+
+	if got, err := os.ReadFile(filepath.Join(to, "flip", "child")); err != nil || string(got) != "dir" {
+		t.Fatalf("expected file replaced by dir: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(to, "flop")); err != nil || string(got) != "now-file" {
+		t.Fatalf("expected dir replaced by file: %q, %v", got, err)
+	}
+}
+
+func TestCopyNonDirLostAndFoundDoesNotSkipSiblings(t *testing.T) {
+	from, to := t.TempDir(), t.TempDir()
+	for name, body := range map[string]string{"lost+found": "file", "zzz": "keep"} {
+		if err := os.WriteFile(filepath.Join(from, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Copy(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(to, "zzz")); err != nil || string(got) != "keep" {
+		t.Fatalf("sibling after non-dir lost+found must be copied: %q, %v", got, err)
+	}
+}
+
 func TestInstall(t *testing.T) {
 	dir := t.TempDir()
 	if err := Install(dir); err != nil {
