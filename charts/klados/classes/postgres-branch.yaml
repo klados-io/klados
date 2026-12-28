@@ -110,11 +110,22 @@ spec:
           rec record;
         BEGIN
           FOR rec IN
-            SELECT nspname FROM pg_namespace
+            SELECT oid, nspname FROM pg_namespace
             WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
           LOOP
-            EXECUTE format('ALTER SCHEMA %I OWNER TO %I', rec.nspname, target_role);
-            EXECUTE format('GRANT ALL ON SCHEMA %I TO %I', rec.nspname, target_role);
+            -- TimescaleDB writes its catalog as the owner of its schemas.
+            IF NOT EXISTS (
+              SELECT 1
+              FROM pg_depend d
+              WHERE d.classid = 'pg_namespace'::regclass
+                AND d.objid = rec.oid
+                AND d.deptype = 'e'
+            ) THEN
+              EXECUTE format('ALTER SCHEMA %I OWNER TO %I', rec.nspname, target_role);
+              EXECUTE format('GRANT ALL ON SCHEMA %I TO %I', rec.nspname, target_role);
+            ELSE
+              EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', rec.nspname, target_role);
+            END IF;
           END LOOP;
 
           FOR rec IN
@@ -138,6 +149,13 @@ spec:
                 FROM pg_depend d
                 WHERE d.classid = 'pg_class'::regclass
                   AND d.objid = c.oid
+                  AND d.deptype = 'e'
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_namespace'::regclass
+                  AND d.objid = n.oid
                   AND d.deptype = 'e'
               )
           LOOP
@@ -164,6 +182,13 @@ spec:
                   AND d.objid = p.oid
                   AND d.deptype = 'e'
               )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_namespace'::regclass
+                  AND d.objid = n.oid
+                  AND d.deptype = 'e'
+              )
           LOOP
             IF rec.prokind = 'p' THEN
               EXECUTE format('ALTER PROCEDURE %I.%I(%s) OWNER TO %I', rec.nspname, rec.proname, rec.args, target_role);
@@ -183,6 +208,13 @@ spec:
                 FROM pg_depend d
                 WHERE d.classid = 'pg_type'::regclass
                   AND d.objid = t.oid
+                  AND d.deptype = 'e'
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_namespace'::regclass
+                  AND d.objid = n.oid
                   AND d.deptype = 'e'
               )
           LOOP

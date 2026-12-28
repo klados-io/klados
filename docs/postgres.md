@@ -154,9 +154,9 @@ A branch has every row of its template, and the preview acts on them as if they 
 
 When a preview starts, a Job does three things:
 
-1. It checks that the template exists and that nothing is connected to it. With `terminateConnections: "true"` it disconnects the others first.
+1. It checks that the template exists and that nothing is connected to it. With `terminateConnections: "true"` it disconnects the others first. If the template uses TimescaleDB, set `timescaledb.max_background_workers=0` on the server so its background workers don't stay connected to the template.
 2. It creates a user with a random password and without special rights, so the preview never sees the admin password.
-3. It copies the database and makes the user the owner of everything in it, so migrations such as `ALTER TABLE` work.
+3. It copies the database and makes the user the owner of everything in it except what belongs to an extension, so migrations such as `ALTER TABLE` work.
 
 Another Job drops the database and the user when the preview is deleted.
 
