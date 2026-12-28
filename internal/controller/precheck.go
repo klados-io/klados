@@ -45,7 +45,11 @@ func Precheck(ctx context.Context, c client.Client, preview *previewv1alpha1.Pre
 	if len(resolved.Services) == 0 {
 		return skipped, fmt.Errorf("InvalidSpec: at least one service must be specified via spec.targetService or spec.services")
 	}
-	if resolved.Hooks != nil && !hasIsolatedPreviewPostgres(resolved.Postgres) {
+	ownDatabases, err := ownsItsDatabases(ctx, c, resolved.Resources)
+	if err != nil {
+		return skipped, fmt.Errorf("InvalidSpec: %w", err)
+	}
+	if resolved.Hooks != nil && !ownDatabases {
 		for _, list := range [][]previewv1alpha1.HookJobSpec{resolved.Hooks.PreProvision, resolved.Hooks.PostReady} {
 			for _, h := range list {
 				if h.FromManifest {

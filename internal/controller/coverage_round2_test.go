@@ -13,7 +13,6 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -25,7 +24,6 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
-	"github.com/klados-io/klados/internal/redis"
 )
 
 func TestWorkloadAndRoutingAndProfile_RemainingBehavioralBranches(t *testing.T) {
@@ -152,7 +150,7 @@ func TestWorkloadAndRoutingAndProfile_RemainingBehavioralBranches(t *testing.T) 
 	}
 }
 
-func TestReconciler_ErrorPathsConflictsStalePGAndTeardown(t *testing.T) {
+func TestReconciler_ErrorPathsConflictsAndTeardown(t *testing.T) {
 	ctx := context.Background()
 	scheme := buildTestScheme(t)
 	ns := "staging"
@@ -174,121 +172,7 @@ func TestReconciler_ErrorPathsConflictsStalePGAndTeardown(t *testing.T) {
 		Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "api"}, Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(8080)}}},
 	}
 
-	// 1) Stale Postgres DB teardown in progress -> requeues with CleaningUpStale
-	stalePGPreview := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "pr-stale-pg",
-			Namespace:   ns,
-			Finalizers:  []string{FinalizerName},
-			Annotations: map[string]string{AnnotationHeaderToken: "tok1"},
-		},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: ns,
-			TargetService: "api",
-			Image:         "ghcr.io/org/api:pr",
-		},
-		Status: previewv1alpha1.PreviewEnvironmentStatus{
-			PostgresDatabases: []previewv1alpha1.PostgresDatabaseStatus{
-				{Name: "old", Mode: previewv1alpha1.PostgresModeReflink, ClusterRef: "pg", Database: "prev_old", Role: "prev_role_old", Ready: true},
-			},
-		},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}).
-		WithObjects(baseDeploy, baseSvc, stalePGPreview).Build()
-	rec := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(20)}
-
-	res, err := rec.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "pr-stale-pg"}})
-	if err != nil || res.RequeueAfter == 0 {
-		t.Fatalf("expected requeue while tearing down stale reflink DB, got res=%+v err=%v", res, err)
-	}
-
-	// 2) Reconcile with scoped per-service Postgres DB + CopyMethod="copy" emits SlowPostgresCopy event
-	enabled := true
-	pgPreview := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "pr-scoped-pg",
-			Namespace:   ns,
-			Finalizers:  []string{FinalizerName},
-			Annotations: map[string]string{AnnotationHeaderToken: "tok2"},
-		},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: ns,
-			TargetService: "api",
-			Image:         "ghcr.io/org/api:pr",
-			Postgres: &previewv1alpha1.PostgresSpec{
-				Enabled: &enabled,
-				Databases: []previewv1alpha1.PostgresDatabaseSpec{
-					{Name: "", Mode: previewv1alpha1.PostgresModeReflink, ClusterRef: "pg", Services: []string{"api"}},
-				},
-			},
-		},
-		Status: previewv1alpha1.PreviewEnvironmentStatus{
-			PostgresDatabases: []previewv1alpha1.PostgresDatabaseStatus{
-				{Name: "db", Mode: previewv1alpha1.PostgresModeReflink, ClusterRef: "pg", Database: "prev_pr_scoped_pg", Ready: true},
-			},
-		},
-	}
-	roleSec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "pg-role-pr-scoped-pg",
-			Namespace: ns,
-			Labels:    previewManagedLabels("pr-scoped-pg", "postgres"),
-		},
-		Data: map[string][]byte{"username": []byte("prev_role_pr_scoped_pg"), "password": []byte("pw")},
-	}
-	createJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: "pg-create-pr-scoped-pg", Namespace: ns},
-		Status:     batchv1.JobStatus{Succeeded: 1},
-	}
-	cnpgCluster := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "postgresql.cnpg.io/v1",
-			"kind":       "Cluster",
-			"metadata":   map[string]any{"name": "pg", "namespace": ns},
-			"spec":       map[string]any{"instances": int64(1)},
-		},
-	}
-	c2 := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}).
-		WithObjects(baseDeploy, baseSvc, pgPreview, roleSec, createJob, cnpgCluster).Build()
-	recorder2 := record.NewFakeRecorder(20)
-	rec2 := &PreviewEnvironmentReconciler{Client: c2, Scheme: scheme, Recorder: recorder2}
-	if _, err := rec2.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "pr-scoped-pg"}}); err != nil {
-		t.Fatalf("scoped PG reconcile failed: %v", err)
-	}
-	// Verify per-service secret key scoping and SlowPostgresCopy warning event
-	prevSec := &corev1.Secret{}
-	if err := c2.Get(ctx, types.NamespacedName{Namespace: ns, Name: pgPreview.SecretName()}, prevSec); err != nil {
-		t.Fatalf("expected preview Secret created: %v", err)
-	}
-	if prevSec.StringData["db__DATABASE_URL"] == "" && len(prevSec.Data["db__DATABASE_URL"]) == 0 {
-		t.Fatalf("expected scoped secret key db__DATABASE_URL, got stringData=%v data=%v", prevSec.StringData, prevSec.Data)
-	}
-	prevDep := &appsv1.Deployment{}
-	if err := c2.Get(ctx, types.NamespacedName{Namespace: ns, Name: "api-pr-scoped-pg"}, prevDep); err != nil {
-		t.Fatalf("expected preview Deployment created: %v", err)
-	}
-	foundScopedEnv := false
-	for _, ev := range prevDep.Spec.Template.Spec.Containers[0].Env {
-		if ev.Name == "DATABASE_URL" && ev.ValueFrom != nil && ev.ValueFrom.SecretKeyRef != nil && ev.ValueFrom.SecretKeyRef.Key == "db__DATABASE_URL" {
-			foundScopedEnv = true
-		}
-	}
-	if !foundScopedEnv {
-		t.Fatalf("expected DATABASE_URL mapped to scoped key db__DATABASE_URL, got env=%+v", prevDep.Spec.Template.Spec.Containers[0].Env)
-	}
-	foundSlowEvent := false
-	for len(recorder2.Events) > 0 {
-		if strings.Contains(<-recorder2.Events, "SlowPostgresCopy") {
-			foundSlowEvent = true
-		}
-	}
-	if !foundSlowEvent {
-		t.Fatalf("expected SlowPostgresCopy warning event when CNPG cluster lacks file_copy_method=clone")
-	}
-
-	// 3) reconcileDelete: postTeardown hook failure (ContinueOnFailure=false), Redis warning, and PG teardown in progress
+	// 1) reconcileDelete: postTeardown hook failure (ContinueOnFailure=false)
 	delNow := metav1.NewTime(time.Now().UTC().Add(-10 * time.Minute))
 	deletingPrev := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -306,16 +190,6 @@ func TestReconciler_ErrorPathsConflictsStalePGAndTeardown(t *testing.T) {
 					{Name: "cleanup", Image: "img:h"},
 				},
 			},
-			Postgres: &previewv1alpha1.PostgresSpec{
-				Enabled:    &enabled,
-				Mode:       previewv1alpha1.PostgresModeReflink,
-				ClusterRef: "pg",
-			},
-			Redis: &previewv1alpha1.RedisSpec{
-				Enabled:    &enabled,
-				Mode:       previewv1alpha1.RedisModeLogicalDB,
-				ServiceRef: "shared-redis",
-			},
 		},
 	}
 	failedPostJob := &batchv1.Job{
@@ -330,28 +204,7 @@ func TestReconciler_ErrorPathsConflictsStalePGAndTeardown(t *testing.T) {
 		t.Fatalf("expected postTeardown hook failure error, got %v", err)
 	}
 
-	// Succeed the post hook, add a Redis lease + failing flusher past timeout -> warning recorded + PG drop job requeue!
-	curJob := &batchv1.Job{}
-	_ = cDel.Get(ctx, types.NamespacedName{Namespace: ns, Name: failedPostJob.Name}, curJob)
-	curJob.Status.Conditions = nil
-	curJob.Status.Succeeded = 1
-	if err := cDel.Status().Update(ctx, curJob); err != nil {
-		t.Fatalf("update post hook job: %v", err)
-	}
-	_ = cDel.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: redis.LeaseConfigMapName, Namespace: ns},
-		Data:       map[string]string{"1": ns + "/pr-del"},
-	})
-	recDel.RedisAllocator = &redis.Allocator{
-		Flusher:         &errFlusher{err: errors.New("redis down")},
-		TeardownTimeout: time.Minute,
-	}
-	resDel, err := recDel.reconcileDelete(ctx, deletingPrev.DeepCopy())
-	if err != nil || resDel.RequeueAfter == 0 {
-		t.Fatalf("expected requeue for PG drop job with Redis warning, got res=%+v err=%v", resDel, err)
-	}
-
-	// 4) Conflict & error injection via controller-runtime interceptor (verifies conflict requeues on Deployment/Service/Secret)
+	// 2) Conflict & error injection via controller-runtime interceptor (verifies conflict requeues on Deployment/Service/Secret)
 	conflictErr := apierrors.NewConflict(schema.GroupResource{Group: "apps", Resource: "deployments"}, "api-pr-c", errors.New("conflict"))
 	cConflict := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}).
@@ -397,7 +250,3 @@ func TestReconciler_ErrorPathsConflictsStalePGAndTeardown(t *testing.T) {
 		t.Fatalf("expected Failed phase with boom message, got %+v", failedCur.Status)
 	}
 }
-
-type errFlusher struct{ err error }
-
-func (e *errFlusher) FlushDB(_ context.Context, _ string, _ int32) error { return e.err }

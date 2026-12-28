@@ -9,17 +9,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// Config holds operator-wide defaults applied to helper pods (Postgres SQL jobs,
-// ephemeral Redis pods, and lifecycle hook Jobs) for tainted nodes and air-gapped registries.
+// Config holds operator-wide defaults applied to helper pods (the pods of ResourceClasses
+// and lifecycle hook Jobs) for tainted nodes and air-gapped registries.
 type Config struct {
 	ImagePullSecrets []corev1.LocalObjectReference
 	NodeSelector     map[string]string
 	Tolerations      []corev1.Toleration
-	PostgresImage    string
-	RedisImage       string
 	TunnelImage      string
-	PostgresUID      *int64
-	RedisUID         *int64
 }
 
 // Apply merges configured pod defaults onto a target PodSpec without clobbering existing fields.
@@ -56,8 +52,8 @@ func (c *Config) Apply(spec *corev1.PodSpec) {
 	}
 }
 
-// ApplyHelperSecurityDefaults hardens operator-spawned helper pods (Postgres SQL jobs,
-// ephemeral Postgres, ephemeral Redis, and hook Jobs) with seccomp RuntimeDefault,
+// ApplyHelperSecurityDefaults hardens operator-spawned helper pods (the pods of
+// ResourceClasses and hook Jobs) with seccomp RuntimeDefault,
 // dropped Linux capabilities, no privilege escalation, and disabled ServiceAccount token
 // automounting unless the pod explicitly specifies a ServiceAccountName.
 func ApplyHelperSecurityDefaults(spec *corev1.PodSpec) {
@@ -96,62 +92,6 @@ func ApplyHelperSecurityDefaults(spec *corev1.PodSpec) {
 	}
 	harden(spec.Containers)
 	harden(spec.InitContainers)
-}
-
-// EffectivePostgresImage resolves the Postgres CLI helper image from config, KLADOS_POSTGRES_IMAGE,
-// deprecated PREVIEW_OP_POSTGRES_IMAGE, or the provided fallback.
-func (c *Config) EffectivePostgresImage(fallback string) string {
-	if c != nil && c.PostgresImage != "" {
-		return c.PostgresImage
-	}
-	if envImg := os.Getenv("KLADOS_POSTGRES_IMAGE"); envImg != "" {
-		return envImg
-	}
-	if envImg := os.Getenv("PREVIEW_OP_POSTGRES_IMAGE"); envImg != "" {
-		return envImg
-	}
-	return fallback
-}
-
-// EffectivePostgresUID returns the non-root UID/GID for Postgres helper pods (P17).
-// Uses an explicit override when configured, otherwise auto-detects: 70 for Alpine,
-// 26 for CloudNativePG images, and 999 for Debian/other official Postgres images.
-func (c *Config) EffectivePostgresUID(image string) int64 {
-	if c != nil && c.PostgresUID != nil && *c.PostgresUID > 0 {
-		return *c.PostgresUID
-	}
-	lower := strings.ToLower(image)
-	switch {
-	case strings.Contains(lower, "alpine"):
-		return 70
-	case strings.Contains(lower, "cloudnative-pg"):
-		return 26
-	default:
-		return 999
-	}
-}
-
-// EffectiveRedisUID returns the non-root UID/GID for ephemeral Redis pods (default 999) (P17).
-func (c *Config) EffectiveRedisUID() int64 {
-	if c != nil && c.RedisUID != nil && *c.RedisUID > 0 {
-		return *c.RedisUID
-	}
-	return 999
-}
-
-// EffectiveRedisImage resolves the ephemeral Redis image from spec override, config,
-// KLADOS_REDIS_IMAGE, or the provided fallback.
-func (c *Config) EffectiveRedisImage(specImage, fallback string) string {
-	if specImage != "" {
-		return specImage
-	}
-	if c != nil && c.RedisImage != "" {
-		return c.RedisImage
-	}
-	if envImg := os.Getenv("KLADOS_REDIS_IMAGE"); envImg != "" {
-		return envImg
-	}
-	return fallback
 }
 
 // EffectiveTunnelImage resolves the operator-controlled klados-tunnel image from config,

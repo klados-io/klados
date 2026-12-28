@@ -149,6 +149,11 @@ install_operator() {
 
   log "Applying klados-operator manifest (${URL})..."
   kubectl apply -f "$URL"
+  # Versions before ResourceClass have no classes.yaml.
+  if kubectl get crd resourceclasses.klados.io >/dev/null 2>&1; then
+    kubectl wait --for=condition=Established crd/resourceclasses.klados.io --timeout=60s
+    kubectl apply -f "${URL%install.yaml}classes.yaml"
+  fi
 
   log "Waiting for klados-controller-manager rollout in namespace klados-system..."
   kubectl -n klados-system rollout status deployment/klados-controller-manager --timeout=120s
@@ -188,4 +193,5 @@ fi
 if [ "$INSTALL_CLI" -eq 1 ] && [ "$INSTALL_OPERATOR" -eq 0 ]; then
   printf "\nNext step — install the operator in your cluster:\n"
   printf "  kubectl apply -f https://klados.io/install.yaml\n"
+  printf "  kubectl apply -f https://klados.io/classes.yaml\n"
 fi

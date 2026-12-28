@@ -10,6 +10,7 @@ cat > "${OUT_FILE}" <<EOF
 # Klados Kubernetes Operator — Single-File Cluster Installer
 # Generated from config/crd/*.yaml
 # Usage: kubectl apply -f https://klados.io/install.yaml
+#        kubectl apply -f https://klados.io/classes.yaml
 ---
 apiVersion: v1
 kind: Namespace
@@ -51,7 +52,7 @@ rules:
     resources: ["previewenvironments/status", "previewenvironments/finalizers"]
     verbs: ["get", "update", "patch"]
   - apiGroups: ["klados.io"]
-    resources: ["serviceprofiles", "kladospolicies", "kladosclusterpolicies"]
+    resources: ["serviceprofiles", "kladospolicies", "kladosclusterpolicies", "resourceclasses"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "controllerrevisions"]
@@ -189,4 +190,14 @@ spec:
               drop: ["ALL"]
 EOF
 
-echo "Generated ${OUT_FILE} (image: ${IMAGE})"
+# The classes are a file of their own: kubectl cannot create a CRD and its objects in one go.
+CLASSES_FILE="$(dirname "${OUT_FILE}")/classes.yaml"
+{
+  echo "# Klados resource classes. Generated from config/classes/*.yaml"
+  for class in "${ROOT_DIR}"/config/classes/*.yaml; do
+    echo "---"
+    cat "${class}"
+  done
+} > "${CLASSES_FILE}"
+
+echo "Generated ${OUT_FILE} (image: ${IMAGE}) and ${CLASSES_FILE}"

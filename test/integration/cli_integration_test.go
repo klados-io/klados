@@ -47,7 +47,7 @@ func TestIntegration_CLIEndToEndAgainstRealAPIServer(t *testing.T) {
 		t.Fatalf("klados version --json failed: out=%q err=%v", out, err)
 	}
 
-	// 2) klados up --wait --json (concurrently mark preview + ephemeral redis deployments Ready)
+	// 2) klados up --wait --json (concurrently mark preview + Redis deployments Ready)
 	readyDone := make(chan struct{})
 	go func() {
 		defer close(readyDone)
@@ -69,7 +69,7 @@ func TestIntegration_CLIEndToEndAgainstRealAPIServer(t *testing.T) {
 			}
 			if !markedRedis {
 				d := &appsv1.Deployment{}
-				if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "redis-prev-cli-pr"}, d); err == nil {
+				if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "cache-cli-pr"}, d); err == nil {
 					d.Status.Replicas = 1
 					d.Status.UpdatedReplicas = 1
 					d.Status.ReadyReplicas = 1
@@ -93,7 +93,7 @@ func TestIntegration_CLIEndToEndAgainstRealAPIServer(t *testing.T) {
 		"--image", "ghcr.io/org/api:cli-v1",
 		"--http-route", "api-route",
 		"--base-domain", "staging.example.com",
-		"--redis-mode", "ephemeral",
+		"--resource", "cache=redis",
 		"--env", "FOO=bar",
 		"--unset-env", "OLD_FLAG",
 		"--ttl", "4h",
@@ -108,7 +108,7 @@ func TestIntegration_CLIEndToEndAgainstRealAPIServer(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &upSummary); err != nil {
 		t.Fatalf("unmarshal klados up json: %v (raw=%q)", err, out)
 	}
-	if upSummary.Phase != previewv1alpha1.PhaseReady || upSummary.RedisService == "" {
+	if upSummary.Phase != previewv1alpha1.PhaseReady || len(upSummary.Resources) != 1 || !upSummary.Resources[0].Ready {
 		t.Fatalf("unexpected up summary: %+v", upSummary)
 	}
 
@@ -117,7 +117,7 @@ func TestIntegration_CLIEndToEndAgainstRealAPIServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("klados status failed: %v", err)
 	}
-	for _, want := range []string{"Preview:", "Phase:", "Ready", "URL:", "Header:", "Curl:", "Redis:", "Expires:"} {
+	for _, want := range []string{"Preview:", "Phase:", "Ready", "URL:", "Header:", "Curl:", "cache (redis) ready=true", "Expires:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("klados status output missing %q:\n%s", want, out)
 		}
@@ -138,8 +138,6 @@ func TestIntegration_CLIEndToEndAgainstRealAPIServer(t *testing.T) {
 		"--unified-subdomain",
 		"--baggage",
 		"--base-domain", "staging.example.com",
-		"--no-pg",
-		"--no-redis",
 	)
 	if err != nil {
 		t.Fatalf("klados up multi-service failed: out=%q err=%v", out, err)

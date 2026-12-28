@@ -2,7 +2,7 @@
 
 `klados dev` gives you sub-second local hot reload against a real, isolated Klados preview environment—**no Docker builds, no registry pushes, no privileged pods, no `LD_PRELOAD` or macOS SIP patching, and no `sudo` VPN daemons**.
 
-It is designed for **mixed-workload monorepos** (Node/TypeScript frontends and APIs, Go/Python/Rust services, background workers, and Linux-only services) sharing one isolated preview database, ephemeral Redis, `ephemeralServices`, and shareable preview URL (`https://<preview>.<proxyBaseDomain>`).
+It is designed for **mixed-workload monorepos** (Node/TypeScript frontends and APIs, Go/Python/Rust services, background workers, and Linux-only services) sharing one isolated preview database, the other [resources](resources.md) of the preview, and one shareable preview URL (`https://<preview>.<proxyBaseDomain>`).
 
 ---
 
@@ -25,7 +25,7 @@ flowchart LR
 
     CLI -->|"reverse TCP + reload-grace retry"| LocalApp["Local Process / IDE<br/>(pnpm dev / air / dlv)"]
     LocalApp -->|"rewritten env -> 127.0.0.1:543xx"| CLI
-    TunnelPod -->|"forward dial inside cluster netns"| PrevDB["Preview Postgres & Ephemeral Redis"]
+    TunnelPod -->|"forward dial inside cluster netns"| PrevDB["Resources of the preview (Postgres, Redis, ...)"]
     TunnelPod -->|"forward dial inside cluster netns"| Siblings["Baseline & Preview Services"]
 ```
 
@@ -41,12 +41,11 @@ routing:
   mode: proxy
   proxyDomain: preview.example.com
   baggage: true
-postgres:
-  cluster: main-pg
-  mode: ephemeral-schema
-  copyMode: schema
-redis:
-  mode: ephemeral
+resources:
+  - name: db
+    class: postgres
+  - name: cache
+    class: redis
 
 services:
   web:
@@ -151,7 +150,7 @@ Pass `--replace` to overwrite `spec.services` instead, or `--down` to delete the
 
 ## Environment variable rewriting, mounted configs & local proxy
 
-In `tunnel` mode, `klados dev` pulls the **exact resolved environment** from the preview pod (including CNPG Postgres credentials, ephemeral Redis auth, `ephemeralServices`, `secretOverrides`, `preProvision` hook outputs, and locked `ServiceProfile` overrides) and automatically:
+In `tunnel` mode, `klados dev` pulls the **exact resolved environment** from the preview pod (including the variables of its resources, `secretOverrides`, `preProvision` hook outputs, and locked `ServiceProfile` overrides) and automatically:
 
 1. **Rewrites cluster-internal URLs** (`postgres://`, `postgresql://`, `redis://`, `rediss://`, `http://`, `https://`, `amqp://`, `mongodb://`, `nats://`, `kafka://`, `grpc://`) pointing at single-label service names or `*.svc` / `*.svc.cluster.local` to deduplicated local `127.0.0.1:<port>` forwarders backed by `klados-tunnel`. External internet URLs (such as `https://api.stripe.com`) and wildcard hosts (`https://*:443`) are never touched. List a variable in `skipEnvRewrite` to pass it through unchanged.
 2. **Rewrites split host/port variables** (`DB_HOST`/`DB_PORT`, `PGHOST`/`PGPORT`, `REDIS_HOST`/`REDIS_PORT`, etc.) and comma-separated broker lists (`KAFKA_BROKERS`).

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -84,7 +85,6 @@ func TestParseSwapSpec_AllOptionsAndErrors(t *testing.T) {
 }
 
 func TestPrintSummaryAndSummarize_AllVariants(t *testing.T) {
-	dbIdx := int32(5)
 	p := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "p1", Namespace: "staging"},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
@@ -101,12 +101,11 @@ func TestPrintSummaryAndSummarize_AllVariants(t *testing.T) {
 				{TargetService: "api", Image: "img:1", Ready: true, PreviewURL: "https://api.p1.local", MeshRouteName: "api-mesh", Message: "ok"},
 				{TargetService: "web", Image: "img:2", Ready: true},
 			},
-			PostgresDatabases: []previewv1alpha1.PostgresDatabaseStatus{
-				{Name: "main", ClusterRef: "pg1", Database: "prev_main", Role: "r1", CopyMethod: "clone", Ready: true},
-				{Name: "audit", ClusterRef: "pg2", Database: "prev_audit", Role: "r2", CopyMethod: "copy", Ready: true},
+			Resources: []previewv1alpha1.ResourceStatus{
+				{Name: "main", Type: "postgres", Ready: true},
+				{Name: "bus", Type: "StatefulSet/kafka", Message: "waiting for StatefulSet bus-p1"},
 			},
-			RedisDbIndex: &dbIdx,
-			ExpiresAt:    "2026-12-26T00:00:00Z",
+			ExpiresAt: "2026-12-26T00:00:00Z",
 		},
 	}
 
@@ -119,22 +118,10 @@ func TestPrintSummaryAndSummarize_AllVariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := buf.String()
-	for _, want := range []string{"Services:", "mesh=api-mesh", "-> https://api.p1.local", "(ok)", "Postgres:", "main (pg1/prev_main)", "Redis DB:  5"} {
+	for _, want := range []string{"Services:", "mesh=api-mesh", "-> https://api.p1.local", "(ok)", "main (postgres) ready=true\n", "bus (StatefulSet/kafka) ready=false (waiting for StatefulSet bus-p1)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in summary:\n%s", want, out)
 		}
-	}
-
-	// Single PG with copyMethod and without copyMethod
-	buf.Reset()
-	_ = printSummary(&buf, PreviewSummary{Name: "s1", Namespace: "ns", Phase: previewv1alpha1.PhaseReady, PostgresDatabase: "db1", PostgresCopyMethod: "clone"}, false)
-	if !strings.Contains(buf.String(), "Postgres:  db1 (clone)") {
-		t.Errorf("unexpected single-pg with copyMethod:\n%s", buf.String())
-	}
-	buf.Reset()
-	_ = printSummary(&buf, PreviewSummary{Name: "s2", Namespace: "ns", Phase: previewv1alpha1.PhaseReady, PostgresDatabase: "db2"}, false)
-	if !strings.Contains(buf.String(), "Postgres:  db2\n") {
-		t.Errorf("unexpected single-pg without copyMethod:\n%s", buf.String())
 	}
 }
 
@@ -183,7 +170,6 @@ func TestUpsertAndWaitForReady_UpdatesFailuresAndTimeouts(t *testing.T) {
 }
 
 func TestCLICommands_LogsStreamingFlagsAndErrorsWithMockAPIServer(t *testing.T) {
-	dbIdx := int32(4)
 	previewObj := previewv1alpha1.PreviewEnvironment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "klados.io/v1alpha1", Kind: "PreviewEnvironment"},
 		ObjectMeta: metav1.ObjectMeta{Name: "pr-log", Namespace: "staging"},
@@ -195,9 +181,8 @@ func TestCLICommands_LogsStreamingFlagsAndErrorsWithMockAPIServer(t *testing.T) 
 			},
 		},
 		Status: previewv1alpha1.PreviewEnvironmentStatus{
-			Phase:            previewv1alpha1.PhaseReady,
-			PostgresDatabase: "prev_db",
-			RedisDbIndex:     &dbIdx,
+			Phase:     previewv1alpha1.PhaseReady,
+			Resources: []previewv1alpha1.ResourceStatus{{Name: "db"}, {Name: "cache"}},
 		},
 	}
 
@@ -287,27 +272,31 @@ func TestCLICommands_LogsStreamingFlagsAndErrorsWithMockAPIServer(t *testing.T) 
 		t.Fatalf("logs --all failed: out=%q errOut=%q err=%v", out, errOut, err)
 	}
 
-	// list table with PG_DB and RedisDbIndex
 	out, _, err = run("--kubeconfig", kc, "--namespace", "staging", "list")
-	if err != nil || !strings.Contains(out, "prev_db") || !strings.Contains(out, "4") {
+	if err != nil || !strings.Contains(out, "db,cache") {
 		t.Fatalf("list table failed: out=%q err=%v", out, err)
 	}
 
-	// up with --pg-cluster, --redis-service, --random-header, --proxy-domain, --rewrite-service-urls
+	// up with --resource, --no-resource, --random-header, --proxy-domain, --rewrite-service-urls
 	out, _, err = run("--kubeconfig", kc, "--namespace", "staging", "up", "pr-flags",
 		"--service", "api", "--image", "img:1",
-		"--pg-cluster", "app-pg", "--pg-mode", "pg18-reflink",
-		"--redis-service", "shared-redis", "--redis-env-extra", "CACHE_URL",
+		"--resource", "db=postgres,version=17,env.DATABASE_URL=url,env.DB_HOST=host,service=api",
+		"--resource", "bus=StatefulSet/kafka,data=snapshot", "--no-resource", "cache",
 		"--random-header", "--proxy-domain", "prev.local", "--rewrite-service-urls",
 	)
 	if err != nil || !strings.Contains(out, "pr-flags") {
-		t.Fatalf("up with pg/redis flags failed: out=%q err=%v", out, err)
+		t.Fatalf("up with resource flags failed: out=%q err=%v", out, err)
 	}
 	createdMu.Lock()
 	posted := lastCreated
 	createdMu.Unlock()
-	if posted == nil || posted.Spec.Postgres == nil || posted.Spec.Postgres.ClusterRef != "app-pg" ||
-		posted.Spec.Redis == nil || posted.Spec.Redis.ServiceRef != "shared-redis" || len(posted.Spec.Redis.EnvVarNames) != 1 || posted.Spec.Redis.EnvVarNames[0] != "CACHE_URL" ||
+	off := false
+	wantResources := []previewv1alpha1.ResourceSpec{
+		{Name: "db", Class: "postgres", Params: map[string]string{"version": "17"}, Env: map[string]string{"DATABASE_URL": "url", "DB_HOST": "host"}, Services: []string{"api"}},
+		{Name: "bus", From: &previewv1alpha1.ResourceSource{Kind: "StatefulSet", Name: "kafka"}, Data: previewv1alpha1.ResourceDataSnapshot},
+		{Name: "cache", Enabled: &off},
+	}
+	if posted == nil || !reflect.DeepEqual(posted.Spec.Resources, wantResources) ||
 		posted.Spec.Routing == nil || posted.Spec.Routing.ProxyBaseDomain != "prev.local" || !posted.Spec.Routing.RewriteServiceURLs ||
 		posted.Spec.Routing.RandomHeaderValue == nil || !*posted.Spec.Routing.RandomHeaderValue {
 		t.Fatalf("posted PreviewEnvironmentSpec did not reflect CLI flags: %+v", posted)
@@ -326,7 +315,12 @@ func TestCLICommands_LogsStreamingFlagsAndErrorsWithMockAPIServer(t *testing.T) 
 	if _, _, err := run("--kubeconfig", kc, "up", "bad3", "--service", "api", "--image", "img:1", "--env", "NOEQUALS"); err == nil {
 		t.Fatal("expected error on bad --env")
 	}
-	if out, _, err := run("--kubeconfig", kc, "up", "pr-inherit", "--service", "core", "--no-pg", "--no-redis"); err != nil || !strings.Contains(out, "pr-inherit") {
+	for _, bad := range []string{"db=", "=postgres", "db=postgres,version"} {
+		if _, _, err := run("--kubeconfig", kc, "up", "bad4", "--service", "api", "--resource", bad); err == nil || !strings.Contains(err.Error(), "invalid --resource") {
+			t.Fatalf("--resource %s: err = %v", bad, err)
+		}
+	}
+	if out, _, err := run("--kubeconfig", kc, "up", "pr-inherit", "--service", "core"); err != nil || !strings.Contains(out, "pr-inherit") {
 		t.Fatalf("expected --service without --image to inherit baseline image: out=%q err=%v", out, err)
 	}
 
@@ -362,7 +356,7 @@ func TestSummaryExplainsWhyAPreviewIsNotReady(t *testing.T) {
 		Name: "pr-1", Namespace: "staging", Phase: previewv1alpha1.PhaseFailed, TargetService: "api",
 		Services: []previewv1alpha1.ServiceStatus{{TargetService: "api", Message: "pod api-1 container app: CrashLoopBackOff"}},
 		Conditions: []previewv1alpha1.PreviewCondition{
-			{Type: "PostgresReady", Status: "True", Message: "Provisioned 1 Postgres database(s)"},
+			{Type: "ResourcesReady", Status: "True", Message: "Provisioned 1 resource(s)"},
 			{Type: "WorkloadReady", Status: "False", Reason: "PodIssue", Message: "crash details"},
 			{Type: "Ready", Status: "False", Reason: "PodFailed", Message: "crash details"},
 		},

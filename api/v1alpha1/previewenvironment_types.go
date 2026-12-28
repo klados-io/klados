@@ -31,33 +31,6 @@ const (
 	WorkloadKindStatefulSet WorkloadKind = "StatefulSet"
 )
 
-// PostgresMode defines how Postgres isolation is provisioned for a preview.
-type PostgresMode string
-
-// PostgresCopyMode defines how an ephemeral-schema Postgres branch initializes its schema/data.
-type PostgresCopyMode string
-
-const (
-	PostgresCopyModeEmpty  PostgresCopyMode = "empty"
-	PostgresCopyModeSchema PostgresCopyMode = "schema"
-	PostgresCopyModeData   PostgresCopyMode = "data"
-)
-
-const (
-	PostgresModeReflink         PostgresMode = "pg18-reflink"
-	PostgresModeSnapshotClone   PostgresMode = "snapshot-clone"
-	PostgresModeEphemeralSchema PostgresMode = "ephemeral-schema"
-	PostgresModeShared          PostgresMode = "shared"
-)
-
-// RedisMode defines how Redis isolation is provisioned for a preview.
-type RedisMode string
-
-const (
-	RedisModeEphemeral RedisMode = "ephemeral"
-	RedisModeLogicalDB RedisMode = "logical-db"
-)
-
 // PreviewPhase represents the lifecycle phase of a PreviewEnvironment.
 type PreviewPhase string
 
@@ -165,427 +138,6 @@ type RoutingSpec struct {
 	HTTPRouteOverrides []HTTPRouteOverride `json:"httpRouteOverrides,omitempty"`
 }
 
-// PostgresSplitEnvSpec configures individual environment variable names for split Postgres connection fields.
-type PostgresSplitEnvSpec struct {
-	// +optional
-	HostEnv string `json:"hostEnv,omitempty"`
-	// +optional
-	PortEnv string `json:"portEnv,omitempty"`
-	// +optional
-	UserEnv string `json:"userEnv,omitempty"`
-	// +optional
-	PasswordEnv string `json:"passwordEnv,omitempty"`
-	// +optional
-	DatabaseEnv string `json:"databaseEnv,omitempty"`
-}
-
-// PostgresDatabaseSpec configures one isolated PostgreSQL database (or ephemeral cluster) within a preview.
-type PostgresDatabaseSpec struct {
-	// Name is a logical identifier for this database entry (used for naming jobs/clusters/secrets when multiple DBs exist).
-	// Defaults to TemplateDatabase or "default".
-	// +optional
-	Name string `json:"name,omitempty"`
-
-	// Mode overrides the top-level PostgresSpec.Mode for this database.
-	// +optional
-	Mode PostgresMode `json:"mode,omitempty"`
-
-	// ClusterRef is the name of the source CloudNativePG Cluster in baseNamespace.
-	// Defaults to top-level PostgresSpec.ClusterRef.
-	// +optional
-	ClusterRef string `json:"clusterRef,omitempty"`
-
-	// SourceSnapshotRef is an optional pre-existing VolumeSnapshot to clone from in snapshot-clone mode.
-	// +optional
-	SourceSnapshotRef string `json:"sourceSnapshotRef,omitempty"`
-
-	// SourceWALSnapshotRef is an optional pre-existing VolumeSnapshot for a separate WAL volume in snapshot-clone mode.
-	// +optional
-	SourceWALSnapshotRef string `json:"sourceWalSnapshotRef,omitempty"`
-
-	// AutoLatestSnapshot automatically selects the newest readyToUse VolumeSnapshot labeled
-	// cnpg.io/cluster=<clusterRef> in snapshot-clone mode when SourceSnapshotRef is empty.
-	// +optional
-	AutoLatestSnapshot *bool `json:"autoLatestSnapshot,omitempty"`
-
-	// SnapshotWaitTimeout bounds how long AutoLatestSnapshot waits for a ready VolumeSnapshot before failing.
-	// Defaults to "2m".
-	// +optional
-	SnapshotWaitTimeout string `json:"snapshotWaitTimeout,omitempty"`
-
-	// TemplateDatabase is the source database to clone in pg18-reflink mode (or target DB name in snapshot/shared modes).
-	// Defaults to "staging".
-	// +optional
-	TemplateDatabase string `json:"templateDatabase,omitempty"`
-
-	// TerminateTemplateConnections terminates active sessions on TemplateDatabase before running CREATE DATABASE ... TEMPLATE.
-	// Off by default so staging connections are never terminated unexpectedly.
-	// +optional
-	TerminateTemplateConnections *bool `json:"terminateTemplateConnections,omitempty"`
-
-	// CopyMode selects how "ephemeral-schema" mode initializes the database: "empty" (migrations build schema),
-	// "schema" (pg_dump --schema-only from ClusterRef), or "data" (pg_dump schema + data, optionally filtered by SeedTables).
-	// Defaults to "schema" when ClusterRef is set, or "empty" when ClusterRef is empty.
-	// +optional
-	CopyMode PostgresCopyMode `json:"copyMode,omitempty"`
-
-	// SeedTables optionally restricts table data copied when CopyMode is "data" in ephemeral-schema mode.
-	// +optional
-	SeedTables []string `json:"seedTables,omitempty"`
-
-	// MigrationTables lists extra migration history tables whose rows should always be copied
-	// in ephemeral-schema "schema" mode (in addition to auto-detected standard migration tables) (P16).
-	// +optional
-	MigrationTables []string `json:"migrationTables,omitempty"`
-
-	// EnvVarName is the primary environment variable injected into preview pods with the connection URL.
-	// Defaults to "DATABASE_URL" when SplitEnv is unset.
-	// +optional
-	EnvVarName string `json:"envVarName,omitempty"`
-
-	// EnvVarNames injects the same connection URL into additional environment variable names.
-	// +optional
-	EnvVarNames []string `json:"envVarNames,omitempty"`
-
-	// SplitEnv injects host, port, user, password, and database name into separate environment variables.
-	// +optional
-	SplitEnv *PostgresSplitEnvSpec `json:"splitEnv,omitempty"`
-
-	// Services restricts injection of this database's env vars to the listed targetService names.
-	// When empty, injected into all swapped services in the preview.
-	// +optional
-	Services []string `json:"services,omitempty"`
-}
-
-// PostgresStorageSpec describes the volume of the ephemeral Postgres pod.
-type PostgresStorageSpec struct {
-	// Size is the requested capacity, e.g. "5Gi".
-	Size string `json:"size"`
-
-	// StorageClassName overrides the cluster's default StorageClass.
-	// +optional
-	StorageClassName *string `json:"storageClassName,omitempty"`
-}
-
-// PostgresTLSSpec configures TLS of the ephemeral Postgres pod.
-type PostgresTLSSpec struct {
-	Enabled bool `json:"enabled"`
-
-	// SSLMode is the sslmode added to the connection URL. Defaults to "require". Clients that verify the
-	// certificate in that mode need another one, e.g. "no-verify" for node-postgres.
-	// +optional
-	SSLMode string `json:"sslMode,omitempty"`
-}
-
-// PostgresSpec configures CloudNativePG database branching for the preview.
-type PostgresSpec struct {
-	// Enabled toggles Postgres provisioning. Defaults to true when ClusterRef or Databases is set.
-	// +optional
-	Enabled *bool `json:"enabled,omitempty"`
-
-	// Mode selects the branching strategy: pg18-reflink, snapshot-clone, or shared.
-	// Defaults to "pg18-reflink".
-	// +optional
-	Mode PostgresMode `json:"mode,omitempty"`
-
-	// ClusterRef is the name of the source CloudNativePG Cluster in baseNamespace.
-	// +optional
-	ClusterRef string `json:"clusterRef,omitempty"`
-
-	// SourceSnapshotRef is an optional pre-existing VolumeSnapshot to clone from in snapshot-clone mode.
-	// +optional
-	SourceSnapshotRef string `json:"sourceSnapshotRef,omitempty"`
-
-	// SourceWALSnapshotRef is an optional pre-existing VolumeSnapshot for a separate WAL volume in snapshot-clone mode.
-	// +optional
-	SourceWALSnapshotRef string `json:"sourceWalSnapshotRef,omitempty"`
-
-	// AutoLatestSnapshot automatically selects the newest readyToUse VolumeSnapshot labeled
-	// cnpg.io/cluster=<clusterRef> in snapshot-clone mode when SourceSnapshotRef is empty.
-	// +optional
-	AutoLatestSnapshot bool `json:"autoLatestSnapshot,omitempty"`
-
-	// SnapshotWaitTimeout bounds how long AutoLatestSnapshot waits for a ready VolumeSnapshot before failing.
-	// Defaults to "2m".
-	// +optional
-	SnapshotWaitTimeout string `json:"snapshotWaitTimeout,omitempty"`
-
-	// TemplateDatabase is the source database to clone in pg18-reflink mode.
-	// Defaults to "staging".
-	// +optional
-	TemplateDatabase string `json:"templateDatabase,omitempty"`
-
-	// TerminateTemplateConnections terminates active sessions on TemplateDatabase before cloning.
-	// +optional
-	TerminateTemplateConnections bool `json:"terminateTemplateConnections,omitempty"`
-
-	// CopyMode selects how "ephemeral-schema" mode initializes databases: "empty", "schema", or "data".
-	// +optional
-	CopyMode PostgresCopyMode `json:"copyMode,omitempty"`
-
-	// Image overrides the container image used for the ephemeral Postgres pod in "ephemeral-schema" mode.
-	// Defaults to "postgres:18-alpine".
-	// +optional
-	Image string `json:"image,omitempty"`
-
-	// Resources overrides CPU/memory requests and limits for the ephemeral Postgres pod in "ephemeral-schema" mode.
-	// +optional
-	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
-
-	// Storage keeps the data of the ephemeral Postgres pod in a volume instead of in the pod, so it survives
-	// a restart. The pod then also sleeps with the preview (spec.idleSleepAfter). "ephemeral-schema" mode only.
-	// +optional
-	Storage *PostgresStorageSpec `json:"storage,omitempty"`
-
-	// TLS makes the ephemeral Postgres pod accept TLS with a self-signed certificate. "ephemeral-schema" mode only.
-	// +optional
-	TLS *PostgresTLSSpec `json:"tls,omitempty"`
-
-	// SeedTables optionally restricts table data copied when CopyMode is "data" in ephemeral-schema mode.
-	// +optional
-	SeedTables []string `json:"seedTables,omitempty"`
-
-	// MigrationTables lists extra migration history tables whose rows should always be copied
-	// in ephemeral-schema "schema" mode (in addition to auto-detected standard migration tables) (P16).
-	// +optional
-	MigrationTables []string `json:"migrationTables,omitempty"`
-
-	// EnvVarName is the environment variable injected into preview pods.
-	// Defaults to "DATABASE_URL".
-	// +optional
-	EnvVarName string `json:"envVarName,omitempty"`
-
-	// EnvVarNames injects the same connection URL into additional environment variable names.
-	// +optional
-	EnvVarNames []string `json:"envVarNames,omitempty"`
-
-	// SplitEnv injects host, port, user, password, and database name into separate environment variables.
-	// +optional
-	SplitEnv *PostgresSplitEnvSpec `json:"splitEnv,omitempty"`
-
-	// Databases configures multiple Postgres databases (potentially across multiple CNPG clusters)
-	// and maps them to specific preview services.
-	// +optional
-	Databases []PostgresDatabaseSpec `json:"databases,omitempty"`
-}
-
-// IsEnabled returns whether Postgres provisioning is enabled.
-func (p *PostgresSpec) IsEnabled() bool {
-	if p == nil {
-		return false
-	}
-	if p.Enabled == nil {
-		return p.ClusterRef != "" || len(p.Databases) > 0 || p.Mode == PostgresModeEphemeralSchema
-	}
-	return *p.Enabled
-}
-
-// EffectiveDatabases returns the normalized list of database configs, inheriting top-level defaults.
-func (p *PostgresSpec) EffectiveDatabases() []PostgresDatabaseSpec {
-	if p == nil || !p.IsEnabled() {
-		return nil
-	}
-	if len(p.Databases) == 0 {
-		autoSnap := p.AutoLatestSnapshot
-		termConn := p.TerminateTemplateConnections
-		return []PostgresDatabaseSpec{
-			{
-				Name:                         "",
-				Mode:                         p.Mode,
-				ClusterRef:                   p.ClusterRef,
-				SourceSnapshotRef:            p.SourceSnapshotRef,
-				SourceWALSnapshotRef:         p.SourceWALSnapshotRef,
-				AutoLatestSnapshot:           &autoSnap,
-				SnapshotWaitTimeout:          p.SnapshotWaitTimeout,
-				TemplateDatabase:             p.TemplateDatabase,
-				TerminateTemplateConnections: &termConn,
-				CopyMode:                     p.CopyMode,
-				SeedTables:                   append([]string(nil), p.SeedTables...),
-				MigrationTables:              append([]string(nil), p.MigrationTables...),
-				EnvVarName:                   p.EnvVarName,
-				EnvVarNames:                  append([]string(nil), p.EnvVarNames...),
-				SplitEnv:                     p.SplitEnv.DeepCopy(),
-			},
-		}
-	}
-
-	out := make([]PostgresDatabaseSpec, len(p.Databases))
-	for i, d := range p.Databases {
-		entry := *d.DeepCopy()
-		if entry.Mode == "" {
-			entry.Mode = p.Mode
-		}
-		if entry.ClusterRef == "" {
-			entry.ClusterRef = p.ClusterRef
-		}
-		if entry.TemplateDatabase == "" && p.TemplateDatabase != "" {
-			entry.TemplateDatabase = p.TemplateDatabase
-		}
-		if entry.SnapshotWaitTimeout == "" {
-			entry.SnapshotWaitTimeout = p.SnapshotWaitTimeout
-		}
-		if entry.CopyMode == "" {
-			entry.CopyMode = p.CopyMode
-		}
-		if len(entry.SeedTables) == 0 && len(p.SeedTables) > 0 {
-			entry.SeedTables = append([]string(nil), p.SeedTables...)
-		}
-		if len(entry.MigrationTables) == 0 && len(p.MigrationTables) > 0 {
-			entry.MigrationTables = append([]string(nil), p.MigrationTables...)
-		}
-		if entry.AutoLatestSnapshot == nil {
-			v := p.AutoLatestSnapshot
-			entry.AutoLatestSnapshot = &v
-		}
-		if entry.TerminateTemplateConnections == nil {
-			v := p.TerminateTemplateConnections
-			entry.TerminateTemplateConnections = &v
-		}
-		if entry.Name == "" {
-			if entry.TemplateDatabase != "" {
-				entry.Name = entry.TemplateDatabase
-			} else {
-				entry.Name = "db"
-			}
-		}
-		out[i] = entry
-	}
-	return out
-}
-
-// RedisSpec configures Redis isolation for the preview (ephemeral pod or logical DB lease).
-type RedisSpec struct {
-	// Enabled toggles Redis provisioning. Defaults to true when Mode is "ephemeral" or ServiceRef is set.
-	// +optional
-	Enabled *bool `json:"enabled,omitempty"`
-
-	// Mode selects the isolation strategy: "ephemeral" (dedicated redis pod per preview, recommended for
-	// BullMQ, Streams, and Pub/Sub) or "logical-db" (shared standalone Redis logical DB lease; not compatible with Redis Cluster).
-	// Defaults to "ephemeral" (or "logical-db" when ServiceRef is set without Mode).
-	// +optional
-	Mode RedisMode `json:"mode,omitempty"`
-
-	// Image is the container image used in "ephemeral" mode. Defaults to "redis:7-alpine".
-	// +optional
-	Image string `json:"image,omitempty"`
-
-	// ServiceRef is the Kubernetes Service name for the standalone Redis instance (logical-db mode).
-	// +optional
-	ServiceRef string `json:"serviceRef,omitempty"`
-
-	// Port is the Redis service port. Defaults to 6379.
-	// +optional
-	Port int32 `json:"port,omitempty"`
-
-	// MaxDbIndex is the highest logical DB index that can be leased (1..MaxDbIndex; 0 is reserved for baseline).
-	// Defaults to 63.
-	// +optional
-	MaxDbIndex int32 `json:"maxDbIndex,omitempty"`
-
-	// EnvVarName is the primary environment variable injected into preview pods.
-	// Defaults to "REDIS_URL".
-	// +optional
-	EnvVarName string `json:"envVarName,omitempty"`
-
-	// EnvVarNames injects the same Redis connection URL into additional environment variable names
-	// (e.g. JOBS_REDIS_URL).
-	// +optional
-	EnvVarNames []string `json:"envVarNames,omitempty"`
-
-	// AuthSecretRef references a Secret in baseNamespace holding credentials for shared Redis (logical-db mode).
-	// +optional
-	AuthSecretRef *corev1.LocalObjectReference `json:"authSecretRef,omitempty"`
-
-	// PasswordKey is the key in AuthSecretRef containing the Redis password. Defaults to "password".
-	// +optional
-	PasswordKey string `json:"passwordKey,omitempty"`
-
-	// UsernameKey is an optional key in AuthSecretRef containing the Redis ACL username.
-	// +optional
-	UsernameKey string `json:"usernameKey,omitempty"`
-
-	// TLS enables TLS (rediss://) when connecting to shared Redis in logical-db mode.
-	// +optional
-	TLS bool `json:"tls,omitempty"`
-
-	// TLSInsecureSkipVerify skips TLS certificate verification for shared Redis in logical-db mode.
-	// +optional
-	TLSInsecureSkipVerify bool `json:"tlsInsecureSkipVerify,omitempty"`
-
-	// Auth enables per-preview generated password authentication (--requirepass) in ephemeral mode.
-	// Defaults to true.
-	// +optional
-	Auth *bool `json:"auth,omitempty"`
-
-	// NetworkPolicy creates a NetworkPolicy isolating ephemeral Redis pods to pods of this preview.
-	// Defaults to true.
-	// +optional
-	NetworkPolicy *bool `json:"networkPolicy,omitempty"`
-
-	// SleepWhenIdle also stops the ephemeral Redis pod while the preview sleeps (spec.idleSleepAfter).
-	// Everything in Redis, such as sessions and queued jobs, is lost when it stops.
-	// +optional
-	SleepWhenIdle bool `json:"sleepWhenIdle,omitempty"`
-
-	// Resources overrides CPU/memory requests and limits for the ephemeral Redis container.
-	// +optional
-	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
-
-	// MaxMemory sets Redis --maxmemory in ephemeral mode (e.g. "192mb").
-	// +optional
-	MaxMemory string `json:"maxMemory,omitempty"`
-
-	// MaxMemoryPolicy sets Redis --maxmemory-policy in ephemeral mode (e.g. "noeviction", "allkeys-lru").
-	// Defaults to "noeviction".
-	// +optional
-	MaxMemoryPolicy string `json:"maxMemoryPolicy,omitempty"`
-
-	// ExtraArgs appends additional arguments to redis-server in ephemeral mode.
-	// +optional
-	ExtraArgs []string `json:"extraArgs,omitempty"`
-}
-
-// EffectiveMode returns the Redis isolation mode, defaulting to ephemeral (unless ServiceRef is explicitly set without Mode).
-func (r *RedisSpec) EffectiveMode() RedisMode {
-	if r == nil {
-		return RedisModeEphemeral
-	}
-	if r.Mode != "" {
-		return r.Mode
-	}
-	if r.ServiceRef != "" {
-		return RedisModeLogicalDB
-	}
-	return RedisModeEphemeral
-}
-
-// EffectiveAuth returns whether ephemeral Redis authentication is enabled (defaults to true).
-func (r *RedisSpec) EffectiveAuth() bool {
-	if r == nil || r.Auth == nil {
-		return true
-	}
-	return *r.Auth
-}
-
-// EffectiveNetworkPolicy returns whether ephemeral Redis NetworkPolicy isolation is enabled (defaults to true).
-func (r *RedisSpec) EffectiveNetworkPolicy() bool {
-	if r == nil || r.NetworkPolicy == nil {
-		return true
-	}
-	return *r.NetworkPolicy
-}
-
-// IsEnabled returns whether Redis provisioning is enabled.
-func (r *RedisSpec) IsEnabled() bool {
-	if r == nil {
-		return false
-	}
-	if r.Enabled == nil {
-		return r.Mode == RedisModeEphemeral || r.ServiceRef != ""
-	}
-	return *r.Enabled
-}
-
 // EnvVarOverride represents an environment variable override (plain value, valueFrom, or removal).
 type EnvVarOverride struct {
 	Name string `json:"name"`
@@ -663,6 +215,18 @@ type ConfigMapOverride struct {
 	RemoveKeys []string `json:"removeKeys,omitempty"`
 }
 
+// SecretOverride clones a baseline Kubernetes Secret with overridden data keys into a per-preview Secret
+// and rewires all volume, envFrom, and secretKeyRef references in the preview pod.
+type SecretOverride struct {
+	// Name is the name of the baseline Secret in baseNamespace.
+	Name string `json:"name"`
+
+	// Data contains keys to add or override in the per-preview cloned Secret.
+	// Values support placeholders: {{.PreviewName}}, {{.BaseNamespace}}, {{.WorkloadName}},
+	// {{.TargetService}}, {{.HookOutput.<KEY>}} and {{.Resource.<NAME>.<OUTPUT>}}.
+	Data map[string]string `json:"data"`
+}
+
 // ContainerOverride overrides image, env vars, or resources for a specific container or initContainer.
 type ContainerOverride struct {
 	// Name is the container or initContainer name in the baseline PodSpec.
@@ -709,15 +273,15 @@ type HookJobSpec struct {
 	// RunPolicy controls whether preProvision and postReady hooks run "Once" (default) or "OnUpdate" (every spec generation).
 	// +optional
 	RunPolicy string `json:"runPolicy,omitempty"`
-	// FromManifest marks a hook made from a Job in a manifest diff. The preview's own Postgres, Redis and
-	// ephemeral service variables then win over the variables the Job defines, so it cannot reach baseline data.
+	// FromManifest marks a hook made from a Job in a manifest diff. The variables of the preview's own
+	// resources then win over the variables the Job defines, so it cannot reach baseline data.
 	// +optional
 	FromManifest bool `json:"fromManifest,omitempty"`
 }
 
 // HooksSpec configures lifecycle hook Jobs for integrating external systems (e.g. object storage, Vault, IAM, external control planes).
 type HooksSpec struct {
-	// PreProvision Jobs run after Postgres/Redis secrets are ready and before preview workloads are created.
+	// PreProvision Jobs run once the preview's resources are ready, before preview workloads are created.
 	// +optional
 	PreProvision []HookJobSpec `json:"preProvision,omitempty"`
 
@@ -726,7 +290,7 @@ type HooksSpec struct {
 	// +optional
 	PostReady []HookJobSpec `json:"postReady,omitempty"`
 
-	// PostTeardown Jobs run during finalizer teardown before preview Secrets, Postgres, and Redis are deleted.
+	// PostTeardown Jobs run during finalizer teardown, before the preview's Secrets and resources are deleted.
 	// +optional
 	PostTeardown []HookJobSpec `json:"postTeardown,omitempty"`
 }
@@ -906,23 +470,9 @@ type PreviewEnvironmentSpec struct {
 	// +optional
 	Routing *RoutingSpec `json:"routing,omitempty"`
 
-	// Postgres configures CloudNativePG database isolation.
+	// Resources are the databases, caches and other dependencies that the preview gets for itself.
 	// +optional
-	Postgres *PostgresSpec `json:"postgres,omitempty"`
-
-	// Redis configures Redis isolation (ephemeral pod or logical DB lease).
-	// +optional
-	Redis *RedisSpec `json:"redis,omitempty"`
-
-	// EphemeralServices defines reusable per-preview ephemeral stateful dependencies
-	// (e.g. OpenBao with Declarative Self-Init, HashiCorp Vault, MinIO, Kafka, MongoDB).
-	// +optional
-	EphemeralServices []EphemeralServiceSpec `json:"ephemeralServices,omitempty"`
-
-	// ExternalSecrets configures External Secrets Operator (ESO) SecretStore & ExternalSecret branching
-	// with automatic preview pod Secret rewiring.
-	// +optional
-	ExternalSecrets *ExternalSecretsSpec `json:"externalSecrets,omitempty"`
+	Resources []ResourceSpec `json:"resources,omitempty"`
 
 	// TTL is a Go duration string (e.g. "24h", "2h30m") before automatic deletion.
 	// Defaults to "24h".
@@ -950,9 +500,9 @@ type PreviewEnvironmentSpec struct {
 	// +optional
 	SecretOverrides []SecretOverride `json:"secretOverrides,omitempty"`
 
-	// Resources sets default CPU/memory resource overrides for preview containers.
+	// ContainerResources sets default CPU/memory resource overrides for preview containers.
 	// +optional
-	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+	ContainerResources *corev1.ResourceRequirements `json:"containerResources,omitempty"`
 
 	// CloneNetworkPolicies clones baseline NetworkPolicies matching cloned workloads so preview pods
 	// retain both network protection and access to downstream dependencies. Defaults to true.
@@ -1000,18 +550,6 @@ type PreviewCondition struct {
 	LastTransitionTime metav1.Time `json:"lastTransitionTime,omitempty"`
 }
 
-// PostgresDatabaseStatus reports status for a single provisioned Postgres database.
-type PostgresDatabaseStatus struct {
-	Name       string       `json:"name,omitempty"`
-	Mode       PostgresMode `json:"mode,omitempty"`
-	ClusterRef string       `json:"clusterRef,omitempty"`
-	Database   string       `json:"database,omitempty"`
-	Role       string       `json:"role,omitempty"`
-	CopyMethod string       `json:"copyMethod,omitempty"`
-	Ready      bool         `json:"ready"`
-	Message    string       `json:"message,omitempty"`
-}
-
 // ServiceStatus tracks the live state and URL of an individual swapped service.
 type ServiceStatus struct {
 	TargetService       string       `json:"targetService"`
@@ -1051,13 +589,7 @@ type PreviewEnvironmentStatus struct {
 	Phase                   PreviewPhase             `json:"phase,omitempty"`
 	PreviewURL              string                   `json:"previewUrl,omitempty"`
 	RoutingHeader           string                   `json:"routingHeader,omitempty"`
-	PostgresDatabase        string                   `json:"postgresDatabase,omitempty"`
-	PostgresCopyMethod      string                   `json:"postgresCopyMethod,omitempty"`
-	PostgresDatabases       []PostgresDatabaseStatus `json:"postgresDatabases,omitempty"`
-	RedisDbIndex            *int32                   `json:"redisDbIndex,omitempty"`
-	RedisService            string                   `json:"redisService,omitempty"`
-	EphemeralServices       []EphemeralServiceStatus `json:"ephemeralServices,omitempty"`
-	ExternalSecrets         *ExternalSecretsStatus   `json:"externalSecrets,omitempty"`
+	Resources               []ResourceStatus         `json:"resources,omitempty"`
 	LastDeployedAt          *metav1.Time             `json:"lastDeployedAt,omitempty"`
 	LastActiveAt            *metav1.Time             `json:"lastActiveAt,omitempty"`
 	Sleeping                bool                     `json:"sleeping,omitempty"`

@@ -1,0 +1,30 @@
+# An atespace on a shared Agent Substrate for each preview. The app of the preview creates it on first use, as it
+# does in staging; Klados only chooses the name and deletes the atespace with the preview.
+# See docs/agent-substrate.md. Replace the image with one that has the client of your Substrate.
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: atespace
+spec:
+  params:
+    image: {default: "registry.example.com/org/substrate-cli:1", locked: true}
+    api: {default: "https://api.ate-system.svc", locked: true, description: URL of the Substrate API.}
+  delete:
+    image: "{{.Param.image}}"
+    serviceAccountName: klados-substrate # an owner of the atespace, or Substrate refuses to delete it
+    tokenAudience: api.ate-system.svc
+    env:
+      - {name: SUBSTRATE_API_URL, value: "{{.Param.api}}"}
+      - {name: ATESPACE, value: "preview-{{.PreviewName}}"}
+    command: ["sh", "-eu", "-c"]
+    args:
+      - |
+        cli() { substrate-cli --api "$SUBSTRATE_API_URL" --token "$(cat /var/run/secrets/klados/token)" "$@"; }
+        cli --atespace "$ATESPACE" delete-actors --all
+        cli --atespace "$ATESPACE" delete-templates --all
+        cli --atespace "$ATESPACE" delete-shared-volumes --all
+        cli delete-atespace "$ATESPACE"
+  outputs:
+    name: "preview-{{.PreviewName}}"
+  env:
+    SUBSTRATE_ATESPACE: name

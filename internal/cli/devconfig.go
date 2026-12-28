@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,14 +18,13 @@ import (
 
 // DevConfig is the repo-checked-in klados.yaml configuration for mixed-workload monorepos.
 type DevConfig struct {
-	Namespace      string                       `yaml:"namespace,omitempty"`
-	BaseNamespace  string                       `yaml:"baseNamespace,omitempty"`
-	TTL            string                       `yaml:"ttl,omitempty"`
-	IdleSleepAfter string                       `yaml:"idleSleepAfter,omitempty"`
-	Routing        *DevRoutingConfig            `yaml:"routing,omitempty"`
-	Postgres       *DevPostgresConfig           `yaml:"postgres,omitempty"`
-	Redis          *DevRedisConfig              `yaml:"redis,omitempty"`
-	Services       map[string]*DevServiceConfig `yaml:"services,omitempty"`
+	Namespace      string                         `yaml:"namespace,omitempty"`
+	BaseNamespace  string                         `yaml:"baseNamespace,omitempty"`
+	TTL            string                         `yaml:"ttl,omitempty"`
+	IdleSleepAfter string                         `yaml:"idleSleepAfter,omitempty"`
+	Routing        *DevRoutingConfig              `yaml:"routing,omitempty"`
+	Resources      []previewv1alpha1.ResourceSpec `yaml:"resources,omitempty"`
+	Services       map[string]*DevServiceConfig   `yaml:"services,omitempty"`
 
 	// rootDir is the directory containing klados.yaml (used to resolve relative service dirs).
 	rootDir string
@@ -38,24 +40,6 @@ type DevRoutingConfig struct {
 	RandomHeader       *bool  `yaml:"randomHeader,omitempty"`
 	RewriteServiceURLs bool   `yaml:"rewriteServiceUrls,omitempty"`
 	UnifiedSubdomain   *bool  `yaml:"unifiedSubdomain,omitempty"`
-}
-
-type DevPostgresConfig struct {
-	Enabled    *bool  `yaml:"enabled,omitempty"`
-	Cluster    string `yaml:"cluster,omitempty"`
-	Mode       string `yaml:"mode,omitempty"`
-	CopyMode   string `yaml:"copyMode,omitempty"`
-	TemplateDB string `yaml:"templateDb,omitempty"`
-	EnvVar     string `yaml:"envVar,omitempty"`
-}
-
-type DevRedisConfig struct {
-	Enabled      *bool    `yaml:"enabled,omitempty"`
-	Mode         string   `yaml:"mode,omitempty"`
-	Service      string   `yaml:"service,omitempty"`
-	Port         int32    `yaml:"port,omitempty"`
-	EnvVar       string   `yaml:"envVar,omitempty"`
-	ExtraEnvVars []string `yaml:"extraEnvVars,omitempty"`
 }
 
 type DevPortMapping struct {
@@ -124,7 +108,9 @@ func LoadDevConfig(path string) (*DevConfig, error) {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	var cfg DevConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true) // a misspelled resource would otherwise leave services on the shared one
+	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	absPath, err := filepath.Abs(path)

@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -122,7 +122,7 @@
         <ol class="step-list">
           <li><strong>Detect changed apps:</strong> Use your monorepo tool's dependency graph (such as Nx <code>--affected</code>) or CI path filters (such as <code>dorny/paths-filter</code>) to find which deployable apps are impacted by the PR or MR—including apps that depend on a changed shared library.</li>
           <li><strong>Build only changed images:</strong> Build and push Docker images only for those affected services, tagged with the PR/MR identifier and commit SHA.</li>
-          <li><strong>Pass repeatable <code>--swap</code> flags:</strong> Run one <code>klados up</code> command passing <code>--swap &lt;app&gt;=&lt;image&gt;</code> for every affected service. All swapped services share the preview's PostgreSQL branch, ephemeral Redis, and routing context.</li>
+          <li><strong>Pass repeatable <code>--swap</code> flags:</strong> Run one <code>klados up</code> command passing <code>--swap &lt;app&gt;=&lt;image&gt;</code> for every affected service. All swapped services share the preview's resources, such as its database and Redis, and its routing context.</li>
           <li><strong>Leave everything else on baseline:</strong> Unchanged services are never cloned or rebuilt—preview traffic falls back to the shared baseline workloads automatically.</li>
         </ol>
       </section>
@@ -209,8 +209,8 @@
             --routing-mode proxy \
             --proxy-domain "${PROXY_DOMAIN}" \
             --baggage --random-header \
-            --pg-cluster "${PG_CLUSTER}" --pg-mode ephemeral-schema \
-            --redis-mode ephemeral --idle-sleep-after 30m \
+            --resource db=postgres --resource cache=redis \
+            --idle-sleep-after 30m \
             --wait --json</pre>
         </div>
       </section>

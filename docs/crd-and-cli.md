@@ -26,50 +26,22 @@ spec:
     baggageKey: klados-preview                               # default: klados-preview
     randomHeaderValue: true                                  # Unguessable random token stored on the CR
     proxyBaseDomain: preview.example.com                     # Served by klados-proxy; forwards through the baseline Gateway
-  postgres:
-    mode: ephemeral-schema                                   # ephemeral-schema, pg18-reflink, snapshot-clone, or shared
-    copyMode: schema                                         # empty, schema, or data (for ephemeral-schema)
-    databases:
-      - name: app
-        clusterRef: main-pg
-        templateDatabase: app
-        services: ["api-service"]
-        envVarName: DATABASE_URL
-        splitEnv:
-          hostEnv: DB_HOST
-          portEnv: DB_PORT
-          userEnv: DB_USER
-          passwordEnv: DB_PASSWORD
-          databaseEnv: DB_NAME
-  redis:
-    mode: ephemeral                                          # ephemeral (default) or logical-db
-    auth: true                                               # default true: per-preview password
-    networkPolicy: true                                      # default true: isolate to this preview's pods
-    envVarName: REDIS_URL
-    envVarNames: ["JOBS_REDIS_URL"]
-  ephemeralServices:                                         # Reusable per-preview pods (OpenBao, Vault, MinIO, Kafka, MongoDB, ...)
-    - name: openbao
-      image: openbao/openbao:2
-      port: 8200
-      readinessPath: /v1/sys/health
-      generatedSecrets: ["root_token"]
-      allowedNamespaces: ["external-secrets"]
-      injectEnv:
-        VAULT_ADDR: "{{.ServiceURL}}"
-        VAULT_TOKEN: "{{.GeneratedSecret.root_token}}"
-  externalSecrets:                                           # Native ESO SecretStore & ExternalSecret branching
-    autoDiscover: true
-    store:
-      sourceStoreRef: staging-vault
-      sourceStoreKind: ClusterSecretStore
-      vault:
-        server: "{{.EphemeralService.openbao.URL}}"
-        tokenSecretName: "{{.EphemeralService.openbao.AuthSecretName}}"
-        tokenSecretKey: root_token
-  secretOverrides:                                           # Clone baseline/ESO K8s Secrets with key overrides & pod rewiring
+  resources:                                                 # Databases, caches, queues, ...; see resources.md
+    - name: db
+      class: postgres                                        # A ResourceClass
+      params: {storage: 5Gi}                                 # Settings of the class
+      services: ["api"]                                      # Default: every service
+      env: {DATABASE_URL: url, DB_HOST: host}                # Variable: output. Default: the variables of the class
+    - name: cache
+      class: redis
+    - name: ledger
+      from: {kind: StatefulSet, name: ledger}                # A copy instead of a class
+      data: snapshot                                         # empty (default) or snapshot
+      env: {LEDGER_ADDRESS: address}
+  secretOverrides:                                           # Clone Secrets with other values and rewire the pods
     - name: app-secrets
       data:
-        DATABASE_URL: "{{.PostgresURL}}"
+        DATABASE_URL: "{{.Resource.db.url}}"
   onRefusedService: Fail                                     # Fail (default), or Skip services that policy refuses
   pinBaseline: false                                         # Set true to keep the baseline a service was first copied from
   failFast:
@@ -107,7 +79,7 @@ Single-service shorthand (`spec.targetService`, optional `spec.image`, and `spec
 
 ## `ServiceProfile` CRD (`klados.io/v1alpha1`, shortName: `sp`)
 
-Platform engineers define how each logical application is isolated once in the baseline namespace. When a `PreviewEnvironment` references `targetService: api` (or `profileRef: api`), Klados expands it into the target Kubernetes workloads and enforces locked isolation rules, database and Redis configuration, and hooks:
+Platform engineers define how each logical application is isolated once in the baseline namespace. When a `PreviewEnvironment` references `targetService: api` (or `profileRef: api`), Klados expands it into the target Kubernetes workloads and enforces locked isolation rules, resources, and hooks:
 
 ```yaml
 apiVersion: klados.io/v1alpha1
@@ -141,9 +113,13 @@ spec:
           data:
             setup.yaml: |
               app_url: http://{{.WorkloadName}}.{{.BaseNamespace}}.svc:8080
-  redis:
-    mode: ephemeral
-    envVarNames: ["JOBS_REDIS_URL"]
+  resources:                                                 # Only the workloads above get the variables by default
+    - name: db
+      class: postgres-branch
+      params: {host: main-pg-rw, adminSecret: main-pg-superuser, template: app_template}
+    - name: cache
+      class: redis
+      env: {REDIS_URL: url, JOBS_REDIS_URL: url}
   hooks:
     preProvision:
       - name: external-env-init
@@ -172,6 +148,12 @@ The preview is `Ready` only after its `postReady` hooks finish, and a failed one
 
 ---
 
+## `ResourceClass` CRD (`klados.io/v1alpha1`, cluster-scoped)
+
+Teaches Klados how to make one kind of resource. See [Write a class](resources.md#write-a-class) for a complete example and all fields and placeholders. Klados ships [13 classes](resources.md#classes-that-klados-ships).
+
+---
+
 ## `KladosPolicy` and `KladosClusterPolicy` CRDs (`kpol` and `kcpol`)
 
 Declarative governance CRDs enforced with most-restrictive-wins semantics alongside the built-in Kubernetes CEL `ValidatingAdmissionPolicy` (`config/policy/validating-admission-policy.yaml`):
@@ -186,8 +168,7 @@ spec:
   requireServiceProfile: true                                # Allow only services with a platform-owned ServiceProfile
   blockCustomHooks: true                                     # Allow profile hooks only; reject caller-supplied hooks
   blockCustomVolumeOverrides: true                           # Allow profile volume overrides only
-  blockCustomEphemeralServices: true                         # Allow profile ephemeralServices only
-  blockCustomExternalSecrets: true                           # Allow profile externalSecrets only
+  blockCustomResources: true                                 # Allow profile resources only
   blockCallerSecretRefs: true                                # Allow profile secret refs & secretOverrides only
   blockManifestOverrides: false                              # Set true to disable caller services[].manifest & httpRouteOverrides
   blockNewWorkloads: false                                   # Set true to allow patching baseline services only (no createIfMissing)
@@ -201,9 +182,10 @@ spec:
     - registry.example.com/org/
   deniedServices:
     - iam
-  allowedPostgresModes:
-    - ephemeral-schema
-    - pg18-reflink
+  allowedResources:                                          # Classes, kinds to copy, or single objects to copy
+    - postgres
+    - redis
+    - StatefulSet/ledger
   maxPreviewsPerNamespace: 10
   maxTtl: 72h
 ```
@@ -231,11 +213,8 @@ Creates or updates a `PreviewEnvironment` (waiting for any terminating preview o
 - `--proxy-domain`: Wildcard domain served by `klados-proxy` in `proxy` mode.
 - `--unified-subdomain` and `--subdomain-prefix`: Share one preview origin across services in `subdomain` or `both` mode.
 - `--rewrite-service-urls`: Rewrite plain environment variables pointing at swapped baseline services (mesh-free alternative).
-- `--pg-mode`: PostgreSQL isolation mode (`ephemeral-schema`, `pg18-reflink`, `snapshot-clone`, or `shared`).
-- `--pg-copy-mode`: Initialization copy mode for `ephemeral-schema` (`empty`, `schema`, or `data`).
-- `--pg-auto-snapshot`: Automatically select the newest ready CloudNativePG `VolumeSnapshot` in `snapshot-clone` mode.
-- `--redis-mode`: Redis isolation mode (`ephemeral` by default, or `logical-db`).
-- `--redis-env-extra`: Repeatable extra Redis environment variable names (for example, `JOBS_REDIS_URL`).
+- `--resource`: Repeatable resource: `<name>=<class>[,<param>=<value>][,env.<VAR>=<output>][,service=<svc>]`, or `<name>=StatefulSet/<name>[,data=snapshot]` for a copy. Without `=<class>`, it refers to a resource of a `ServiceProfile`, for example `--resource db,service=worker`.
+- `--no-resource`: Repeatable name of a `ServiceProfile` resource that this preview doesn't need.
 - `--env KEY=VALUE` and `--unset-env KEY`: Set or remove environment variables.
 - `--manifests`, `--base-manifests`, `--helm-chart`, `--helm-base-ref`, `--helm-base-chart`, `-f`/`--helm-values`, `--helm-set`, `--on-unsupported-diff`: Diff PR Helm charts or Kubernetes YAML against baseline and apply `PodSpec` patches, ConfigMap diffs, Service ports, HTTPRoute rules, and brand-new PR workloads (see [Helm chart & manifest diff support](helm-and-manifests.md)).
 - `--exclude-workload`, `--ignore-configmap`, `--max-diff-workloads`, `--jobs-as-hooks`: Control what a manifest diff adds to the preview (see [Control what a diff adds](helm-and-manifests.md#control-what-a-diff-adds)).
@@ -249,7 +228,7 @@ Creates or updates a `PreviewEnvironment` (waiting for any terminating preview o
 
 `klados up <name> --dry-run` takes the same flags as a real run. It prints the manifest diff, lets the API server check the schema and admission policies, and checks profiles, policies, the quota, and that every baseline exists. It exits with an error when the preview would fail. It can't see limits that are set with operator flags, such as `--allowed-image-registries`.
 
-The checks need to read `serviceprofiles`, `kladospolicies`, `kladosclusterpolicies`, `deployments`, and `statefulsets`. The `klados-agent` role can't, so with it the dry run says that it skipped them.
+The checks need to read `serviceprofiles`, `kladospolicies`, `kladosclusterpolicies`, `resourceclasses`, `deployments`, and `statefulsets`. The `klados-agent` role can't, so with it the dry run says that it skipped them.
 
 ### Other commands
 

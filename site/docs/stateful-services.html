@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Stateful Services — Klados Documentation</title>
-  <meta name="description" content="Isolate databases, caches, queues, and other stateful services per preview environment in Kubernetes with Klados." />
+  <title>Resources — Klados Documentation</title>
+  <meta name="description" content="Give each Kubernetes preview its own databases, caches, queues, and other tools with ResourceClasses, or copy what already runs." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link active" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -95,72 +95,502 @@
       <nav class="docs-breadcrumb" aria-label="Breadcrumb">
         <a href="index.html">Docs</a>
         <span aria-hidden="true">/</span>
-        <span>Stateful services</span>
+        <span>Resources</span>
       </nav>
 
-      <h1>Stateful services</h1>
+      <h1>Resources: databases, caches, queues, and everything else</h1>
       <p class="docs-lead">
-        Klados provisions isolated stateful dependencies for each <code>PreviewEnvironment</code> so every swapped service in a pull request shares its own data, cache, and queue sandbox—without touching baseline state.
+        A preview often needs more than its services: a database, a cache, a queue, a Vault. Klados calls each of these a <strong>resource</strong>. All of them work the same way, whatever the tool.
       </p>
 
-      <!-- Supported stateful services -->
-      <section id="supported" class="docs-section">
-        <h2>Supported stateful services &amp; guides</h2>
-        <div class="doc-cards">
-          <a class="doc-card" href="postgres.html">
-            <span class="doc-card-kicker">Database · Native</span>
-            <span class="doc-card-title">PostgreSQL →</span>
-            <span class="doc-card-desc"><code>ephemeral-schema</code> (any Postgres/RDS), sub-second <code>pg18-reflink</code> CoW branching, <code>snapshot-clone</code> with CloudNativePG, and multi-DB support.</span>
-          </a>
-          <a class="doc-card" href="redis.html">
-            <span class="doc-card-kicker">Cache &amp; queues · Native</span>
-            <span class="doc-card-title">Redis →</span>
-            <span class="doc-card-desc">Password-protected, <code>NetworkPolicy</code>-isolated <code>ephemeral</code> Redis pods (BullMQ, Streams, Pub/Sub) and shared <code>logical-db</code> leases.</span>
-          </a>
-          <a class="doc-card" href="vault.html">
-            <span class="doc-card-kicker">Secrets &amp; ESO</span>
-            <span class="doc-card-title">Vault &amp; OpenBao →</span>
-            <span class="doc-card-desc">Ephemeral OpenBao (Declarative Self-Init for KV, Transit, PKI &amp; Database), Vault OSS/Enterprise namespaces, Direct SDK, ESO <code>externalSecrets</code>, and <code>secretOverrides</code>.</span>
-          </a>
-          <a class="doc-card" href="minio.html">
-            <span class="doc-card-kicker">Object storage</span>
-            <span class="doc-card-title">MinIO &amp; S3 →</span>
-            <span class="doc-card-desc">Dedicated password-protected ephemeral MinIO pods with bucket init hooks, or isolated per-preview buckets on shared MinIO / AWS S3.</span>
-          </a>
-          <a class="doc-card" href="statefulsets.html">
-            <span class="doc-card-kicker">StatefulSets &amp; Generic</span>
-            <span class="doc-card-title">StatefulSets &amp; Ephemeral →</span>
-            <span class="doc-card-desc">Clone Kubernetes <code>StatefulSet</code> workloads with isolated PVCs &amp; headless Services, plus <code>ephemeralServices</code> blueprints for Kafka/Redpanda, MongoDB, MySQL, and OpenSearch.</span>
-          </a>
+      <section id="overview" class="docs-section">
+        <p>A resource comes from one of two places:</p>
+        <ul>
+          <li><strong>A <code>ResourceClass</code></strong> makes something new. Klados ships classes for the usual tools, and you can add your own without changing Klados.</li>
+          <li><strong>A copy</strong> of something that already runs in your baseline namespace, such as a <code>StatefulSet</code>.</li>
+        </ul>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: pr-42
+  namespace: staging
+spec:
+  baseNamespace: staging
+  services:
+    - targetService: api
+      image: ghcr.io/org/api:pr-42
+  resources:
+    - name: db
+      class: postgres
+    - name: cache
+      class: redis
+      params:
+        maxmemory: 64mb
+    - name: ledger
+      from: {kind: StatefulSet, name: ledger}
+      env: {LEDGER_ADDRESS: address}</pre>
+        </div>
+        <p>The same with the CLI:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Shell</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>klados up pr-42 -n staging --swap api=ghcr.io/org/api:pr-42 \
+  --resource db=postgres \
+  --resource cache=redis,maxmemory=64mb \
+  --resource ledger=StatefulSet/ledger,env.LEDGER_ADDRESS=address</pre>
+        </div>
+        <p>Klados creates the resources, waits until they are ready, passes their addresses and passwords to the services as environment variables, and deletes them with the preview.</p>
+      </section>
+
+      <section id="classes-that-klados-ships" class="docs-section">
+        <h2>Classes that Klados ships</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Class</th>
+                <th>What a preview gets</th>
+                <th>Variables</th>
+                <th>Stops while the preview sleeps</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>postgres</code></td>
+                <td>An empty PostgreSQL</td>
+                <td><code>DATABASE_URL</code></td>
+                <td>Yes</td>
+              </tr>
+              <tr>
+                <td><code>postgres-copy</code></td>
+                <td>A PostgreSQL filled with <code>pg_dump</code> from another one</td>
+                <td><code>DATABASE_URL</code></td>
+                <td>Yes</td>
+              </tr>
+              <tr>
+                <td><code>postgres-branch</code></td>
+                <td>A copy of a template database on a server that you run</td>
+                <td><code>DATABASE_URL</code></td>
+                <td>Doesn't apply</td>
+              </tr>
+              <tr>
+                <td><code>postgres-shared</code></td>
+                <td>The database that the baseline uses</td>
+                <td><code>DATABASE_URL</code></td>
+                <td>Doesn't apply</td>
+              </tr>
+              <tr>
+                <td><code>redis</code></td>
+                <td>A Redis with a password</td>
+                <td><code>REDIS_URL</code></td>
+                <td>No, its data is in memory</td>
+              </tr>
+              <tr>
+                <td><code>redis-shared-db</code></td>
+                <td>A numbered database on a Redis that you run</td>
+                <td><code>REDIS_URL</code></td>
+                <td>Doesn't apply</td>
+              </tr>
+              <tr>
+                <td><code>mysql</code></td>
+                <td>An empty MySQL</td>
+                <td><code>DATABASE_URL</code></td>
+                <td>Yes</td>
+              </tr>
+              <tr>
+                <td><code>mongodb</code></td>
+                <td>An empty MongoDB</td>
+                <td><code>MONGODB_URL</code></td>
+                <td>Yes</td>
+              </tr>
+              <tr>
+                <td><code>kafka</code></td>
+                <td>A Redpanda, which speaks the Kafka protocol</td>
+                <td><code>KAFKA_BROKERS</code></td>
+                <td>Yes</td>
+              </tr>
+              <tr>
+                <td><code>opensearch</code></td>
+                <td>An OpenSearch with one node</td>
+                <td><code>OPENSEARCH_URL</code></td>
+                <td>Yes</td>
+              </tr>
+              <tr>
+                <td><code>minio</code></td>
+                <td>S3 storage with your buckets</td>
+                <td><code>S3_ENDPOINT</code>, <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code></td>
+                <td>Yes</td>
+              </tr>
+              <tr>
+                <td><code>vault</code></td>
+                <td>A HashiCorp Vault in dev mode</td>
+                <td><code>VAULT_ADDR</code>, <code>VAULT_TOKEN</code></td>
+                <td>No, its data is in memory</td>
+              </tr>
+              <tr>
+                <td><code>openbao</code></td>
+                <td>An OpenBao in dev mode</td>
+                <td><code>BAO_ADDR</code>, <code>BAO_TOKEN</code>, and the <code>VAULT_*</code> ones</td>
+                <td>No, its data is in memory</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>kubectl get resourceclasses</code> lists the classes in your cluster, and <code>kubectl get resourceclass redis -o yaml</code> shows the params of one. The files are in <a href="https://github.com/klados-io/klados/tree/main/config/classes">config/classes</a>. More details: <a href="postgres.html">PostgreSQL</a>, <a href="redis.html">Redis</a>, <a href="minio.html">MinIO</a>, <a href="vault.html">Vault and OpenBao</a>.</p>
+        <p>To change a class, copy it under another name. An upgrade of Klados overwrites the ones it ships.</p>
+      </section>
+
+      <section id="choose-the-variables" class="docs-section">
+        <h2>Choose the variables</h2>
+        <p>A class sets default variables. Use <code>env</code> to choose others. It maps each variable to an output of the resource, and it replaces the defaults:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>resources:
+  - name: db
+    class: postgres
+    services: [api, worker]        # default: every service of the preview
+    env:
+      DATABASE_URL: url
+      MIGRATION_DATABASE_URL: url
+      DB_HOST: host
+      DB_PORT: port
+      DB_USER: user
+      DB_PASSWORD: password
+      DB_NAME: database</pre>
+        </div>
+        <p>Every resource has the outputs <code>host</code> and <code>secretName</code>. The databases also have <code>url</code>, <code>port</code>, <code>user</code>, <code>password</code>, and <code>database</code>. Init containers get the variables too, so migrations run against the database of the preview.</p>
+        <p>Two resources can't set the same variable for one service. If a preview has two databases, give each one its own <code>env</code>, or use <code>services</code> to say who gets which. Each one is a resource of its own:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>resources:
+  - name: db
+    class: postgres
+    services: [api]
+  - name: analytics
+    class: postgres
+    services: [insights]</pre>
+        </div>
+        <p>Other parts of the preview can use an output with <code>{{.Resource.&lt;name&gt;.&lt;output&gt;}}</code>: the <code>params</code> of other resources, <code>configMapOverrides</code>, and <code>secretOverrides</code>.</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>secretOverrides:
+  - name: app-secrets
+    data:
+      DATABASE_URL: "{{.Resource.db.url}}"</pre>
+        </div>
+        <p>Put passwords and URLs with passwords in <code>secretOverrides</code>, not in <code>configMapOverrides</code>, because anyone who can read ConfigMaps could read them there.</p>
+      </section>
+
+      <section id="let-the-platform-team-decide" class="docs-section">
+        <h2>Let the platform team decide</h2>
+        <p>Resources in a <code>ServiceProfile</code> apply to every preview of that service. Only the workloads of the profile get the variables, unless <code>services</code> says otherwise:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: api
+  namespace: staging
+spec:
+  workloads:
+    - targetService: api
+  resources:
+    - name: db
+      class: postgres-branch
+      params:
+        host: staging-pg-rw
+        adminSecret: staging-pg-superuser
+        template: app_template</pre>
+        </div>
+        <ul>
+          <li><strong>Locked params.</strong> Some params, such as <code>adminSecret</code>, name a Secret or a server of the baseline. A class marks them as <code>locked</code>, and only a <code>ServiceProfile</code> can set them.</li>
+          <li><strong>Locked profiles.</strong> With <code>lockOverrides: true</code> (the default), a preview can add its services to a resource of the profile (<code>--resource db,service=worker</code>). It can't change or turn off the resource: Klados refuses the preview.</li>
+          <li><strong>Shared resources.</strong> When two profiles define a resource with the same name, class, and params, the preview gets one, and the services of both profiles use it. When the class or params differ, Klados refuses the preview.</li>
+          <li><strong>Unlocked profiles.</strong> With <code>lockOverrides: false</code>, a preview can also change the params, replace the <code>env</code>, or turn off the resource with <code>enabled: false</code> or <code>--no-resource db</code>. Hooks of the profile keep the variables of the profile.</li>
+        </ul>
+        <p><code>KladosPolicy</code> limits what previews can add:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>spec:
+  blockCustomResources: true       # only resources from a ServiceProfile
+  allowedResources:                # a class, a kind to copy, or one object to copy
+    - postgres
+    - redis
+    - StatefulSet/ledger</pre>
+        </div>
+        <p><code>allowedImageRegistries</code> also applies to an image that a preview or a profile sets in <code>params</code>. Klados trusts the images written in a class, because only a cluster administrator can create classes.</p>
+      </section>
+
+      <section id="copy-what-already-runs" class="docs-section">
+        <h2>Copy what already runs</h2>
+        <p>Use <code>from</code> for things that you don't want to describe a second time.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th><code>from.kind</code></th>
+                <th>What a preview gets</th>
+                <th>Guide</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>StatefulSet</code>, <code>Deployment</code></td>
+                <td>The workload with its Services, volumes, and configuration under new names</td>
+                <td><a href="statefulsets.html#copy-a-statefulset-as-a-resource">StatefulSets</a></td>
+              </tr>
+              <tr>
+                <td><code>Cluster</code></td>
+                <td>A CloudNativePG cluster with one instance</td>
+                <td><a href="postgres.html#copy-a-cloudnativepg-cluster">PostgreSQL</a></td>
+              </tr>
+              <tr>
+                <td><code>SecretStore</code>, <code>ClusterSecretStore</code></td>
+                <td>A store of the External Secrets Operator, and the ExternalSecrets that the services use</td>
+                <td><a href="vault.html#external-secrets-operator">Vault and OpenBao</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>data: empty</code> (the default) starts with empty volumes. <code>data: snapshot</code> starts with a CSI snapshot of the volumes.</p>
+      </section>
+
+      <section id="write-a-class" class="docs-section">
+        <h2>Write a class</h2>
+        <p>A class holds the Kubernetes objects of a tool, and says what a preview can set and what it gets back. This one is all that RabbitMQ needs (<a href="https://github.com/klados-io/klados/blob/main/examples/classes/rabbitmq.yaml">examples/classes/rabbitmq.yaml</a>):</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: rabbitmq
+spec:
+  params:
+    image: {default: "rabbitmq:4.1-alpine"}
+  secrets:
+    - name: password # Klados generates it and keeps it in the Secret {{.SecretName}}
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: amqp, port: 5672}
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 100, runAsGroup: 101}
+            containers:
+              - name: rabbitmq
+                image: "{{.Param.image}}"
+                env:
+                  - {name: RABBITMQ_DEFAULT_USER, value: klados}
+                  - name: RABBITMQ_DEFAULT_PASS
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                readinessProbe:
+                  tcpSocket: {port: 5672}
+  outputs:
+    url: "amqp://klados:{{.Secret.password}}@{{.Host}}:5672"
+  env:
+    AMQP_URL: url</pre>
+        </div>
+        <p>Apply it with <code>kubectl apply</code>, and any preview can use <code>--resource queue=rabbitmq</code>.</p>
+        <h3 id="fields">Fields</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>Meaning</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>params</code></td>
+                <td>What a resource can set, each with a <code>default</code>, a <code>description</code>, and <code>locked</code>. A param without a default is required.</td>
+              </tr>
+              <tr>
+                <td><code>secrets</code></td>
+                <td>Secret values. Klados generates a random one, reads it from a Secret in the baseline namespace (<code>from: {name, key}</code>), or makes a self-signed certificate (<code>certificate: true</code>, in the keys <code>&lt;name&gt;.crt</code> and <code>&lt;name&gt;.key</code>).</td>
+              </tr>
+              <tr>
+                <td><code>objects</code></td>
+                <td>The Kubernetes objects to create in the baseline namespace. They must be namespaced, and they can't be Jobs.</td>
+              </tr>
+              <tr>
+                <td><code>create</code></td>
+                <td>A Job that runs once after the objects are ready, for example to load data. It can return values as <code>KEY=value</code> lines in <code>$KLADOS_OUTPUT_FILE</code>.</td>
+              </tr>
+              <tr>
+                <td><code>delete</code></td>
+                <td>A Job that runs before the objects are deleted, for example to drop a database on a shared server. With <code>continueOnFailure: true</code>, a failure doesn't block the deletion.</td>
+              </tr>
+              <tr>
+                <td><code>outputs</code></td>
+                <td>The values that services and other resources can use.</td>
+              </tr>
+              <tr>
+                <td><code>env</code></td>
+                <td>The default variables: a map from variable to output.</td>
+              </tr>
+              <tr>
+                <td><code>database</code></td>
+                <td><code>Own</code> or <code>Shared</code> for databases. Klados runs migration Jobs from a Helm chart only when all databases of the preview are its own.</td>
+              </tr>
+              <tr>
+                <td><code>sleep</code></td>
+                <td>Stops the workloads while the preview sleeps. Leave it off when a restart would lose data.</td>
+              </tr>
+              <tr>
+                <td><code>networkPolicy</code></td>
+                <td>Lets only pods of the same preview connect. Default <code>true</code>.</td>
+              </tr>
+              <tr>
+                <td><code>allowedNamespaces</code></td>
+                <td>Other namespaces that can connect, for example the one of an operator.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>create</code> and <code>delete</code> accept the same fields as <a href="reference.html">hooks</a>, such as <code>serviceAccountName</code> and <code>tokenAudience</code>, except <code>name</code>. Both can run more than once, for example after a crash, so write them so that a second run does no harm.</p>
+        <h3 id="placeholders">Placeholders</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Placeholder</th>
+                <th>Value</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>{{.Name}}</code></td>
+                <td>A name for the objects, unique to the resource and the preview, for example <code>queue-pr-42</code></td>
+              </tr>
+              <tr>
+                <td><code>{{.Host}}</code></td>
+                <td>The DNS name of the Service <code>{{.Name}}</code>, for example <code>queue-pr-42.staging.svc</code></td>
+              </tr>
+              <tr>
+                <td><code>{{.SecretName}}</code></td>
+                <td>The Secret with the values that Klados generated. What the <code>create</code> Job returned is in it too, as <code>output.&lt;KEY&gt;</code>.</td>
+              </tr>
+              <tr>
+                <td><code>{{.PreviewName}}</code>, <code>{{.BaseNamespace}}</code></td>
+                <td>The preview and its baseline namespace</td>
+              </tr>
+              <tr>
+                <td><code>{{.Param.&lt;name&gt;}}</code></td>
+                <td>A param</td>
+              </tr>
+              <tr>
+                <td><code>{{.Secret.&lt;name&gt;}}</code></td>
+                <td>A secret value. Only in <code>outputs</code> and in objects of kind <code>Secret</code>. In a pod, use a <code>secretKeyRef</code> to <code>{{.SecretName}}</code>.</td>
+              </tr>
+              <tr>
+                <td><code>{{.JobOutput.&lt;KEY&gt;}}</code></td>
+                <td>A value that the <code>create</code> Job returned. Only in <code>outputs</code>.</td>
+              </tr>
+              <tr>
+                <td><code>{{int .Param.&lt;name&gt;}}</code></td>
+                <td>A param as a number, for fields such as <code>runAsUser</code></td>
+              </tr>
+              <tr>
+                <td><code>{{urlquery .Secret.&lt;name&gt;}}</code></td>
+                <td>A value escaped for a URL</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>A placeholder that Klados doesn't know is an error. Text without the dot, such as <code>{{username}}</code>, stays as it is.</p>
+        <h3 id="use-another-operator">Use another operator</h3>
+        <p>The objects can be of any kind. If your cluster has an operator for the tool, let it do the work. This class makes a topic on a shared Kafka that <a href="https://strimzi.io">Strimzi</a> runs:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: kafka-topic
+spec:
+  networkPolicy: false
+  objects:
+    - apiVersion: kafka.strimzi.io/v1beta2
+      kind: KafkaTopic
+      metadata:
+        name: "{{.Name}}"
+        labels: {strimzi.io/cluster: staging}
+        annotations:
+          klados.io/ready-condition: Ready # wait for this condition in the status
+      spec: {partitions: 1, replicas: 1}
+  outputs:
+    topic: "{{.Name}}"
+  env:
+    ORDERS_TOPIC: topic</pre>
+        </div>
+        <p>Klados waits for Deployments and StatefulSets by itself. For other kinds, the annotation <code>klados.io/ready-condition</code> names the condition to wait for.</p>
+        <p>The operator of Klados needs permission for the new kind. With the Helm chart:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>rbac:
+  extraRules:
+    - apiGroups: ["kafka.strimzi.io"]
+      resources: ["kafkatopics"]
+      verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]</pre>
         </div>
       </section>
 
-      <!-- How state isolation works -->
-      <section id="how-it-works" class="docs-section">
-        <h2>How Klados wires stateful services</h2>
+      <section id="what-happens-over-time" class="docs-section">
+        <h2>What happens over time</h2>
         <ul>
-          <li><strong>Shared within one preview, isolated from everything else:</strong> If PR #42 swaps <code>api</code>, <code>billing</code>, and <code>worker</code>, all three connect to PR #42's PostgreSQL branch and Redis instance—never to baseline or to PR #43.</li>
-          <li><strong>Injected via environment variables:</strong> Klados injects connection URLs and split credentials into both application containers and init containers so schema migrations run automatically against preview state. See <a href="architecture.html#db-redis-why">why stateful services use env injection instead of GAMMA mesh routing</a>.</li>
-          <li><strong>Cleaned up automatically:</strong> When a preview is deleted or its TTL expires, Klados drops cloned databases and roles, flushes leased Redis indexes, and deletes ephemeral pods, PVCs, and Secrets via finalizers.</li>
+          <li><strong>Status.</strong> <code>klados status pr-42</code> and <code>status.resources</code> show each resource, whether it is ready, and what it waits for, such as a pod whose image does not exist. The condition <code>ResourcesReady</code> sums them up.</li>
+          <li><strong>Changes.</strong> New params update the objects in place. If a pod can't start, for example because of a wrong image, correct the param and Klados replaces the pod. A resource that gets another class or source is deleted, including its data, and made anew. Changing a class also changes the running previews that use it. Klados leaves existing volumes, and the fields of a StatefulSet that Kubernetes doesn't let anyone change, as they are.</li>
+          <li><strong>Hooks.</strong> Resources are ready before <code>preProvision</code> hooks run, and the hooks get their variables. A hook of a <code>ServiceProfile</code> gets only the variables of resources in profiles. If two resources set the same variable for different services, hooks don't get that variable, only <code>&lt;resource&gt;__&lt;output&gt;</code>, such as <code>db__url</code>.</li>
+          <li><strong>Deletion.</strong> Klados runs the <code>postTeardown</code> hooks, then the <code>delete</code> Job of each resource, and then deletes its objects and volumes. The preview is gone when its volumes are, or after two minutes if Kubernetes can't remove one. Klados keeps what it needs for that in <code>status.resources</code>, so a class or profile that is gone doesn't stop the cleanup.</li>
         </ul>
-      </section>
-
-      <!-- Composable stateful primitives -->
-      <section id="extensibility" class="docs-section">
-        <h2>Composable stateful primitives</h2>
-        <p>
-          Beyond native PostgreSQL and Redis controllers, Klados provides five orthogonal Kubernetes-native primitives so platform teams can isolate any stateful dependency cleanly inside a locked <code>ServiceProfile</code>:
-        </p>
-        <ul>
-          <li><strong><code>ephemeralServices</code>:</strong> Spin up any containerized dependency per preview (OpenBao, Vault, MinIO, Redpanda/Kafka, MongoDB, MySQL, OpenSearch) with <code>NetworkPolicy</code> isolation, persistent <code>generatedSecrets</code>, templated <code>configFiles</code>, readiness probes, and <code>injectEnv</code>.</li>
-          <li><strong><code>externalSecrets</code> (ESO):</strong> Provision a namespaced preview <code>SecretStore</code>, clone referenced or <code>autoDiscover</code>ed <code>ExternalSecret</code>s without mutating <code>remoteRef</code> keys, and rewire pod Secret references automatically.</li>
-          <li><strong><code>secretOverrides</code> &amp; <code>configMapOverrides</code>:</strong> Clone baseline (or ESO-synced preview) Kubernetes <code>Secret</code>s and <code>ConfigMap</code>s with templated overrides and rewire all pod volume, <code>envFrom</code>, and key references.</li>
-          <li><strong><code>volumeOverrides</code> &amp; <code>StatefulSet</code> cloning:</strong> Isolate <code>VolumeClaimTemplates</code>, headless Services, and persistent volumes via <code>ephemeralPVC</code> (including cross-service <code>sharedName</code>), <code>emptyDir</code>, or <code>subPath</code>.</li>
-          <li><strong><code>hooks.preProvision</code> &amp; <code>hooks.postTeardown</code>:</strong> Run short-lived Jobs with their own least-privilege <code>ServiceAccount</code> to provision external buckets, Vault/OpenBao namespaces, or topics, emit <code>KEY=VALUE</code> outputs via <code>$KLADOS_OUTPUT_FILE</code>, and clean up via finalizers.</li>
-        </ul>
-        <p>
-          See the <a href="statefulsets.html">StatefulSets &amp; Ephemeral Services guide</a> and the <a href="reference.html#serviceprofile"><code>ServiceProfile</code> reference</a> for full examples.
-        </p>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">
@@ -177,9 +607,13 @@
 
     <aside class="docs-toc" aria-label="On this page">
       <div class="docs-toc-title">On this page</div>
-      <a class="docs-toc-link active" href="#supported">Native integrations</a>
-      <a class="docs-toc-link" href="#how-it-works">How wiring works</a>
-      <a class="docs-toc-link" href="#extensibility">Other stateful services</a>
+      <a class="docs-toc-link active" href="#overview">Overview</a>
+      <a class="docs-toc-link" href="#classes-that-klados-ships">Classes that Klados ships</a>
+      <a class="docs-toc-link" href="#choose-the-variables">Choose the variables</a>
+      <a class="docs-toc-link" href="#let-the-platform-team-decide">Let the platform team decide</a>
+      <a class="docs-toc-link" href="#copy-what-already-runs">Copy what already runs</a>
+      <a class="docs-toc-link" href="#write-a-class">Write a class</a>
+      <a class="docs-toc-link" href="#what-happens-over-time">What happens over time</a>
     </aside>
   </div>
 

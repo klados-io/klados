@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -102,7 +102,7 @@
 
       <h1>Agent Substrate integration</h1>
       <p class="docs-lead">
-        Route and isolate previews against a shared <strong>Agent Substrate</strong> control plane—giving each preview its own <strong>atespace</strong>, session volume, actor egress allowlist, and teardown hook without cloning Substrate itself.
+        Route and isolate previews against a shared <strong>Agent Substrate</strong> control plane—giving each preview its own <strong>atespace</strong>, session volume, actor egress allowlist, and cleanup without cloning Substrate itself.
       </p>
 
       <!-- Do you need to clone Substrate? -->
@@ -252,7 +252,35 @@ roleRef:
   name: klados-read-pv-volume-id</pre>
         </div>
 
-        <h3>2. Platform-owned <code>ServiceProfile</code></h3>
+        <h3>2. A class for atespaces</h3>
+        <p>
+          An atespace is a <a href="stateful-services.html">resource</a> of the preview, so Klados needs no special support for it. This class gives each preview the name of its atespace, and deletes the atespace with everything in it when the preview is deleted. The complete file, with the commands of the Job, is <a href="https://github.com/klados-io/klados/blob/main/examples/classes/atespace.yaml">examples/classes/atespace.yaml</a>.
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>atespace.yaml</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: atespace
+spec:
+  params:
+    image: {default: "registry.example.com/org/substrate-cli:1", locked: true}
+    api: {default: "https://api.ate-system.svc", locked: true}
+  delete:
+    image: "{{.Param.image}}"
+    serviceAccountName: klados-substrate # must be an owner of the atespace
+    tokenAudience: api.ate-system.svc    # token at /var/run/secrets/klados/token
+    # env, command, and args: delete the actors, templates, shared volumes, and then the atespace
+  outputs:
+    name: "preview-{{.PreviewName}}"
+  env:
+    SUBSTRATE_ATESPACE: name</pre>
+        </div>
+
+        <h3>3. Platform-owned <code>ServiceProfile</code></h3>
         <div class="callout">
           <strong>Session volume &amp; whole-file <code>setup.yaml</code>:</strong> An <code>ephemeralPVC</code> alone only gives the cloned app a new PVC—actors would still mount the baseline volume unless <code>sharedVolumes[].volumeId</code> in <code>setup.yaml</code> uses <code>{{.HookOutput.SESSION_VOLUME_ID}}</code>. Because <code>configMapOverrides</code> replaces the entire <code>setup.yaml</code> key, supply the full <code>setup.yaml</code> file (both <code>sharedVolumes</code> and <code>actorTemplate</code>).
         </div>
@@ -275,8 +303,6 @@ spec:
       httpRouteRef: staging-route
       meshRouting: true
       envOverrides:
-        - name: SUBSTRATE_ATESPACE
-          value: "preview-$(PREVIEW_ID)"
         # Placeholder — replace with the callback URL env var your app reads:
         - name: APP_BASE_URL
           value: "http://api-$(PREVIEW_ID).staging.svc.cluster.local:8080"
@@ -314,6 +340,9 @@ spec:
                     external:
                       sharedVolume:
                         name: session-data
+  resources:
+    - name: atespace
+      class: atespace # sets SUBSTRATE_ATESPACE, and deletes the atespace with the preview
   hooks:
     # When api creates its own atespace, shared volumes, and base template at startup,
     # preProvision is only needed to resolve the backing volumeId of KLADOS_PVC_SESSION_DATA.
@@ -327,30 +356,10 @@ spec:
             PV_NAME=$(kubectl -n "${BASE_NAMESPACE}" get pvc "${KLADOS_PVC_SESSION_DATA}" -o jsonpath='{.spec.volumeName}')
             VOL_ID=$(kubectl get pv "${PV_NAME}" -o jsonpath='{.spec.csi.volumeHandle}')
             mkdir -p "$(dirname "${KLADOS_OUTPUT_FILE}")"
-            echo "SESSION_VOLUME_ID=${VOL_ID}" &gt; "${KLADOS_OUTPUT_FILE}"
-    # Tears down preview actors, templates, shared volumes, and the atespace via Substrate's API.
-    # Persisted in status.registeredTeardownHooks so cleanup still runs if api is removed early.
-    postTeardown:
-      - name: substrate-down
-        image: registry.example.com/org/substrate-cli:1
-        serviceAccountName: klados-substrate-hook
-        # Mounts a token with this audience at /var/run/secrets/klados/token:
-        tokenAudience: api.ate-system.svc
-        env:
-          - name: SUBSTRATE_API_URL
-            value: "https://api.ate-system.svc"
-        command: ["sh", "-eu", "-c"]
-        args:
-          - |
-            ATESPACE="preview-${PREVIEW_ID}"
-            TOKEN=$(cat /var/run/secrets/klados/token)
-            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-actors --all
-            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-templates --all
-            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-shared-volumes --all
-            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" delete-atespace "${ATESPACE}"</pre>
+            echo "SESSION_VOLUME_ID=${VOL_ID}" &gt; "${KLADOS_OUTPUT_FILE}"</pre>
         </div>
 
-        <h3>3. Deploy from CI</h3>
+        <h3>4. Deploy from CI</h3>
         <div class="terminal" data-term-tabs>
           <div class="terminal-bar">
             <div class="terminal-left">
@@ -395,12 +404,12 @@ klados up "pr-${PR_NUMBER}" -n staging \
           <li><strong>Actor egress policy AND <code>NetworkPolicy</code>:</strong> Substrate enforces a per-actor egress allowlist—add the preview app address, with its <code>http://</code>, <code>https://</code>, or <code>tls://</code> scheme, to <code>SUBSTRATE_ACTOR_EGRESS</code> (and IAM destination grants if enforced) in addition to ensuring Kubernetes <code>NetworkPolicy</code> allows egress to <code>baseNamespace</code> (or pods labeled <code>app.kubernetes.io/managed-by: klados</code>).</li>
           <li><strong>Sweeper safety via atespace:</strong> Isolating each preview into <code>SUBSTRATE_ATESPACE=preview-$(PREVIEW_ID)</code> keeps the cloned app's sweepers away from baseline actors as long as sweepers scope to their own atespace. Without a dedicated atespace and session volume, a clone can suspend baseline sessions or delete baseline templates and shared session files.</li>
           <li><strong>Images passed in environment variables:</strong> The image registry allowlists check image fields. To check variables such as <code>SUBSTRATE_ACTOR_IMAGE</code> as well, list them in <code>KladosPolicy.spec.imageEnvVars</code>. An image inside <code>setup.yaml</code> isn't checked.</li>
-          <li><strong>The cleanup hook must own the atespace:</strong> Substrate lets only an owner delete what is in an atespace, and the owner is whoever created it: here, the preview's app and not the hook. Make the hook's ServiceAccount an owner too. Otherwise the cleanup is refused and the preview stays in <code>Terminating</code>.</li>
+          <li><strong>The cleanup Job must own the atespace:</strong> Substrate lets only an owner delete what is in an atespace, and the owner is whoever created it: here, the preview's app and not the Job. Make the Job's ServiceAccount an owner too. Otherwise the cleanup is refused and the preview stays in <code>Terminating</code>.</li>
           <li><strong>The volume's own attributes:</strong> Some CSI drivers need more than the volume ID. The NFS driver, for example, reads <code>server</code>, <code>share</code>, and <code>subdir</code>. If your <code>setup.yaml</code> sets such attributes, read them from the same PV (<code>.spec.csi.volumeAttributes</code>) and replace all of them. With the new ID but the baseline's attributes, actors can mount the <strong>baseline's</strong> files, and a preview's cleanup can then delete them.</li>
           <li><strong>Services that share the session volume:</strong> If other swapped services mount the same files, set the same <code>pvc.sharedName</code> on each service's <code>ephemeralPVC</code> override. Otherwise each service gets its own empty volume.</li>
           <li><strong>StorageClass binding mode:</strong> If your default <code>StorageClass</code> uses <code>WaitForFirstConsumer</code>, set <code>volumeOverrides[].pvc.storageClassName</code> to an <code>Immediate</code>-binding <code>StorageClass</code> so <code>resolve-volume-id</code> can read the bound PV's <code>volumeHandle</code> before workloads start.</li>
           <li><strong><code>idleSleepAfter</code> vs. direct callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running actors bypass the proxy and fail if <code>api-&lt;preview&gt;</code> scaled to <code>0</code>—set <code>idleSleepAfter</code> above max session duration or omit it.</li>
-          <li><strong>Service-removal teardown:</strong> Klados persists registered <code>postTeardown</code> hooks in <code>status.registeredTeardownHooks</code>, so <code>substrate-down</code> still runs even if <code>api</code> is removed from <code>spec.services</code> before deleting the preview.</li>
+          <li><strong>Cleanup when a service is removed:</strong> Klados records the delete Job of the atespace in <code>status.resources</code>, so it still runs after <code>api</code>, its profile, or the class is gone.</li>
         </ul>
       </section>
 

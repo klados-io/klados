@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -19,8 +20,6 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
-	"github.com/klados-io/klados/internal/ephemeral"
-	"github.com/klados-io/klados/internal/eso"
 )
 
 func branchingTestScheme(t *testing.T) *runtime.Scheme {
@@ -35,7 +34,7 @@ func branchingTestScheme(t *testing.T) *runtime.Scheme {
 	if err := previewv1alpha1.AddToScheme(s); err != nil {
 		t.Fatalf("klados scheme: %v", err)
 	}
-	gv := schema.GroupVersion{Group: eso.ESOGroup, Version: "v1"}
+	gv := schema.GroupVersion{Group: esoGroup, Version: "v1"}
 	s.AddKnownTypeWithName(gv.WithKind("SecretStore"), &unstructured.Unstructured{})
 	s.AddKnownTypeWithName(gv.WithKind("SecretStoreList"), &unstructured.UnstructuredList{})
 	s.AddKnownTypeWithName(gv.WithKind("ClusterSecretStore"), &unstructured.Unstructured{})
@@ -45,7 +44,7 @@ func branchingTestScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
+func TestReconcile_OpenBaoESOAndSecretOverridesEndToEnd(t *testing.T) {
 	scheme := branchingTestScheme(t)
 	ctx := context.Background()
 	replicas := int32(1)
@@ -126,7 +125,19 @@ func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
 		},
 	}
 
-	// Platform-owned ServiceProfile combining OpenBao ephemeralService + ESO + SecretOverride.
+	baseStore := &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "external-secrets.io/v1",
+			"kind":       "ClusterSecretStore",
+			"metadata":   map[string]interface{}{"name": "staging-vault"},
+			"spec": map[string]interface{}{"provider": map[string]interface{}{"vault": map[string]interface{}{
+				"server": "https://vault.staging", "path": "secret", "version": "v2",
+				"auth": map[string]interface{}{"kubernetes": map[string]interface{}{"role": "eso"}},
+			}}},
+		},
+	}
+
+	// Platform-owned ServiceProfile combining OpenBao + ESO + SecretOverride.
 	profile := &previewv1alpha1.ServiceProfile{
 		ObjectMeta: metav1.ObjectMeta{Name: "payments", Namespace: "staging"},
 		Spec: previewv1alpha1.ServiceProfileSpec{
@@ -138,35 +149,20 @@ func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
 							Name: "payments-override-sec",
 							Data: map[string]string{
 								"api_key":    "preview-{{.PreviewName}}",
-								"vault_addr": "{{.EphemeralService.openbao.URL}}",
+								"vault_addr": "{{.Resource.openbao.url}}",
 							},
 						},
 					},
 				},
 			},
-			EphemeralServices: []previewv1alpha1.EphemeralServiceSpec{
+			Resources: []previewv1alpha1.ResourceSpec{
+				{Name: "openbao", Class: "openbao"},
 				{
-					Name:              "openbao",
-					Image:             "openbao/openbao:2",
-					Port:              8200,
-					ReadinessPath:     "/v1/sys/health",
-					GeneratedSecrets:  []string{"root_token"},
-					AllowedNamespaces: []string{"external-secrets"},
-					InjectEnv: map[string]string{
-						"VAULT_ADDR":  "{{.ServiceURL}}",
-						"VAULT_TOKEN": "{{.GeneratedSecret.root_token}}",
-					},
-				},
-			},
-			ExternalSecrets: &previewv1alpha1.ExternalSecretsSpec{
-				AutoDiscover: true,
-				Store: &previewv1alpha1.ExternalSecretsStoreSpec{
-					Vault: &previewv1alpha1.ESOVaultStoreOverride{
-						Server:          "{{.EphemeralService.openbao.URL}}",
-						Path:            "secret",
-						Version:         "v2",
-						TokenSecretName: "{{.EphemeralService.openbao.AuthSecretName}}",
-						TokenSecretKey:  "root_token",
+					Name: "secrets",
+					From: &previewv1alpha1.ResourceSource{Kind: "ClusterSecretStore", Name: "staging-vault"},
+					Params: map[string]string{
+						"server":          "{{.Resource.openbao.url}}",
+						"tokenSecretName": "{{.Resource.openbao.secretName}}",
 					},
 				},
 			},
@@ -182,10 +178,9 @@ func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
 		},
 	}
 
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := applyClient(scheme).
 		WithStatusSubresource(preview, &appsv1.Deployment{}).
-		WithObjects(baseDeploy, baseSvc, baseOverrideSec, baseES, profile, preview).
+		WithObjects(baseDeploy, baseSvc, baseOverrideSec, baseES, baseStore, shippedClass(t, "openbao"), profile, preview).
 		Build()
 
 	now := time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)
@@ -193,8 +188,8 @@ func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
 		Client: c,
 		Scheme: scheme,
 		Policy: &PolicyConfig{
-			AllowedImageRegistries:       []string{"ghcr.io/org", "openbao/openbao"},
-			BlockCallerSecretRefs:        true,
+			AllowedImageRegistries: []string{"ghcr.io/org"},
+			BlockCallerSecretRefs:  true,
 		},
 		Now: func() time.Time { return now },
 	}
@@ -204,23 +199,22 @@ func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
 	if _, err := r.Reconcile(ctx, req); err != nil {
 		t.Fatalf("reconcile 1: %v", err)
 	}
-	// Reconcile 2: creates ephemeral OpenBao Deployment, requeues waiting for it to be ready.
+	// Reconcile 2: creates OpenBao Deployment, requeues waiting for it to be ready.
 	res2, err := r.Reconcile(ctx, req)
 	if err != nil {
 		t.Fatalf("reconcile 2: %v", err)
 	}
 	if res2.RequeueAfter == 0 {
-		t.Fatalf("expected requeue while ephemeral OpenBao pod starts")
+		t.Fatalf("expected requeue while OpenBao pod starts")
 	}
 
-	// Mark ephemeral OpenBao Deployment Ready.
+	// Mark OpenBao Deployment Ready.
 	ephDep := &appsv1.Deployment{}
-	ephDepName := ephemeral.ResourceName("pr-99", "openbao")
+	ephDepName := "openbao-pr-99"
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: ephDepName}, ephDep); err != nil {
-		t.Fatalf("get ephemeral OpenBao deployment: %v", err)
+		t.Fatalf("get OpenBao deployment: %v", err)
 	}
-	ephDep.Status.ReadyReplicas = 1
-	ephDep.Status.UpdatedReplicas = 1
+	ephDep.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
 	if err := c.Status().Update(ctx, ephDep); err != nil {
 		t.Fatalf("update ephemeral deployment status: %v", err)
 	}
@@ -234,10 +228,29 @@ func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
 		t.Fatalf("expected requeue while cloned ExternalSecret syncs")
 	}
 
-	// Simulate ESO setting Ready=True on cloned ExternalSecret.
+	// The copy of the store points at the preview's OpenBao with its token, and nothing of the original login is left.
+	store := &unstructured.Unstructured{}
+	store.SetGroupVersionKind(schema.GroupVersionKind{Group: esoGroup, Version: "v1", Kind: "SecretStore"})
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "secrets-pr-99"}, store); err != nil {
+		t.Fatalf("get copied SecretStore: %v", err)
+	}
+	vault, _, _ := unstructured.NestedMap(store.Object, "spec", "provider", "vault")
+	wantVault := map[string]interface{}{
+		"server": "http://openbao-pr-99.staging.svc:8200", "path": "secret", "version": "v2",
+		"auth": map[string]interface{}{"tokenSecretRef": map[string]interface{}{"name": "klados-resource-openbao-pr-99", "key": "token"}},
+	}
+	if !reflect.DeepEqual(vault, wantVault) {
+		t.Fatalf("copied store has %v, want %v", vault, wantVault)
+	}
+
+	// Simulate ESO setting Ready=True on the copied store and the cloned ExternalSecret.
+	store.Object["status"] = map[string]interface{}{"conditions": []interface{}{map[string]interface{}{"type": "Ready", "status": "True"}}}
+	if err := c.Update(ctx, store); err != nil {
+		t.Fatalf("update copied SecretStore: %v", err)
+	}
 	clonedES := &unstructured.Unstructured{}
-	clonedES.SetGroupVersionKind(schema.GroupVersionKind{Group: eso.ESOGroup, Version: "v1", Kind: "ExternalSecret"})
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "payments-es-prev-pr-99"}, clonedES); err != nil {
+	clonedES.SetGroupVersionKind(schema.GroupVersionKind{Group: esoGroup, Version: "v1", Kind: "ExternalSecret"})
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "payments-es-secrets-pr-99"}, clonedES); err != nil {
 		t.Fatalf("get cloned ExternalSecret: %v", err)
 	}
 	clonedES.Object["status"] = map[string]interface{}{
@@ -261,11 +274,11 @@ func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
 
 	// Verify ESO secret rewiring on volume & envFrom.
 	podSpec := prevDeploy.Spec.Template.Spec
-	if podSpec.Volumes[0].Secret.SecretName != "payments-eso-sec-prev-pr-99" {
-		t.Fatalf("expected ESO volume secret rewired to payments-eso-sec-prev-pr-99, got %q", podSpec.Volumes[0].Secret.SecretName)
+	if podSpec.Volumes[0].Secret.SecretName != "payments-eso-sec-secrets-pr-99" {
+		t.Fatalf("expected ESO volume secret rewired to payments-eso-sec-secrets-pr-99, got %q", podSpec.Volumes[0].Secret.SecretName)
 	}
-	if podSpec.Containers[0].EnvFrom[0].SecretRef.Name != "payments-eso-sec-prev-pr-99" {
-		t.Fatalf("expected ESO envFrom secret rewired to payments-eso-sec-prev-pr-99, got %q", podSpec.Containers[0].EnvFrom[0].SecretRef.Name)
+	if podSpec.Containers[0].EnvFrom[0].SecretRef.Name != "payments-eso-sec-secrets-pr-99" {
+		t.Fatalf("expected ESO envFrom secret rewired to payments-eso-sec-secrets-pr-99, got %q", podSpec.Containers[0].EnvFrom[0].SecretRef.Name)
 	}
 
 	// Verify SecretOverride cloned Secret + rewiring on secretKeyRef & projected volume.
@@ -299,23 +312,16 @@ func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
 	}
 	if string(clonedOverride.Data["keep_me"]) != "original" ||
 		string(clonedOverride.Data["api_key"]) != "preview-pr-99" ||
-		string(clonedOverride.Data["vault_addr"]) != "http://eph-prev-pr-99-openbao:8200" {
+		string(clonedOverride.Data["vault_addr"]) != "http://openbao-pr-99.staging.svc:8200" {
 		t.Fatalf("unexpected cloned override secret data: %#v", clonedOverride.Data)
 	}
 
-	// Verify PreviewEnvironment status records EphemeralServices and ExternalSecrets.
 	cur := &previewv1alpha1.PreviewEnvironment{}
 	if err := c.Get(ctx, req.NamespacedName, cur); err != nil {
 		t.Fatalf("get preview: %v", err)
 	}
-	if len(cur.Status.EphemeralServices) != 1 || !cur.Status.EphemeralServices[0].Ready {
-		t.Fatalf("expected ready ephemeral service in status, got %#v", cur.Status.EphemeralServices)
-	}
-	if cur.Status.ExternalSecrets == nil || !cur.Status.ExternalSecrets.Ready || cur.Status.ExternalSecrets.ClonedSecrets["payments-eso-sec"] != "payments-eso-sec-prev-pr-99" {
-		t.Fatalf("unexpected status.externalSecrets: %#v", cur.Status.ExternalSecrets)
-	}
 
-	// Trigger deletion and verify full teardown cleans up workloads, SecretOverride, ESO, and ephemeral OpenBao.
+	// Trigger deletion and verify full teardown cleans up workloads, SecretOverride, ESO, and OpenBao.
 	if err := c.Delete(ctx, cur); err != nil {
 		t.Fatalf("delete preview: %v", err)
 	}
@@ -324,65 +330,31 @@ func TestReconcile_OpenBaoEphemeralESOAndSecretOverridesEndToEnd(t *testing.T) {
 	}
 
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: ephDepName}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected ephemeral OpenBao Deployment deleted on teardown")
+		t.Fatalf("expected OpenBao Deployment deleted on teardown")
 	}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: expectedOverrideSec}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected cloned SecretOverride Secret deleted on teardown")
 	}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "payments-es-prev-pr-99"}, clonedES); !apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "payments-es-secrets-pr-99"}, clonedES); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected cloned ExternalSecret deleted on teardown")
 	}
 }
 
-func TestPolicy_BlocksCustomEphemeralExternalSecretsAndUnsafeRefs(t *testing.T) {
+func TestPolicy_BlocksCallerSecretRefs(t *testing.T) {
 	scheme := branchingTestScheme(t)
 	ctx := context.Background()
 
 	pol := &previewv1alpha1.KladosPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "strict", Namespace: "staging"},
 		Spec: previewv1alpha1.KladosPolicySpec{
-			AllowedImageRegistries:       []string{"ghcr.io/org"},
-			BlockCustomEphemeralServices: true,
-			BlockCustomExternalSecrets:   true,
-			BlockCallerSecretRefs:        true,
+			AllowedImageRegistries: []string{"ghcr.io/org"},
+			BlockCallerSecretRefs:  true,
 		},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pol).Build()
 	pCfg := &PolicyConfig{}
 
-	// 1. Caller custom ephemeralServices blocked by BlockCustomEphemeralServices.
-	p1 := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "p1", Namespace: "staging"},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: "staging",
-			TargetService: "api",
-			Image:         "ghcr.io/org/api:1",
-			EphemeralServices: []previewv1alpha1.EphemeralServiceSpec{
-				{Name: "openbao", Image: "ghcr.io/org/openbao:2", Port: 8200},
-			},
-		},
-	}
-	res1, _, _ := resolvePreviewWithProfiles(ctx, c, p1)
-	if reason, err := pCfg.ValidateResolved(ctx, c, p1, res1); err == nil || reason != "CustomEphemeralServicesDenied" {
-		t.Fatalf("expected CustomEphemeralServicesDenied, got reason=%q err=%v", reason, err)
-	}
-
-	// 2. Caller custom externalSecrets blocked by BlockCustomExternalSecrets.
-	p2 := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "p2", Namespace: "staging"},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace:   "staging",
-			TargetService:   "api",
-			Image:           "ghcr.io/org/api:1",
-			ExternalSecrets: &previewv1alpha1.ExternalSecretsSpec{AutoDiscover: true},
-		},
-	}
-	res2, _, _ := resolvePreviewWithProfiles(ctx, c, p2)
-	if reason, err := pCfg.ValidateResolved(ctx, c, p2, res2); err == nil || reason != "CustomExternalSecretsDenied" {
-		t.Fatalf("expected CustomExternalSecretsDenied, got reason=%q err=%v", reason, err)
-	}
-
-	// 3. Caller secretOverride blocked by BlockCallerSecretRefs.
+	// Caller secretOverride blocked by BlockCallerSecretRefs.
 	p3 := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "p3", Namespace: "staging"},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
@@ -399,7 +371,7 @@ func TestPolicy_BlocksCustomEphemeralExternalSecretsAndUnsafeRefs(t *testing.T) 
 		t.Fatalf("expected CallerSecretRefDenied, got reason=%q err=%v", reason, err)
 	}
 
-	// 4. Protected ephemeral auth secret is always denied even without BlockCallerSecretRefs.
+	// The Secret of a resource is always denied even without BlockCallerSecretRefs.
 	p4 := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "p4", Namespace: "staging"},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
@@ -407,43 +379,11 @@ func TestPolicy_BlocksCustomEphemeralExternalSecretsAndUnsafeRefs(t *testing.T) 
 			TargetService: "api",
 			Image:         "ghcr.io/org/api:1",
 			SecretOverrides: []previewv1alpha1.SecretOverride{
-				{Name: "eph-prev-other-openbao-auth", Data: map[string]string{"k": "v"}},
+				{Name: "klados-resource-openbao-other", Data: map[string]string{"k": "v"}},
 			},
 		},
 	}
 	if reason, err := (&PolicyConfig{}).ValidateResolved(ctx, nil, p4, nil); err == nil || reason != "ProtectedSecretDenied" {
 		t.Fatalf("expected ProtectedSecretDenied, got reason=%q err=%v", reason, err)
-	}
-
-	// 5. Unsafe injectEnv name (e.g. LD_PRELOAD) rejected unconditionally.
-	p5 := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "p5", Namespace: "staging"},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: "staging",
-			TargetService: "api",
-			Image:         "ghcr.io/org/api:1",
-			EphemeralServices: []previewv1alpha1.EphemeralServiceSpec{
-				{Name: "openbao", Image: "ghcr.io/org/openbao:2", Port: 8200, InjectEnv: map[string]string{"LD_PRELOAD": "/evil.so"}},
-			},
-		},
-	}
-	if reason, err := (&PolicyConfig{}).ValidateResolved(ctx, nil, p5, nil); err == nil || reason != "UnsafeEnvVarName" {
-		t.Fatalf("expected UnsafeEnvVarName, got reason=%q err=%v", reason, err)
-	}
-
-	// 6. Disallowed ephemeralService image rejected by AllowedImageRegistries.
-	p6 := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "p6", Namespace: "staging"},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: "staging",
-			TargetService: "api",
-			Image:         "ghcr.io/org/api:1",
-			EphemeralServices: []previewv1alpha1.EphemeralServiceSpec{
-				{Name: "openbao", Image: "evil.io/openbao:2", Port: 8200},
-			},
-		},
-	}
-	if reason, err := (&PolicyConfig{AllowedImageRegistries: []string{"ghcr.io/org"}}).ValidateResolved(ctx, nil, p6, nil); err == nil || reason != "ImageNotAllowed" {
-		t.Fatalf("expected ImageNotAllowed, got reason=%q err=%v", reason, err)
 	}
 }

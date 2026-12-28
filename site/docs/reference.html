@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -134,24 +134,9 @@
                 <td><code>mode</code> (<code>header</code>, <code>subdomain</code>, <code>both</code>, or <code>proxy</code>), <code>useBaggage</code>, <code>baggageKey</code>, <code>randomHeaderValue</code>, <code>proxyBaseDomain</code>, <code>unifiedSubdomain</code>, <code>rewriteServiceUrls</code>, and <code>httpRouteOverrides[]</code>.</td>
               </tr>
               <tr>
-                <td><code>spec.postgres</code></td>
-                <td><code>PostgresSpec</code></td>
-                <td><code>mode</code> (<code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, or <code>shared</code>), <code>copyMode</code>, <code>databases[]</code>, <code>splitEnv</code>, <code>clusterRef</code>, <code>templateDatabase</code>, <code>autoLatestSnapshot</code>, <code>storage</code>, and <code>tls</code>.</td>
-              </tr>
-              <tr>
-                <td><code>spec.redis</code></td>
-                <td><code>RedisSpec</code></td>
-                <td><code>mode</code> (<code>ephemeral</code> by default, or <code>logical-db</code>), <code>auth</code>, <code>networkPolicy</code>, <code>authSecretRef</code>, <code>tls</code>, <code>envVarNames[]</code>, <code>resources</code>, <code>maxMemory</code>, and <code>sleepWhenIdle</code>.</td>
-              </tr>
-              <tr>
-                <td><code>spec.ephemeralServices[]</code></td>
-                <td><code>[]EphemeralServiceSpec</code></td>
-                <td>Reusable per-preview ephemeral pods (OpenBao, Vault, MinIO, Kafka/Redpanda, MongoDB, MySQL, OpenSearch) with <code>generatedSecrets</code>, templated <code>configFiles</code>, <code>readinessPath</code>, <code>networkPolicy</code> + <code>allowedNamespaces</code>, and <code>injectEnv</code>.</td>
-              </tr>
-              <tr>
-                <td><code>spec.externalSecrets</code></td>
-                <td><code>ExternalSecretsSpec</code></td>
-                <td>External Secrets Operator (ESO) branching: namespaced preview <code>SecretStore</code> (<code>sourceStoreRef</code>, <code>vault</code> overrides), explicit <code>refs[]</code> or <code>autoDiscover</code> cloning, and automatic pod Secret rewiring.</td>
+                <td><code>spec.resources[]</code></td>
+                <td><code>[]ResourceSpec</code></td>
+                <td>Databases, caches, queues, and other tools for this preview: <code>name</code>, <code>class</code> (a <code>ResourceClass</code>) or <code>from</code> (<code>kind</code> and <code>name</code> of something to copy), <code>data</code> (<code>empty</code> or <code>snapshot</code>, for copies), <code>params</code>, <code>env</code> (variable to output), <code>services</code>, and <code>enabled</code>. See <a href="stateful-services.html">Resources</a>.</td>
               </tr>
               <tr>
                 <td><code>spec.secretOverrides[]</code></td>
@@ -209,14 +194,16 @@ spec:
     useBaggage: true
     randomHeaderValue: true
     proxyBaseDomain: preview.example.com
-  postgres:
-    mode: ephemeral-schema
-    copyMode: schema
-    clusterRef: main-pg
-  redis:
-    mode: ephemeral
-    auth: true
-    networkPolicy: true
+  resources:
+    - name: db
+      class: postgres
+      params: {storage: 5Gi}
+    - name: cache
+      class: redis
+    - name: ledger
+      from: {kind: StatefulSet, name: ledger}
+      data: snapshot
+      env: {LEDGER_ADDRESS: address}
   idleSleepAfter: 30m
   ttl: 24h</pre>
         </div>
@@ -256,9 +243,13 @@ spec:
           pvc:
             size: 5Gi
             sharedName: sessions # optional: services using the same name mount one PVC
-  redis:
-    mode: ephemeral
-    envVarNames: ["JOBS_REDIS_URL"]
+  resources:
+    - name: db
+      class: postgres-branch
+      params: {host: main-pg-rw, adminSecret: main-pg-superuser, template: app_template}
+    - name: cache
+      class: redis
+      env: {REDIS_URL: url, JOBS_REDIS_URL: url}
   hooks:
     postTeardown:
       - name: external-cleanup
@@ -266,6 +257,14 @@ spec:
         serviceAccountName: api-preview-hooks
         tokenAudience: api.external-env.svc # optional: mounts a token at /var/run/secrets/klados/token</pre>
         </div>
+      </section>
+
+      <!-- ResourceClass -->
+      <section id="resourceclass" class="docs-section">
+        <h2><code>ResourceClass</code> CRD (cluster-scoped)</h2>
+        <p>
+          Teaches Klados how to make one kind of resource. See <a href="stateful-services.html#write-a-class">Write a class</a> for a complete example and all fields and placeholders, and <a href="stateful-services.html#classes-that-klados-ships">the classes that Klados ships</a>.
+        </p>
       </section>
 
       <!-- KladosPolicy -->
@@ -288,6 +287,7 @@ spec:
   requireServiceProfile: true
   blockCustomHooks: true
   blockCustomVolumeOverrides: true
+  blockCustomResources: true
   blockManifestOverrides: false
   blockNewWorkloads: false
   newWorkloadProfile: new-service-defaults # ServiceProfile for workloads that have no baseline yet
@@ -301,9 +301,10 @@ spec:
     - registry.example.com/org/
   deniedServices:
     - iam
-  allowedPostgresModes:
-    - ephemeral-schema
-    - pg18-reflink
+  allowedResources: # classes, kinds to copy, or single objects to copy
+    - postgres
+    - redis
+    - StatefulSet/ledger
   maxPreviewsPerNamespace: 10
   maxTtl: 72h</pre>
         </div>
@@ -350,16 +351,12 @@ spec:
                 <td>Rewrite plain environment variables pointing at swapped baseline services (mesh-free alternative).</td>
               </tr>
               <tr>
-                <td><code>--pg-cluster</code>, <code>--pg-mode</code>, <code>--pg-copy-mode</code></td>
-                <td>PostgreSQL cluster reference, mode (<code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, <code>shared</code>), and copy mode (<code>empty</code>, <code>schema</code>, <code>data</code>).</td>
+                <td><code>--resource</code></td>
+                <td>Repeatable resource: <code>&lt;name&gt;=&lt;class&gt;[,&lt;param&gt;=&lt;value&gt;][,env.&lt;VAR&gt;=&lt;output&gt;][,service=&lt;svc&gt;]</code>, or <code>&lt;name&gt;=StatefulSet/&lt;name&gt;[,data=snapshot]</code> for a copy. Without <code>=&lt;class&gt;</code>, it refers to a resource of a <code>ServiceProfile</code>.</td>
               </tr>
               <tr>
-                <td><code>--pg-template-db</code>, <code>--pg-auto-snapshot</code></td>
-                <td>Lock-free template DB for <code>pg18-reflink</code> or automatic latest CSI snapshot for <code>snapshot-clone</code>.</td>
-              </tr>
-              <tr>
-                <td><code>--redis-mode</code>, <code>--redis-env-extra</code></td>
-                <td>Redis mode (<code>ephemeral</code> default or <code>logical-db</code>) and repeatable extra env var names.</td>
+                <td><code>--no-resource</code></td>
+                <td>Repeatable name of a <code>ServiceProfile</code> resource that this preview doesn't need.</td>
               </tr>
               <tr>
                 <td><code>--helm-chart</code>, <code>--helm-base-ref</code>, <code>--manifests</code>, <code>--base-manifests</code>, <code>--on-unsupported-diff</code></td>
@@ -395,23 +392,23 @@ spec:
             <span>klados up, status, renew, list, logs, and down</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre># Deploy with klados-proxy, W3C baggage, ephemeral-schema PostgreSQL, and idle sleep
+          <pre># Deploy with klados-proxy, W3C baggage, PostgreSQL, Redis, and idle sleep
 klados up pr-42 -n app \
   --swap api-service=registry.example.com/org/api-service:pr-42 \
   --swap web-app=registry.example.com/org/web-app:pr-42 \
   --routing-mode proxy --proxy-domain preview.example.com \
   --baggage --random-header \
-  --pg-cluster main-pg --pg-mode ephemeral-schema --pg-copy-mode schema \
-  --redis-mode ephemeral --idle-sleep-after 30m --wait --json
+  --resource db=postgres --resource cache=redis \
+  --idle-sleep-after 30m --wait --json
 
-# Deploy with pg18-reflink and GAMMA east-west mesh routing
+# Deploy with GAMMA east-west mesh routing
 klados up pr-42 -n app \
   --swap api-service=registry.example.com/org/api-service:pr-42,route=api-service-route \
   --swap billing-service=registry.example.com/org/billing-service:pr-42,mesh=true \
   --swap worker-service=registry.example.com/org/worker-service:pr-42 \
   --base-domain example.com \
-  --pg-cluster main-pg --pg-mode pg18-reflink --pg-template-db app_template \
-  --redis-mode ephemeral --wait --json
+  --resource db=postgres --resource cache=redis \
+  --wait --json
 
 # Inspect, renew, stream logs, and tear down
 klados dev alice --services web,api,worker
@@ -435,6 +432,7 @@ klados down pr-42 -n app --wait</pre>
       <div class="docs-toc-title">On this page</div>
       <a class="docs-toc-link active" href="#previewenvironment">PreviewEnvironment</a>
       <a class="docs-toc-link" href="#serviceprofile">ServiceProfile</a>
+      <a class="docs-toc-link" href="#resourceclass">ResourceClass</a>
       <a class="docs-toc-link" href="#kladospolicy">KladosPolicy</a>
       <a class="docs-toc-link" href="#cli">klados CLI</a>
     </aside>

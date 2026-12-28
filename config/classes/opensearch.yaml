@@ -1,0 +1,69 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: opensearch
+spec:
+  # OpenSearch with one node and without a password for one preview.
+  params:
+    image: {default: "opensearchproject/opensearch:2.19.1"}
+    heap: {default: 512m, description: Heap of the Java process.}
+    storage: {default: 2Gi}
+    memory: {default: 1536Mi, description: Memory limit of the pod.}
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: http, port: 9200}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+            containers:
+              - name: opensearch
+                image: "{{.Param.image}}"
+                env:
+                  - {name: discovery.type, value: single-node}
+                  - {name: DISABLE_SECURITY_PLUGIN, value: "true"}
+                  - {name: DISABLE_INSTALL_DEMO_CONFIG, value: "true"}
+                  - {name: OPENSEARCH_JAVA_OPTS, value: "-Xms{{.Param.heap}} -Xmx{{.Param.heap}}"}
+                ports:
+                  - {name: http, containerPort: 9200}
+                readinessProbe:
+                  httpGet: {path: "/_cluster/health?local=true", port: 9200}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 200m, memory: 1Gi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /usr/share/opensearch/data}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  outputs:
+    url: "http://{{.Host}}:9200"
+    port: "9200"
+  env:
+    OPENSEARCH_URL: url

@@ -28,10 +28,7 @@ include:
 variables:
   PREVIEW_NAMESPACE: "staging"
   BASE_DOMAIN: "staging.example.com"
-  PG_CLUSTER: "staging-pg"
-  PG_MODE: "pg18-reflink"              # or "ephemeral-schema" / "snapshot-clone"
-  PG_TEMPLATE_DB: "staging_template"
-  REDIS_MODE: "ephemeral"
+  RESOURCES: "db=postgres cache=redis" # <name>=<class>; empty when ServiceProfiles define them
   PREVIEW_TTL: "24h"
   APP_DEPLOYMENTS_MAP: |
     {
@@ -87,8 +84,8 @@ How the template works:
       --routing-mode proxy \
       --proxy-domain "${PROXY_DOMAIN}" \
       --baggage --random-header \
-      --pg-cluster "${PG_CLUSTER}" --pg-mode ephemeral-schema \
-      --redis-mode ephemeral --idle-sleep-after 30m \
+      --resource db=postgres --resource cache=redis \
+      --idle-sleep-after 30m \
       --wait --json
 ```
 

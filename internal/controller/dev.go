@@ -450,7 +450,7 @@ func applyDevModeToPodTemplate(
 		}
 
 		// Use modest stub resources unless caller explicitly requested custom resources.
-		if svc.Resources == nil && preview.Spec.Resources == nil {
+		if svc.Resources == nil && preview.Spec.ContainerResources == nil {
 			targetCtr.Resources = corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("25m"),

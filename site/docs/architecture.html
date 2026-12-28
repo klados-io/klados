@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -123,13 +123,27 @@
           </li>
           <li>
             <strong><code>ServiceProfile</code> (<code>sp</code>):</strong>
-            Platform-owned blueprints that map logical apps (for example, <code>backend</code> to <code>api-server</code> or one-to-many Nx deployments) with locked <code>volumeOverrides</code> (<code>emptyDir</code>, <code>ephemeralPVC</code>, or <code>subPath</code>), <code>configMapOverrides</code>, environment variables that turn off background sweeps, database and Redis defaults, <code>cloneable: false</code> guards, and stateful <code>preProvision</code> and <code>postTeardown</code> hooks that emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>.
+            Platform-owned blueprints that map logical apps (for example, <code>backend</code> to <code>api-server</code> or one-to-many Nx deployments) with locked <code>volumeOverrides</code> (<code>emptyDir</code>, <code>ephemeralPVC</code>, or <code>subPath</code>), <code>configMapOverrides</code>, environment variables that turn off background sweeps, resources such as databases and caches, <code>cloneable: false</code> guards, and stateful <code>preProvision</code> and <code>postTeardown</code> hooks that emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>.
           </li>
           <li>
             <strong><code>KladosPolicy</code>, <code>KladosClusterPolicy</code>, and CEL <code>ValidatingAdmissionPolicy</code>:</strong>
-            Enforces <code>requireServiceProfile</code>, <code>blockCustomHooks</code>, <code>blockCustomVolumeOverrides</code>, image registry allowlists, <code>allowedPostgresModes</code>, <code>maxTtl</code>, namespace quotas, and same-namespace isolation at both admission and reconcile time.
+            Enforces <code>requireServiceProfile</code>, <code>blockCustomHooks</code>, <code>blockCustomVolumeOverrides</code>, image registry allowlists, <code>allowedResources</code>, <code>maxTtl</code>, namespace quotas, and same-namespace isolation at both admission and reconcile time.
           </li>
         </ul>
+      </section>
+
+      <!-- Resources -->
+      <section id="resources" class="docs-section">
+        <h2>Resources: one mechanism for every tool</h2>
+        <p>
+          Klados has no code for PostgreSQL, Redis, or any other tool. A preview lists the <a href="stateful-services.html">resources</a> it needs, and one engine handles all of them:
+        </p>
+        <ul>
+          <li><strong>A class or a copy only says what the objects are.</strong> A <code>ResourceClass</code> is a YAML file with templates. A copy reads the original, such as a <code>StatefulSet</code>, from the cluster.</li>
+          <li><strong>The engine does everything else, the same way for all tools.</strong> It applies the objects, marks them as belonging to the preview and the resource, waits until they are ready, runs the create Job, passes on the outputs, stops workloads while the preview sleeps, and removes objects that a resource no longer has.</li>
+          <li><strong>Cleanup needs only the status.</strong> Klados records each object in <code>status.resources</code> before it creates it, and the delete Job before the create Job runs. It can therefore clean up after a class, a profile, or the original of a copy is gone.</li>
+        </ul>
+        <p>To support another tool, <a href="stateful-services.html#write-a-class">add a class</a>. The code of Klados doesn't change.</p>
       </section>
 
       <!-- GAMMA Mesh Requirements -->
@@ -155,9 +169,9 @@
                 <td>Any Gateway API controller (Envoy Gateway, Cilium, NGINX Gateway Fabric, Traefik, or Istio Ingress)</td>
               </tr>
               <tr>
-                <td>CloudNativePG PostgreSQL branching and ephemeral Redis</td>
+                <td>Databases, caches, and other resources</td>
                 <td><span class="pill pill-green">No</span></td>
-                <td>Klados and CloudNativePG</td>
+                <td>Klados</td>
               </tr>
               <tr>
                 <td>Background workers (<code>worker-service</code>)</td>
@@ -236,10 +250,10 @@ spec:
 
       <!-- Why Env Injection for DB and Redis -->
       <section id="db-redis-why" class="docs-section">
-        <h2>Why PostgreSQL and Redis don't use GAMMA mesh routing</h2>
+        <h2>Why databases and caches don't use GAMMA mesh routing</h2>
         <p>
-          Klados isolates PostgreSQL and Redis with environment variable injection
-          (<code>DATABASE_URL</code> and <code>REDIS_URL</code>) rather than GAMMA mesh routing for three technical reasons:
+          Klados connects services to databases and caches with environment variables
+          (such as <code>DATABASE_URL</code> and <code>REDIS_URL</code>), and not with GAMMA mesh routing, for three technical reasons:
         </p>
         <ol>
           <li>
@@ -300,6 +314,7 @@ spec:
     <aside class="docs-toc" aria-label="On this page">
       <div class="docs-toc-title">On this page</div>
       <a class="docs-toc-link active" href="#proxy-profiles">Proxy, profiles &amp; policies</a>
+      <a class="docs-toc-link" href="#resources">Resources</a>
       <a class="docs-toc-link" href="#mesh-requirements">GAMMA mesh &amp; baggage</a>
       <a class="docs-toc-link" href="#db-redis-why">Why env injection for DB</a>
       <a class="docs-toc-link" href="#safety">Safety &amp; RBAC scope</a>

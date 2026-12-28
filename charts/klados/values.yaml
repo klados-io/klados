@@ -13,7 +13,7 @@ leaderElect: true
 
 # Operator-level security and quota policies (S1, S2, W9).
 policy:
-  # Restrict all preview workloads, container overrides, Postgres/Redis images, and hooks to these registry prefixes.
+  # Restrict all preview workloads, container overrides, images set in the params of resources, and hooks to these registry prefixes.
   # Example: ["ghcr.io/myorg/", "registry.gitlab.com/myorg/"]
   allowedImageRegistries: []
   # Fail closed by default: reject PreviewEnvironments unless an image registry allowlist is
@@ -39,18 +39,18 @@ policy:
   # Env var glob patterns stripped before klados-tunnel exports env vars to laptops (e.g. ["*_MASTER_KEY"]).
   redactDevEnvKeys: []
 
-# Operator-wide defaults applied to helper pods (SQL jobs, ephemeral Redis, hooks) (M9).
+# Operator-wide defaults applied to helper pods (pods of resource classes, hooks) (M9).
 helperPodDefaults:
   imagePullSecrets: []
   nodeSelector: {}
   tolerations: []
-  postgresImage: ""
-  redisImage: ""
   # Operator-controlled klados-tunnel image for klados dev stub pods and sync sidecars.
   tunnelImage: ""
-  # Optional non-root UID/GID overrides for mirrored/custom Postgres or Redis images (0 = auto-detect).
-  postgresUID: 0
-  redisUID: 0
+
+# The classes of resources that previews can use (redis, postgres, mysql, ...). To change one, copy it under
+# another name: an upgrade of the chart overwrites these.
+resourceClasses:
+  install: true
 
 # Native Kubernetes ValidatingAdmissionPolicy (CEL, K8s 1.30+) to reject cross-namespace/invalid specs at admission time.
 admissionPolicy:
@@ -147,6 +147,11 @@ rbac:
   create: true
   # Also install the least-privilege klados-agent ClusterRole for CI and AI agents.
   createAgentRole: true
+  # More rules for the operator, for resource classes that make objects of other kinds. Example:
+  #   - apiGroups: ["kafka.strimzi.io"]
+  #     resources: ["kafkas"]
+  #     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  extraRules: []
 
 resources:
   requests:

@@ -1,6 +1,7 @@
 # Klados Kubernetes Operator — Single-File Cluster Installer
 # Generated from config/crd/*.yaml
 # Usage: kubectl apply -f https://klados.io/install.yaml
+#        kubectl apply -f https://klados.io/classes.yaml
 ---
 apiVersion: v1
 kind: Namespace
@@ -59,21 +60,18 @@ spec:
                 maxTtl:
                   type: string
                   pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
-                allowedPostgresModes:
+                allowedResources:
                   type: array
+                  description: ResourceClass names, or kinds or objects to copy (StatefulSet, StatefulSet/kafka), that previews may use.
                   items:
                     type: string
-                    enum: [pg18-reflink, snapshot-clone, ephemeral-schema, shared]
+                blockCustomResources:
+                  type: boolean
+                  default: false
                 blockCustomHooks:
                   type: boolean
                   default: false
                 blockCustomVolumeOverrides:
-                  type: boolean
-                  default: false
-                blockCustomEphemeralServices:
-                  type: boolean
-                  default: false
-                blockCustomExternalSecrets:
                   type: boolean
                   default: false
                 blockCallerSecretRefs:
@@ -155,21 +153,18 @@ spec:
                 maxTtl:
                   type: string
                   pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
-                allowedPostgresModes:
+                allowedResources:
                   type: array
+                  description: ResourceClass names, or kinds or objects to copy (StatefulSet, StatefulSet/kafka), that previews may use.
                   items:
                     type: string
-                    enum: [pg18-reflink, snapshot-clone, ephemeral-schema, shared]
+                blockCustomResources:
+                  type: boolean
+                  default: false
                 blockCustomHooks:
                   type: boolean
                   default: false
                 blockCustomVolumeOverrides:
-                  type: boolean
-                  default: false
-                blockCustomEphemeralServices:
-                  type: boolean
-                  default: false
-                blockCustomExternalSecrets:
                   type: boolean
                   default: false
                 blockCallerSecretRefs:
@@ -233,12 +228,9 @@ spec:
         - name: URL
           type: string
           jsonPath: .status.previewUrl
-        - name: PostgresDB
+        - name: Resources
           type: string
-          jsonPath: .status.postgresDatabase
-        - name: Redis
-          type: string
-          jsonPath: .status.redisService
+          jsonPath: .status.resources[*].name
         - name: Expires
           type: string
           jsonPath: .status.expiresAt
@@ -628,374 +620,60 @@ spec:
                             items:
                               type: object
                               x-kubernetes-preserve-unknown-fields: true
-                postgres:
-                  type: object
-                  x-kubernetes-validations:
-                    - rule: "(has(self.enabled) && !self.enabled) || (has(self.mode) && self.mode == 'ephemeral-schema') || (has(self.clusterRef) && size(self.clusterRef) > 0) || (has(self.databases) && size(self.databases) > 0)"
-                      message: "postgres requires clusterRef or databases when enabled (unless mode is ephemeral-schema)"
-                  properties:
-                    enabled:
-                      type: boolean
-                    mode:
-                      type: string
-                      enum: [pg18-reflink, snapshot-clone, ephemeral-schema, shared]
-                      default: pg18-reflink
-                    clusterRef:
-                      type: string
-                      description: Name of the source CNPG Cluster in baseNamespace.
-                    sourceSnapshotRef:
-                      type: string
-                      description: Optional pre-existing VolumeSnapshot (avoids live snapshotting).
-                    sourceWalSnapshotRef:
-                      type: string
-                      description: Optional pre-existing WAL VolumeSnapshot for clusters with separate walStorage.
-                    autoLatestSnapshot:
-                      type: boolean
-                      default: false
-                      description: Automatically select the latest readyToUse CNPG VolumeSnapshot for clusterRef in snapshot-clone mode.
-                    snapshotWaitTimeout:
-                      type: string
-                      default: 2m
-                      pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
-                    templateDatabase:
-                      type: string
-                      default: staging
-                      pattern: '^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$'
-                      description: Template database to clone in pg18-reflink mode (must be a safe SQL identifier).
-                    terminateTemplateConnections:
-                      type: boolean
-                      default: false
-                      description: Terminate open connections to templateDatabase before cloning.
-                    copyMode:
-                      type: string
-                      enum: [empty, schema, data]
-                      description: Schema/data initialization mode for ephemeral-schema Postgres pods.
-                    image:
-                      type: string
-                      description: Optional container image override for ephemeral-schema Postgres pods (defaults to operator --postgres-image or postgres:18-alpine).
-                    storage:
-                      type: object
-                      required: [size]
-                      description: Keep the ephemeral-schema Postgres data in a volume, so it survives restarts and sleeps with the preview.
-                      properties:
-                        size:
-                          type: string
-                          pattern: '^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$'
-                        storageClassName:
-                          type: string
-                    tls:
-                      type: object
-                      required: [enabled]
-                      description: Accept TLS on the ephemeral-schema Postgres pod with a self-signed certificate.
-                      properties:
-                        enabled:
-                          type: boolean
-                        sslMode:
-                          type: string
-                          default: require
-                          pattern: '^[a-z-]+$'
-                    resources:
-                      type: object
-                      x-kubernetes-preserve-unknown-fields: true
-                    seedTables:
-                      type: array
-                      items:
-                        type: string
-                        pattern: '^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$'
-                    migrationTables:
-                      type: array
-                      items:
-                        type: string
-                        pattern: '^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$'
-                    envVarName:
-                      type: string
-                      default: DATABASE_URL
-                    envVarNames:
-                      type: array
-                      items:
-                        type: string
-                    splitEnv:
-                      type: object
-                      properties:
-                        hostEnv:
-                          type: string
-                        portEnv:
-                          type: string
-                        userEnv:
-                          type: string
-                        passwordEnv:
-                          type: string
-                        databaseEnv:
-                          type: string
-                    databases:
-                      type: array
-                      items:
-                        type: object
-                        properties:
-                          name:
-                            type: string
-                          mode:
-                            type: string
-                            enum: [pg18-reflink, snapshot-clone, ephemeral-schema, shared]
-                          clusterRef:
-                            type: string
-                          sourceSnapshotRef:
-                            type: string
-                          sourceWalSnapshotRef:
-                            type: string
-                          autoLatestSnapshot:
-                            type: boolean
-                          snapshotWaitTimeout:
-                            type: string
-                            pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
-                          templateDatabase:
-                            type: string
-                            pattern: '^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$'
-                          terminateTemplateConnections:
-                            type: boolean
-                          copyMode:
-                            type: string
-                            enum: [empty, schema, data]
-                          seedTables:
-                            type: array
-                            items:
-                              type: string
-                              pattern: '^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$'
-                          migrationTables:
-                            type: array
-                            items:
-                              type: string
-                              pattern: '^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$'
-                          envVarName:
-                            type: string
-                          envVarNames:
-                            type: array
-                            items:
-                              type: string
-                          splitEnv:
-                            type: object
-                            properties:
-                              hostEnv:
-                                type: string
-                              portEnv:
-                                type: string
-                              userEnv:
-                                type: string
-                              passwordEnv:
-                                type: string
-                              databaseEnv:
-                                type: string
-                          services:
-                            type: array
-                            items:
-                              type: string
-                redis:
-                  type: object
-                  properties:
-                    enabled:
-                      type: boolean
-                    mode:
-                      type: string
-                      enum: [ephemeral, logical-db]
-                      default: ephemeral
-                      description: Use ephemeral for a dedicated Redis pod (recommended) or logical-db for shared standalone Redis index leasing.
-                    image:
-                      type: string
-                      description: Optional container image override for ephemeral Redis pods (defaults to operator --redis-image or redis:7-alpine).
-                    serviceRef:
-                      type: string
-                    port:
-                      type: integer
-                      minimum: 1
-                      maximum: 65535
-                      default: 6379
-                    maxDbIndex:
-                      type: integer
-                      minimum: 1
-                      maximum: 1024
-                      default: 63
-                    envVarName:
-                      type: string
-                      default: REDIS_URL
-                    envVarNames:
-                      type: array
-                      items:
-                        type: string
-                    authSecretRef:
-                      type: object
-                      properties:
-                        name:
-                          type: string
-                    passwordKey:
-                      type: string
-                      default: password
-                    usernameKey:
-                      type: string
-                    tls:
-                      type: boolean
-                      default: false
-                    tlsInsecureSkipVerify:
-                      type: boolean
-                      default: false
-                    auth:
-                      type: boolean
-                      default: true
-                      description: Generate a per-preview password for ephemeral Redis.
-                    networkPolicy:
-                      type: boolean
-                      default: true
-                      description: Create a NetworkPolicy restricting ephemeral Redis access to preview pods.
-                    sleepWhenIdle:
-                      type: boolean
-                      default: false
-                      description: Also stop ephemeral Redis while the preview sleeps; its data is lost.
-                    resources:
-                      type: object
-                      x-kubernetes-preserve-unknown-fields: true
-                    maxMemory:
-                      type: string
-                    maxMemoryPolicy:
-                      type: string
-                      default: noeviction
-                    extraArgs:
-                      type: array
-                      items:
-                        type: string
-                ephemeralServices:
+                resources:
                   type: array
-                  description: Reusable per-preview ephemeral stateful dependencies (e.g. OpenBao, Vault, MinIO, Kafka).
+                  description: Databases, caches and other dependencies that the preview gets for itself.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
                   items:
                     type: object
-                    required: [name, image, port]
+                    required: [name]
+                    x-kubernetes-validations:
+                      - rule: "!(has(self.class) && has(self.from))"
+                        message: "set either class or from, not both"
+                      - rule: "!has(self.data) || has(self.from)"
+                        message: "data only works with from"
                     properties:
                       name:
                         type: string
                         minLength: 1
-                      image:
+                        maxLength: 40
+                        pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                      class:
                         type: string
-                        minLength: 1
-                      command:
-                        type: array
-                        items:
-                          type: string
-                      args:
-                        type: array
-                        items:
-                          type: string
-                      port:
-                        type: integer
-                        minimum: 1
-                        maximum: 65535
-                      extraPorts:
-                        type: array
-                        items:
-                          type: object
-                          required: [name, port]
-                          properties:
-                            name:
-                              type: string
-                              minLength: 1
-                            port:
-                              type: integer
-                              minimum: 1
-                              maximum: 65535
-                            protocol:
-                              type: string
-                              enum: [TCP, UDP, SCTP]
-                      env:
-                        type: array
-                        items:
-                          type: object
-                          required: [name]
-                          properties:
-                            name:
-                              type: string
-                            value:
-                              type: string
-                            valueFrom:
-                              type: object
-                              x-kubernetes-preserve-unknown-fields: true
-                            remove:
-                              type: boolean
-                      generatedSecrets:
-                        type: array
-                        items:
-                          type: string
-                      configFiles:
+                        description: ResourceClass to make the resource from.
+                      from:
+                        type: object
+                        required: [kind, name]
+                        description: Object in baseNamespace to copy.
+                        properties:
+                          kind:
+                            type: string
+                            enum: [StatefulSet, Deployment, Cluster, SecretStore, ClusterSecretStore]
+                          name:
+                            type: string
+                            minLength: 1
+                      data:
+                        type: string
+                        enum: [empty, snapshot]
+                        description: Start a copy with empty volumes (default) or a snapshot of the source's volumes.
+                      params:
                         type: object
                         additionalProperties:
                           type: string
-                      configMountPath:
-                        type: string
-                      readinessPath:
-                        type: string
-                      injectEnv:
+                      env:
                         type: object
+                        description: Environment variables and the outputs of the resource they get. Defaults to the env of the class.
                         additionalProperties:
                           type: string
                       services:
                         type: array
+                        description: Services that get the variables (empty = all).
                         items:
                           type: string
-                      resources:
-                        type: object
-                        x-kubernetes-preserve-unknown-fields: true
-                      networkPolicy:
+                      enabled:
                         type: boolean
-                        default: true
-                      allowedNamespaces:
-                        type: array
-                        items:
-                          type: string
-                      runAsUser:
-                        type: integer
-                        format: int64
-                externalSecrets:
-                  type: object
-                  description: External Secrets Operator (ESO) SecretStore & ExternalSecret branching with pod Secret rewiring.
-                  properties:
-                    enabled:
-                      type: boolean
-                    apiVersion:
-                      type: string
-                      enum: [auto, v1, v1beta1]
-                      default: auto
-                    storeName:
-                      type: string
-                    store:
-                      type: object
-                      properties:
-                        sourceStoreRef:
-                          type: string
-                        sourceStoreKind:
-                          type: string
-                          enum: [SecretStore, ClusterSecretStore]
-                        vault:
-                          type: object
-                          properties:
-                            server:
-                              type: string
-                            path:
-                              type: string
-                            version:
-                              type: string
-                              enum: [v1, v2]
-                            namespace:
-                              type: string
-                            tokenSecretName:
-                              type: string
-                            tokenSecretKey:
-                              type: string
-                    refs:
-                      type: array
-                      items:
-                        type: string
-                    autoDiscover:
-                      type: boolean
-                      default: false
-                    waitTimeout:
-                      type: string
-                      default: 2m
+                        description: Set to false to drop a resource that a ServiceProfile defines.
                 ttl:
                   type: string
                   default: 24h
@@ -1088,8 +766,9 @@ spec:
                         type: object
                         additionalProperties:
                           type: string
-                resources:
+                containerResources:
                   type: object
+                  description: Default CPU and memory for preview containers.
                   x-kubernetes-preserve-unknown-fields: true
                 cloneNetworkPolicies:
                   type: boolean
@@ -1183,7 +862,7 @@ spec:
                             default: Once
                           fromManifest:
                             type: boolean
-                            description: Made from a Job in a manifest diff; the preview's own database, Redis and ephemeral service variables win over the Job's.
+                            description: Made from a Job in a manifest diff; the variables of the preview's own resources win over the Job's.
                     postReady:
                       type: array
                       items:
@@ -1242,7 +921,7 @@ spec:
                             default: Once
                           fromManifest:
                             type: boolean
-                            description: Made from a Job in a manifest diff; the preview's own database, Redis and ephemeral service variables win over the Job's.
+                            description: Made from a Job in a manifest diff; the variables of the preview's own resources win over the Job's.
                     postTeardown:
                       type: array
                       items:
@@ -1312,67 +991,36 @@ spec:
                   type: string
                 routingHeader:
                   type: string
-                postgresDatabase:
-                  type: string
-                postgresCopyMethod:
-                  type: string
-                postgresDatabases:
+                resources:
                   type: array
                   items:
                     type: object
+                    required: [name]
                     properties:
                       name:
                         type: string
-                      mode:
-                        type: string
-                      clusterRef:
-                        type: string
-                      database:
-                        type: string
-                      role:
-                        type: string
-                      copyMethod:
+                      type:
                         type: string
                       ready:
                         type: boolean
                       message:
                         type: string
-                redisDbIndex:
-                  type: integer
-                redisService:
-                  type: string
-                ephemeralServices:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      name:
-                        type: string
-                      serviceName:
-                        type: string
-                      address:
-                        type: string
-                      authSecretName:
-                        type: string
-                      ready:
+                      created:
                         type: boolean
-                      message:
-                        type: string
-                externalSecrets:
-                  type: object
-                  properties:
-                    apiVersion:
-                      type: string
-                    storeName:
-                      type: string
-                    clonedSecrets:
-                      type: object
-                      additionalProperties:
-                        type: string
-                    ready:
-                      type: boolean
-                    message:
-                      type: string
+                      objects:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            apiVersion:
+                              type: string
+                            kind:
+                              type: string
+                            name:
+                              type: string
+                      delete:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
                 lastDeployedAt:
                   type: string
                   format: date-time
@@ -1465,6 +1113,191 @@ spec:
                       lastTransitionTime:
                         type: string
                         format: date-time
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: resourceclasses.klados.io
+spec:
+  group: klados.io
+  names:
+    kind: ResourceClass
+    listKind: ResourceClassList
+    plural: resourceclasses
+    singular: resourceclass
+  scope: Cluster
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Database
+          type: string
+          jsonPath: .spec.database
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                params:
+                  type: object
+                  description: Settings that the class accepts.
+                  additionalProperties:
+                    type: object
+                    properties:
+                      description:
+                        type: string
+                      default:
+                        type: string
+                        description: A param without a default is required.
+                      locked:
+                        type: boolean
+                        description: Only a ServiceProfile may set this param, not a PreviewEnvironment.
+                secrets:
+                  type: array
+                  description: Secret values of the resource; random unless from or certificate is set.
+                  items:
+                    type: object
+                    required: [name]
+                    x-kubernetes-validations:
+                      - rule: "!(has(self.from) && has(self.certificate) && self.certificate)"
+                        message: "set either from or certificate, not both"
+                    properties:
+                      name:
+                        type: string
+                        pattern: '^[A-Za-z0-9_-]+$'
+                      from:
+                        type: object
+                        required: [name, key]
+                        properties:
+                          name:
+                            type: string
+                          key:
+                            type: string
+                      certificate:
+                        type: boolean
+                objects:
+                  type: array
+                  description: Kubernetes objects to create in baseNamespace.
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                create:
+                  description: Job that runs once, when the objects are ready.
+                  type: object
+                  required: [image]
+                  properties:
+                    image:
+                      type: string
+                    command:
+                      type: array
+                      items:
+                        type: string
+                    args:
+                      type: array
+                      items:
+                        type: string
+                    env:
+                      type: array
+                      items:
+                        type: object
+                        required: [name]
+                        properties:
+                          name:
+                            type: string
+                          value:
+                            type: string
+                          valueFrom:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                    envFrom:
+                      type: array
+                      items:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                    serviceAccountName:
+                      type: string
+                    tokenAudience:
+                      type: string
+                    timeoutSeconds:
+                      type: integer
+                      format: int64
+                    backoffLimit:
+                      type: integer
+                      format: int32
+                    continueOnFailure:
+                      type: boolean
+                delete:
+                  description: Job that runs before the objects are deleted.
+                  type: object
+                  required: [image]
+                  properties:
+                    image:
+                      type: string
+                    command:
+                      type: array
+                      items:
+                        type: string
+                    args:
+                      type: array
+                      items:
+                        type: string
+                    env:
+                      type: array
+                      items:
+                        type: object
+                        required: [name]
+                        properties:
+                          name:
+                            type: string
+                          value:
+                            type: string
+                          valueFrom:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                    envFrom:
+                      type: array
+                      items:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                    serviceAccountName:
+                      type: string
+                    tokenAudience:
+                      type: string
+                    timeoutSeconds:
+                      type: integer
+                      format: int64
+                    backoffLimit:
+                      type: integer
+                      format: int32
+                    continueOnFailure:
+                      type: boolean
+                outputs:
+                  type: object
+                  additionalProperties:
+                    type: string
+                env:
+                  type: object
+                  additionalProperties:
+                    type: string
+                database:
+                  type: string
+                  enum: [Own, Shared]
+                sleep:
+                  type: boolean
+                networkPolicy:
+                  type: boolean
+                  default: true
+                allowedNamespaces:
+                  type: array
+                  items:
+                    type: string
 
 ---
 apiVersion: apiextensions.k8s.io/v1
@@ -1580,20 +1413,60 @@ spec:
                       dev:
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
-                postgres:
-                  type: object
-                  x-kubernetes-preserve-unknown-fields: true
-                redis:
-                  type: object
-                  x-kubernetes-preserve-unknown-fields: true
-                ephemeralServices:
+                resources:
                   type: array
+                  description: Databases, caches and other dependencies that previews of this service get.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
                   items:
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
-                externalSecrets:
-                  type: object
-                  x-kubernetes-preserve-unknown-fields: true
+                    required: [name]
+                    x-kubernetes-validations:
+                      - rule: "!(has(self.class) && has(self.from))"
+                        message: "set either class or from, not both"
+                      - rule: "!has(self.data) || has(self.from)"
+                        message: "data only works with from"
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 40
+                        pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                      class:
+                        type: string
+                        description: ResourceClass to make the resource from.
+                      from:
+                        type: object
+                        required: [kind, name]
+                        description: Object in baseNamespace to copy.
+                        properties:
+                          kind:
+                            type: string
+                            enum: [StatefulSet, Deployment, Cluster, SecretStore, ClusterSecretStore]
+                          name:
+                            type: string
+                            minLength: 1
+                      data:
+                        type: string
+                        enum: [empty, snapshot]
+                        description: Start a copy with empty volumes (default) or a snapshot of the source's volumes.
+                      params:
+                        type: object
+                        additionalProperties:
+                          type: string
+                      env:
+                        type: object
+                        description: Environment variables and the outputs of the resource they get. Defaults to the env of the class.
+                        additionalProperties:
+                          type: string
+                      services:
+                        type: array
+                        description: Services that get the variables (empty = the workloads of this profile).
+                        items:
+                          type: string
+                      enabled:
+                        type: boolean
+                        description: Set to false to leave the resource out.
                 hooks:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
@@ -1622,7 +1495,7 @@ rules:
     resources: ["previewenvironments/status", "previewenvironments/finalizers"]
     verbs: ["get", "update", "patch"]
   - apiGroups: ["klados.io"]
-    resources: ["serviceprofiles", "kladospolicies", "kladosclusterpolicies"]
+    resources: ["serviceprofiles", "kladospolicies", "kladosclusterpolicies", "resourceclasses"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "controllerrevisions"]

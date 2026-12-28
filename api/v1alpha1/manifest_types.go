@@ -28,7 +28,7 @@ type ServiceManifestSpec struct {
 
 // ServiceManifestOverride carries structured Helm/manifest diff overrides for a single service.
 // For existing baseline workloads, PodSpecPatch is applied via Kubernetes Strategic Merge Patch before
-// Klados injects preview isolation (DB/Redis/ESO/ConfigMaps) and locked ServiceProfile guardrails.
+// Klados injects preview isolation (resources and ConfigMaps) and locked ServiceProfile guardrails.
 // For brand-new PR workloads (CreateIfMissing: true), PodTemplate provides the base PodTemplateSpec.
 type ServiceManifestOverride struct {
 	// CreateIfMissing permits provisioning this workload from PodTemplate when no baseline Deployment

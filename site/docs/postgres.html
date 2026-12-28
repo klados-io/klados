@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PostgreSQL — Klados Documentation</title>
-  <meta name="description" content="Isolate PostgreSQL per preview environment with ephemeral-schema, sub-second pg18-reflink copy-on-write branching, CloudNativePG snapshot-clone, and multi-database support." />
+  <meta name="description" content="An own PostgreSQL per preview: empty, copied with pg_dump, branched from a template in about a second, or restored from a CloudNativePG snapshot." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link active" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -95,117 +95,161 @@
       <nav class="docs-breadcrumb" aria-label="Breadcrumb">
         <a href="index.html">Docs</a>
         <span aria-hidden="true">/</span>
-        <a href="stateful-services.html">Stateful services</a>
+        <a href="stateful-services.html">Resources</a>
         <span aria-hidden="true">/</span>
         <span>PostgreSQL</span>
       </nav>
 
       <h1>PostgreSQL</h1>
       <p class="docs-lead">
-        Provision isolated PostgreSQL branches per preview environment—from lightweight ephemeral pods for any PostgreSQL cluster to sub-second PostgreSQL 18 copy-on-write clones and CloudNativePG volume snapshot instances.
+        Each preview can have a PostgreSQL database of its own, which all its services share. PostgreSQL is a <a href="stateful-services.html">resource</a> like any other, and there are five ways to get one:
       </p>
 
-      <!-- Mode comparison -->
-      <section id="modes" class="docs-section">
-        <h2>Choosing a PostgreSQL mode</h2>
-        <p>Configure PostgreSQL isolation in <code>spec.postgres</code> (or via <code>--pg-mode</code> in the CLI):</p>
+      <section id="overview" class="docs-section">
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Mode</th>
-                <th>Provision time</th>
-                <th>Prerequisites</th>
-                <th>Best for</th>
+                <th>Way</th>
+                <th>Data</th>
+                <th>Works with</th>
+                <th>Time to create</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><code>ephemeral-schema</code></td>
-                <td>~3–10s</td>
-                <td>Any PostgreSQL (CloudNativePG, RDS, Barman)</td>
-                <td>Clusters without PG 18 CoW or CSI snapshots; schema-only or seeded previews</td>
+                <td><a href="#an-empty-database-postgres"><code>postgres</code></a></td>
+                <td>Empty, for your migrations to fill</td>
+                <td>Any application</td>
+                <td>A few seconds</td>
               </tr>
               <tr>
-                <td><code>pg18-reflink</code></td>
-                <td>&lt; 1s</td>
-                <td>PostgreSQL 18+ on XFS/Btrfs/ZFS with <code>file_copy_method: "clone"</code></td>
-                <td>High-frequency PR and AI-agent loops needing full baseline data</td>
+                <td><a href="#a-copy-with-pg_dump-postgres-copy"><code>postgres-copy</code></a></td>
+                <td>The schema of a baseline database, or its rows too</td>
+                <td>Any PostgreSQL, including RDS</td>
+                <td>Depends on the size</td>
               </tr>
               <tr>
-                <td><code>snapshot-clone</code></td>
-                <td>15–30s</td>
-                <td>CloudNativePG + CSI <code>VolumeSnapshot</code> support</td>
-                <td>Full PostgreSQL instance isolation, PG &lt; 18, or custom extensions</td>
+                <td><a href="#a-branch-of-a-template-database-postgres-branch"><code>postgres-branch</code></a></td>
+                <td>All data of a template database</td>
+                <td>PostgreSQL 15 or later that you run</td>
+                <td>About a second on PostgreSQL 18 with copy-on-write storage</td>
               </tr>
               <tr>
-                <td><code>shared</code></td>
-                <td>Instant</td>
+                <td><a href="#copy-a-cloudnativepg-cluster">Copy of a <code>Cluster</code></a></td>
+                <td>All data, from a volume snapshot</td>
+                <td>CloudNativePG and a CSI driver with snapshots</td>
+                <td>15 to 30 seconds with a snapshot that exists</td>
+              </tr>
+              <tr>
+                <td><a href="#the-baseline-database-postgres-shared"><code>postgres-shared</code></a></td>
+                <td>The live baseline database</td>
+                <td>Previews that only read</td>
                 <td>None</td>
-                <td>Read-only previews that share the baseline database directly</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <p>Every way gives the outputs <code>url</code>, <code>host</code>, <code>port</code>, <code>user</code>, <code>password</code>, and <code>database</code>, and sets <code>DATABASE_URL</code>. To use other variables, split connection settings, or several databases, see <a href="stateful-services.html#choose-the-variables">Choose the variables</a>.</p>
       </section>
 
-      <!-- ephemeral-schema -->
-      <section id="ephemeral-schema" class="docs-section">
-        <h2><code>ephemeral-schema</code> mode</h2>
-        <p>
-          Use <code>ephemeral-schema</code> when your baseline database uses Barman object-store backups (without CSI snapshots), runs on a managed service like RDS, or doesn't use PostgreSQL 18 <code>file_copy_method=clone</code>. It leaves the baseline PostgreSQL cluster completely untouched.
-        </p>
-        <p>
-          Klados creates one lightweight, password-protected, <code>NetworkPolicy</code>-isolated ephemeral PostgreSQL pod per preview (<code>pg-ephem-&lt;name&gt;</code>) and initializes every database in <code>spec.postgres.databases</code> according to <code>copyMode</code>:
-        </p>
-        <ul>
-          <li><strong><code>empty</code>:</strong> Creates empty databases so your services' init-container migrations build the schema from scratch.</li>
-          <li><strong><code>schema</code> (default when <code>clusterRef</code> is set):</strong> Atomically initializes a staging database (<code>&lt;db&gt;__init</code>), runs <code>pg_dump --schema-only --no-owner --no-privileges</code> against the baseline cluster using <code>&lt;cluster&gt;-app</code> read credentials, automatically copies rows from detected migration history tables (<code>pgmigrations</code>, <code>_prisma_migrations</code>, <code>drizzle.__drizzle_migrations</code>, <code>knex_migrations</code>, <code>typeorm_migrations</code>, <code>schema_migrations</code>, <code>flyway_schema_history</code>, <code>alembic_version</code>, <code>goose_db_version</code>, plus custom <code>migrationTables</code>), and renames <code>&lt;db&gt;__init</code> only after all steps succeed.</li>
-          <li><strong><code>data</code>:</strong> Copies table data as well, optionally restricted to specific tables with <code>seedTables</code> (for example, <code>["tenants", "plans"]</code>).</li>
-        </ul>
-
+      <section id="an-empty-database-postgres" class="docs-section">
+        <h2>An empty database: <code>postgres</code></h2>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>Multi-database ephemeral-schema configuration</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre>spec:
-  postgres:
-    mode: ephemeral-schema
-    copyMode: schema
-    databases:
-      - name: app
-        clusterRef: main-pg
-        templateDatabase: app
-        migrationTables: ["public.custom_migrations"]
-        services: ["api-service"]
-      - name: insights
-        templateDatabase: insights
-        copyMode: empty
-        services: ["insights"]
-    storage:                     # optional: keep the data in a volume
-      size: 5Gi
-    tls:                         # optional: self-signed certificate
-      enabled: true
-      sslMode: require</pre>
+          <pre>resources:
+  - name: db
+    class: postgres
+    params:
+      storage: 5Gi           # default 1Gi
+      sslmode: require       # default disable</pre>
         </div>
-        <p>
-          <strong>Storage:</strong> By default, the data lives in the pod, and Klados creates the databases again when the pod restarts. With <code>storage</code>, the data lives as long as the preview, and the pod stops while the preview sleeps (<code>idleSleepAfter</code>). Without it, the pod keeps running. For a new major version of PostgreSQL, create a new preview.
-        </p>
-        <p>
-          <strong>TLS:</strong> Klados adds <code>?sslmode=&lt;sslMode&gt;</code> to the connection URLs. Some clients verify the certificate even with <code>require</code>. For node-postgres, use <code>sslMode: no-verify</code>. With <code>splitEnv</code>, set the mode with your client's own variable, such as <code>PGSSLMODE</code>.
-        </p>
+        <p>Klados runs one pod with a volume, a random password, and a <code>NetworkPolicy</code> that lets only the preview connect. The pod stops while the preview sleeps, and the data is there when it wakes.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Param</th>
+                <th>Default</th>
+                <th>Meaning</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>image</code></td>
+                <td><code>postgres:18-alpine</code></td>
+                <td>Any image with the variables of the official one, for example <code>pgvector/pgvector:pg18</code> with <code>uid: "999"</code></td>
+              </tr>
+              <tr>
+                <td><code>uid</code></td>
+                <td><code>70</code></td>
+                <td>The user ID of <code>postgres</code> in the image: <code>70</code> for Alpine, <code>999</code> for Debian</td>
+              </tr>
+              <tr>
+                <td><code>database</code></td>
+                <td><code>app</code></td>
+                <td>Name of the database</td>
+              </tr>
+              <tr>
+                <td><code>storage</code>, <code>memory</code></td>
+                <td><code>1Gi</code>, <code>512Mi</code></td>
+                <td>Size of the volume, and the memory limit</td>
+              </tr>
+              <tr>
+                <td><code>sslmode</code></td>
+                <td><code>disable</code></td>
+                <td>Added to the URL. The server accepts TLS with a self-signed certificate, so <code>require</code> works and <code>verify-full</code> doesn't. For node-postgres, use <code>no-verify</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>For a new major version of PostgreSQL, create a new preview: a server can't open the volume of an older version.</p>
       </section>
 
-      <!-- pg18-reflink -->
-      <section id="pg18-reflink" class="docs-section">
-        <h2><code>pg18-reflink</code> mode (sub-second copy-on-write)</h2>
-        <p>
-          Requires PostgreSQL 18 or later on a copy-on-write filesystem (XFS with <code>reflink=1</code>, Btrfs, or OpenEBS ZFS) with <code>file_copy_method: "clone"</code> enabled on the baseline CloudNativePG <code>Cluster</code>:
-        </p>
+      <section id="a-copy-with-pg_dump-postgres-copy" class="docs-section">
+        <h2>A copy with <code>pg_dump</code>: <code>postgres-copy</code></h2>
+        <p>The same pod, filled from a database of the baseline. It works with any PostgreSQL that the cluster can reach. The params that name the source or say what to copy are locked, so they belong in a <code>ServiceProfile</code>:</p>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>CloudNativePG Cluster configuration</span>
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: api
+  namespace: staging
+spec:
+  resources:
+    - name: db
+      class: postgres-copy
+      params:
+        sourceHost: main-pg-ro
+        sourceDatabase: app
+        sourceSecret: main-pg-app      # keys username and password; a user that can only read is enough
+        copy: schema                   # schema (default) or data</pre>
+        </div>
+        <ul>
+          <li><strong><code>copy: schema</code></strong> copies the tables without their rows. It keeps the rows of the tables where migration tools remember what they did (Prisma, Drizzle, Knex, TypeORM, Flyway, Alembic, Goose, Django, Rails, Sequelize, and others), so your migrations continue from there. Name others in <code>migrationTables</code>, separated by commas.</li>
+          <li><strong><code>copy: data</code></strong> copies the rows too. Limit it with <code>tables: tenants,plans</code>.</li>
+        </ul>
+        <p>It also has the params of <code>postgres</code>. Klados loads the data under a temporary name and renames the database at the end, so your services never see half of it.</p>
+      </section>
+
+      <section id="a-branch-of-a-template-database-postgres-branch" class="docs-section">
+        <h2>A branch of a template database: <code>postgres-branch</code></h2>
+        <p>Use this for full data in about a second. Each preview gets a copy of a template database on a server that you already run, with a user of its own.</p>
+        <p>It's fast when PostgreSQL can share blocks between the copies. That needs:</p>
+        <ul>
+          <li>PostgreSQL 18 or later on a copy-on-write file system (XFS with <code>reflink=1</code>, Btrfs, or OpenEBS ZFS).</li>
+          <li><code>file_copy_method: "clone"</code>. For CloudNativePG:</li>
+        </ul>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
           <pre>apiVersion: postgresql.cnpg.io/v1
@@ -215,32 +259,41 @@ metadata:
   namespace: app
 spec:
   instances: 2
+  enableSuperuserAccess: true # creates the Secret main-pg-superuser
   imageName: ghcr.io/cloudnative-pg/postgresql:18
   postgresql:
     parameters:
       file_copy_method: "clone"</pre>
         </div>
-
-        <p>
-          On provisioning, Klados runs a short-lived Job that creates a dedicated least-privilege PostgreSQL role (<code>NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT</code>), clones the database with <code>STRATEGY = FILE_COPY</code>, and reassigns ownership of all non-system schemas, tables, sequences, views, functions, and custom types to that preview role so migrations (<code>ALTER TABLE</code>, <code>DROP TABLE</code>) succeed without exposing superuser credentials. On teardown, Klados drops the database (<code>WITH (FORCE)</code>) and drops the role.
-        </p>
-
-        <div class="callout">
-          <strong>Lock-free template database:</strong> Keep a quiet <code>app_template</code> database and set <code>spec.postgres.templateDatabase: app_template</code>. Because <code>CREATE DATABASE ... WITH TEMPLATE</code> requires zero active connections on the template database, a dedicated template avoids lock contention with live baseline traffic. Refresh it periodically or from your <code>main</code> CD pipeline with a <code>CronJob</code>:
-        </div>
-
+        <p>Without these, the class works from PostgreSQL 15 on, but it copies every block. The log of the create Job then has a warning.</p>
+        <p>All params that name the server are locked:</p>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>CronJob to refresh a lock-free app_template database</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre>apiVersion: batch/v1
+          <pre>resources: # in a ServiceProfile
+  - name: db
+    class: postgres-branch
+    params:
+      host: main-pg-rw
+      adminSecret: main-pg-superuser   # keys username and password; may create databases and users
+      template: app_template</pre>
+        </div>
+        <div class="callout callout-cyan">
+          <p><strong>Lock-free template database (and automatic refresh):</strong> Maintain a quiet <code>app_template</code> database and set <code>template: app_template</code>. Because <code>CREATE DATABASE ... WITH TEMPLATE</code> requires zero active connections on the template database, a dedicated template prevents lock contention with live baseline traffic. Refresh <code>app_template</code> from <code>app</code> on a schedule (or in your <code>main</code> CD pipeline) with a Kubernetes <code>CronJob</code>:</p>
+          <div class="terminal">
+            <div class="terminal-bar">
+              <span>YAML</span>
+              <button class="copy-btn" type="button">Copy</button>
+            </div>
+            <pre>apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: refresh-app-template
   namespace: app
 spec:
-  schedule: "0 */4 * * *"
+  schedule: "0 */4 * * *" # or trigger as a post-deploy Job from main
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
@@ -268,77 +321,81 @@ spec:
                   psql -d app_template_next -v ON_ERROR_STOP=1 -f /tmp/app.sql
                   psql -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app_template WITH (FORCE);'
                   psql -d postgres -v ON_ERROR_STOP=1 -c 'ALTER DATABASE app_template_next RENAME TO app_template;'</pre>
+          </div>
         </div>
+        <p>When a preview starts, a Job does three things:</p>
+        <ol>
+          <li>It checks that the template exists and that nothing is connected to it. With <code>terminateConnections: "true"</code> it disconnects the others first.</li>
+          <li>It creates a user with a random password and without special rights, so the preview never sees the admin password.</li>
+          <li>It copies the database and makes the user the owner of everything in it, so migrations such as <code>ALTER TABLE</code> work.</li>
+        </ol>
+        <p>Another Job drops the database and the user when the preview is deleted.</p>
       </section>
 
-      <!-- snapshot-clone -->
-      <section id="snapshot-clone" class="docs-section">
-        <h2><code>snapshot-clone</code> mode (full instance isolation)</h2>
-        <p>
-          Bootstraps a dedicated single-instance ephemeral CloudNativePG <code>Cluster</code> (<code>pg-prev-&lt;name&gt;</code>) from a CSI <code>VolumeSnapshot</code> (AWS EBS, GCP PD, Azure Disk, Longhorn, Ceph/Rook, or OpenEBS ZFS). Klados preserves <code>storage.size</code>, <code>storageClass</code>, <code>walStorage</code>, <code>imageName</code>, extensions, and <code>postgresql</code> parameters, strips baseline backup schedules, and injects <code>&lt;cluster&gt;-app</code> credentials rather than superuser credentials.
-        </p>
-        <p>
-          Set <code>autoLatestSnapshot: true</code> alongside a CloudNativePG <code>ScheduledBackup</code> (<code>method: volumeSnapshot</code>) to automatically select the newest <code>readyToUse: true</code> snapshot labeled <code>cnpg.io/cluster: &lt;clusterRef&gt;</code> and start recovery in 15–30 seconds—without waiting for a live snapshot and without deleting the shared snapshot on teardown.
-        </p>
+      <section id="copy-a-cloudnativepg-cluster" class="docs-section">
+        <h2>Copy a CloudNativePG cluster</h2>
+        <p>Use this when a preview needs a whole PostgreSQL server like the one in the baseline, with its extensions and settings.</p>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>Pre-warmed snapshot-clone configuration</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre>spec:
-  postgres:
-    mode: snapshot-clone
-    clusterRef: main-pg
-    autoLatestSnapshot: true
-    envVarName: DATABASE_URL</pre>
+          <pre>resources:
+  - name: db
+    from: {kind: Cluster, name: main-pg}
+    data: snapshot
+    params:
+      latestSnapshot: "true"</pre>
         </div>
-        <p>
-          You can also pin a specific snapshot with <code>sourceSnapshotRef</code>, or omit both fields so Klados takes and cleans up an ephemeral live snapshot (<code>snap-prev-&lt;name&gt;</code>).
-        </p>
+        <p>Klados makes a <code>Cluster</code> with one instance. It keeps the image, the PostgreSQL settings, the storage (including a volume for the WAL), resources, and scheduling of the original, but not its backups. With <code>data: empty</code> (the default), it starts with an empty database.</p>
+        <p>With <code>data: snapshot</code>, you need a CSI driver that supports <code>VolumeSnapshot</code>, such as AWS EBS, Google Persistent Disk, Azure Disk, Longhorn, Ceph, or OpenEBS ZFS. The params say which snapshot:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Params</th>
+                <th>Snapshot</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>None</td>
+                <td>Klados takes one of the current primary, and deletes it with the preview</td>
+              </tr>
+              <tr>
+                <td><code>latestSnapshot: "true"</code></td>
+                <td>The newest ready one with the label <code>cnpg.io/cluster: &lt;name&gt;</code>. A CloudNativePG <code>ScheduledBackup</code> with <code>method: volumeSnapshot</code> makes these. Backups to object storage don't.</td>
+              </tr>
+              <tr>
+                <td><code>snapshot</code>, <code>walSnapshot</code></td>
+                <td>The ones you name</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>database</code> (default <code>app</code>) sets the database name in the URL, and <code>snapshotClass</code> the class of a new snapshot. The preview logs in with the application user of the original, not as superuser.</p>
       </section>
 
-      <!-- Multi-DB & split env -->
-      <section id="multi-db" class="docs-section">
-        <h2>Multi-database, multi-cluster &amp; split env vars</h2>
-        <p>
-          Use <code>spec.postgres.databases</code> to branch multiple logical databases—even across separate CloudNativePG clusters—and map each database to specific services with custom URL names or split connection variables (<code>hostEnv</code>, <code>portEnv</code>, <code>userEnv</code>, <code>passwordEnv</code>, <code>databaseEnv</code>):
-        </p>
+      <section id="the-baseline-database-postgres-shared" class="docs-section">
+        <h2>The baseline database: <code>postgres-shared</code></h2>
+        <p>Connects the preview to the database of the baseline, without a copy. The preview can see and change live data, so use it for services that only read. The params <code>host</code>, <code>name</code>, and <code>secret</code> are locked:</p>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>Multi-cluster PostgreSQL with split environment variables</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre>spec:
-  postgres:
-    mode: pg18-reflink
-    databases:
-      - name: app
-        clusterRef: main-pg
-        templateDatabase: app_template
-        services: ["api-service"]
-        envVarName: DATABASE_URL
-        splitEnv:
-          hostEnv: DB_HOST
-          portEnv: DB_PORT
-          userEnv: DB_USER
-          passwordEnv: DB_PASSWORD
-          databaseEnv: DB_NAME
-      - name: analytics
-        clusterRef: analytics-pg
-        templateDatabase: analytics_template
-        services: ["insights"]</pre>
+          <pre>resources: # in a ServiceProfile
+  - name: db
+    class: postgres-shared
+    params: {host: main-pg-ro, name: app, secret: main-pg-readonly}</pre>
         </div>
-
-        <h3><code>shared</code> mode</h3>
-        <p>
-          Set <code>mode: shared</code> to connect preview pods directly to the baseline database without branching—useful for read-only previews.
-        </p>
+        <p>Klados doesn't run migration Jobs from a Helm chart in a preview with such a database.</p>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">
         <a class="doc-pager-link" href="stateful-services.html">
           <span class="doc-pager-label">← Previous</span>
-          <span class="doc-pager-title">Stateful services overview</span>
+          <span class="doc-pager-title">Resources overview</span>
         </a>
         <a class="doc-pager-link doc-pager-next" href="redis.html">
           <span class="doc-pager-label">Next →</span>
@@ -349,11 +406,12 @@ spec:
 
     <aside class="docs-toc" aria-label="On this page">
       <div class="docs-toc-title">On this page</div>
-      <a class="docs-toc-link active" href="#modes">Choosing a mode</a>
-      <a class="docs-toc-link" href="#ephemeral-schema">ephemeral-schema</a>
-      <a class="docs-toc-link" href="#pg18-reflink">pg18-reflink</a>
-      <a class="docs-toc-link" href="#snapshot-clone">snapshot-clone</a>
-      <a class="docs-toc-link" href="#multi-db">Multi-DB &amp; split env</a>
+      <a class="docs-toc-link active" href="#overview">Overview</a>
+      <a class="docs-toc-link" href="#an-empty-database-postgres">An empty database</a>
+      <a class="docs-toc-link" href="#a-copy-with-pg_dump-postgres-copy">A copy with pg_dump</a>
+      <a class="docs-toc-link" href="#a-branch-of-a-template-database-postgres-branch">A branch of a template database</a>
+      <a class="docs-toc-link" href="#copy-a-cloudnativepg-cluster">Copy a CloudNativePG cluster</a>
+      <a class="docs-toc-link" href="#the-baseline-database-postgres-shared">The baseline database</a>
     </aside>
   </div>
 

@@ -137,8 +137,9 @@ done
 echo "==> Installing Gateway API CRDs (v1.2.1)..."
 kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml
 
-echo "==> Installing Klados CRDs (all 4), RBAC, CEL ValidatingAdmissionPolicy, manager, and Nx monorepo staging..."
-kubectl apply -f config/crd/
+echo "==> Installing Klados CRDs, resource classes, RBAC, CEL ValidatingAdmissionPolicy, manager, and Nx monorepo staging..."
+make install-crd
+kubectl apply -f config/classes/
 kubectl apply -f "${MONOREPO_DIR}/k8s/staging-baseline.yaml"
 kubectl apply -f config/rbac/rbac.yaml
 kubectl apply -f config/policy/validating-admission-policy.yaml
@@ -270,12 +271,12 @@ echo "==> Verifying ServiceProfile 1-to-N expansion (web, api, worker), hooks, P
 kubectl -n staging get deployment web-nx-pr-42
 kubectl -n staging get deployment api-nx-pr-42
 kubectl -n staging get deployment worker-nx-pr-42
-kubectl -n staging get deployment pg-ephem-nx-pr-42
-kubectl -n staging get secret pg-ephem-auth-nx-pr-42
-kubectl -n staging get networkpolicy pg-ephem-nx-pr-42
-kubectl -n staging get deployment redis-prev-nx-pr-42
-kubectl -n staging get secret redis-prev-nx-pr-42-auth
-kubectl -n staging get networkpolicy redis-prev-nx-pr-42
+kubectl -n staging get statefulset db-nx-pr-42
+kubectl -n staging get secret klados-resource-db-nx-pr-42
+kubectl -n staging get networkpolicy db-nx-pr-42
+kubectl -n staging get deployment cache-nx-pr-42
+kubectl -n staging get secret klados-resource-cache-nx-pr-42
+kubectl -n staging get networkpolicy cache-nx-pr-42
 
 # Baseline HTTPRoutes must remain unmutated while preview header/subdomain/GAMMA routes exist
 for base_rt in web-route api-route billing-route; do
@@ -307,8 +308,8 @@ assert_contains "${API_RESP}" '"sweepEnabled": "false"' "locked ServiceProfile S
 assert_contains "${API_RESP}" '"seedTagEnv": "nx-seeded-nx-pr-42"' "preProvision hook output env"
 assert_contains "${API_RESP}" '"seedTag": "nx-seeded-nx-pr-42"' "HookOutput rendered in cloned ConfigMap"
 assert_contains "${API_RESP}" '"previewName": "nx-pr-42"' "PreviewName rendered in cloned ConfigMap"
-assert_contains "${API_RESP}" '"value": "pong-pr-42"' "real ephemeral Redis AUTH+SET+GET"
-assert_contains "${API_RESP}" '"host": "pg-ephem-nx-pr-42.staging.svc"' "real ephemeral Postgres handshake"
+assert_contains "${API_RESP}" '"value": "pong-pr-42"' "real preview Redis AUTH+SET+GET"
+assert_contains "${API_RESP}" '"host": "db-nx-pr-42.staging.svc"' "real preview Postgres handshake"
 assert_contains "${API_RESP}" '"sslReply":' "real Postgres wire SSLRequest reply"
 assert_contains "${API_RESP}" '"service": "billing"' "api -> baseline billing call"
 assert_contains "${API_RESP}" '"version": "baseline"' "unswapped baseline billing version"
@@ -375,8 +376,10 @@ for gone in \
   "deployment/web-nx-pr-42" \
   "deployment/api-nx-pr-42" \
   "deployment/worker-nx-pr-42" \
-  "deployment/pg-ephem-nx-pr-42" \
-  "deployment/redis-prev-nx-pr-42" \
+  "statefulset/db-nx-pr-42" \
+  "persistentvolumeclaim/data-db-nx-pr-42-0" \
+  "secret/klados-resource-db-nx-pr-42" \
+  "deployment/cache-nx-pr-42" \
   "httproute/web-route-hdr-nx-pr-42" \
   "httproute/api-route-hdr-nx-pr-42" \
   "httproute/api-mesh-nx-pr-42"; do
@@ -450,7 +453,7 @@ kubectl -n staging create service clusterip cleanup-allowed --tcp=80:80
 kubectl -n staging delete job -l klados.io/environment=bad-cleanup
 ./bin/klados down bad-cleanup --namespace staging --wait --timeout 120s
 
-echo "==> [Durable data] Verifying postgres.storage, postgres.tls and sleeping datastores..."
+echo "==> [Durable data] Verifying that a database with TLS sleeps with its preview and keeps its data..."
 kubectl apply -f - <<'EOF'
 apiVersion: klados.io/v1alpha1
 kind: PreviewEnvironment
@@ -463,46 +466,32 @@ spec:
   services:
     - targetService: web
       image: klados-nx/web:pr-42
-  postgres:
-    mode: ephemeral-schema
-    copyMode: empty
-    storage:
-      size: 256Mi
-    tls:
-      enabled: true
-  redis:
-    mode: ephemeral
-    sleepWhenIdle: true
+  resources:
+    - name: db
+      class: postgres
+      params: {sslmode: require, storage: 256Mi}
 EOF
 wait_for_field '{.status.phase}' "Ready" "durable preview" "previewenvironment/durable"
 DURABLE_URL=$(kubectl -n staging get secret prev-durable-secrets -o jsonpath='{.data.DATABASE_URL}' | base64 -d)
 assert_contains "${DURABLE_URL}" "sslmode=require" "TLS in DATABASE_URL"
-kubectl -n staging exec deploy/pg-ephem-durable -- psql "${DURABLE_URL}" -v ON_ERROR_STOP=1 -c "CREATE TABLE kept AS SELECT 'still here' AS msg;"
+kubectl -n staging exec statefulset/db-durable -- psql "${DURABLE_URL}" -v ON_ERROR_STOP=1 -c "CREATE TABLE kept AS SELECT 'still here' AS msg;"
 wait_for_field '{.status.phase}' "Sleeping" "idle preview sleeps" "previewenvironment/durable"
-wait_for_field '{.spec.replicas}' "0" "Postgres sleeps with the preview" "deployment/pg-ephem-durable"
-wait_for_field '{.spec.replicas}' "0" "Redis sleeps with the preview" "deployment/redis-prev-durable"
+wait_for_field '{.spec.replicas}' "0" "Postgres sleeps with the preview" "statefulset/db-durable"
 ./bin/klados renew durable --namespace staging
 wait_for_field '{.status.phase}' "Ready" "preview wakes with its datastores" "previewenvironment/durable"
-KEPT=$(kubectl -n staging exec deploy/pg-ephem-durable -- psql "${DURABLE_URL}" -tAc "SELECT msg FROM kept;")
+KEPT=$(kubectl -n staging exec statefulset/db-durable -- psql "${DURABLE_URL}" -tAc "SELECT msg FROM kept;")
 assert_contains "${KEPT}" "still here" "data survives sleep"
 ./bin/klados down durable --namespace staging --wait --timeout 120s
 
-echo "==> [Postgres 18 E2E] Verifying pg18-reflink (serial + identity + non-public schema - P14) and ephemeral-schema copyMode:schema (pgmigrations - P16)..."
+echo "==> [Shared servers] Verifying postgres-branch (P14), postgres-copy (P16) and redis-shared-db against servers of the baseline..."
+# The policy of the example refuses what the next previews use.
+kubectl -n staging patch kladospolicy nx-staging-policy --type merge \
+  -p '{"spec":{"allowedResources":["postgres","redis","postgres-branch","postgres-copy","redis-shared-db","StatefulSet/ledger"]}}'
 kubectl apply -f - <<'EOF'
 apiVersion: v1
 kind: Secret
 metadata:
   name: staging-pg-superuser
-  namespace: staging
-type: Opaque
-stringData:
-  username: postgres
-  password: e2e-pg-super-password
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: staging-pg-app
   namespace: staging
 type: Opaque
 stringData:
@@ -567,11 +556,13 @@ spec:
 EOF
 kubectl -n staging rollout status deployment/staging-pg --timeout=180s
 
-# Seed app_template with serial column (pgmigrations), identity column in non-public schema (events.audit_log), and a standalone sequence.
+# Seed a template for postgres-branch and a source for postgres-copy (nothing may be connected to a template), with a
+# serial column (pgmigrations), an identity column in a non-public schema (events.audit_log), and a standalone sequence.
 kubectl -n staging exec deploy/staging-pg -- sh -eu -c '
   export PGPASSWORD=e2e-pg-super-password
-  psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE app_template;"
-  psql -U postgres -d app_template -v ON_ERROR_STOP=1 <<EOSQL
+  for db in app_template app_source; do
+    psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${db};"
+    psql -U postgres -d "${db}" -v ON_ERROR_STOP=1 <<EOSQL
 CREATE TABLE public.pgmigrations (id serial PRIMARY KEY, name text NOT NULL);
 INSERT INTO public.pgmigrations (name) VALUES ('\''001_init'\'');
 CREATE SEQUENCE public.custom_counter;
@@ -579,49 +570,147 @@ CREATE SCHEMA events;
 CREATE TABLE events.audit_log (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, msg text NOT NULL);
 INSERT INTO events.audit_log (msg) VALUES ('\''hello'\'');
 EOSQL
+  done
 '
 
-./bin/klados up pg-reflink-e2e \
-  --namespace staging \
-  --swap "web=klados-nx/web:pr-42" \
-  --pg-mode pg18-reflink \
-  --pg-cluster staging-pg \
-  --pg-template-db app_template \
-  --no-redis \
-  --ttl 1h \
-  --wait \
-  --timeout 180s \
-  --json
+# Only a ServiceProfile may say which server and which Secret a preview uses.
+kubectl apply -f - <<'EOF'
+apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: shared-servers
+  namespace: staging
+spec:
+  resources:
+    - name: branch
+      class: postgres-branch
+      params: {host: staging-pg-rw, adminSecret: staging-pg-superuser, template: app_template}
+    - name: copy
+      class: postgres-copy
+      params: {sourceHost: staging-pg-rw, sourceSecret: staging-pg-superuser, sourceDatabase: app_source}
+      env: {COPY_URL: url}
+    - name: cache
+      class: redis-shared-db
+      params: {host: staging-redis}
+EOF
+for i in 1 2; do
+  ./bin/klados up "shared-${i}" --namespace staging --swap "web=klados-nx/web:pr-42,profile=shared-servers" --ttl 1h
+done
+for i in 1 2; do
+  wait_for_field '{.status.phase}' "Ready" "preview on shared servers" "previewenvironment/shared-${i}"
+done
 
-# Verify preview least-privilege role owns tables, serial/identity sequences, and non-public schemas (P14)!
-REFLINK_PASS=$(kubectl -n staging get secret prev-pg-role-pg-reflink-e2e -o jsonpath='{.data.password}' | base64 -d)
-kubectl -n staging exec deploy/staging-pg -- env PGPASSWORD="${REFLINK_PASS}" \
-  psql -h 127.0.0.1 -U prev_role_pg_reflink_e2e -d prev_pg_reflink_e2e -v ON_ERROR_STOP=1 \
+# preview_env <preview> <variable>: the value that the web pods of a preview get.
+preview_env() {
+  local key
+  key=$(kubectl -n staging get deployment "web-$1" -o jsonpath="{.spec.template.spec.containers[0].env[?(@.name=='$2')].valueFrom.secretKeyRef.key}")
+  kubectl -n staging get secret "prev-$1-secrets" -o jsonpath="{.data.${key}}" | base64 -d
+}
+
+# The user of the branch owns tables, serial/identity sequences, and non-public schemas (P14).
+BRANCH_URL=$(preview_env shared-1 DATABASE_URL)
+kubectl -n staging exec deploy/staging-pg -- psql "${BRANCH_URL}" -v ON_ERROR_STOP=1 \
   -c "ALTER TABLE public.pgmigrations ADD COLUMN verified boolean DEFAULT true;" \
   -c "ALTER TABLE events.audit_log ADD COLUMN extra text;" \
   -c "SELECT nextval('public.custom_counter');"
 
-./bin/klados down pg-reflink-e2e --namespace staging --wait --timeout 120s
+# The copy has the history of migrations, but no other rows (P16).
+COPY_URL=$(preview_env shared-1 COPY_URL)
+COPY_ROWS=$(kubectl -n staging exec statefulset/copy-shared-1 -- psql "${COPY_URL}" -tAc \
+  "SELECT (SELECT string_agg(name, ',') FROM public.pgmigrations) || '/' || (SELECT count(*) FROM events.audit_log);")
+if [ "${COPY_ROWS}" != "001_init/0" ]; then
+  echo "FAIL: postgres-copy has '${COPY_ROWS}', want '001_init/0'" >&2
+  exit 1
+fi
 
-# Verify ephemeral-schema copyMode:schema automatically copies pgmigrations rows (P16) and starts cleanly as non-root (P17)!
-./bin/klados up pg-schema-e2e \
-  --namespace staging \
-  --swap "web=klados-nx/web:pr-42" \
-  --pg-mode ephemeral-schema \
-  --pg-copy-mode schema \
-  --pg-cluster staging-pg \
-  --pg-template-db app_template \
-  --no-redis \
-  --ttl 1h \
-  --wait \
-  --timeout 180s \
-  --json
+# Two previews never get the same Redis database, and nothing of a preview stays on the shared servers.
+CACHE_1=$(preview_env shared-1 REDIS_URL)
+CACHE_2=$(preview_env shared-2 REDIS_URL)
+if [ "${CACHE_1}" = "${CACHE_2}" ]; then
+  echo "FAIL: both previews use ${CACHE_1}" >&2
+  exit 1
+fi
+kubectl -n staging exec deploy/staging-redis -- redis-cli -u "${CACHE_1}" SET left behind
+for i in 1 2; do
+  ./bin/klados down "shared-${i}" --namespace staging --wait --timeout 120s
+done
+LEFT=$(kubectl -n staging exec deploy/staging-redis -- redis-cli -u "${CACHE_1}" DBSIZE)
+LEASES=$(kubectl -n staging exec deploy/staging-redis -- redis-cli HLEN klados:databases)
+DATABASES=$(kubectl -n staging exec deploy/staging-pg -- psql -U postgres -tAc "SELECT count(*) FROM pg_database WHERE datname LIKE 'branch-%'")
+if [ "${LEFT}/${LEASES}/${DATABASES}" != "0/0/0" ]; then
+  echo "FAIL: after deletion Redis has ${LEFT} key(s) and ${LEASES} lease(s), Postgres ${DATABASES} branch(es)" >&2
+  exit 1
+fi
 
-EPHEM_PASS=$(kubectl -n staging get secret pg-ephem-auth-pg-schema-e2e -o jsonpath='{.data.password}' | base64 -d)
-MIG_ROWS=$(kubectl -n staging exec deploy/pg-ephem-pg-schema-e2e -- env PGPASSWORD="${EPHEM_PASS}" \
-  psql -h 127.0.0.1 -U klados -d app_template -tAc "SELECT name FROM public.pgmigrations;")
-assert_contains "${MIG_ROWS}" "001_init" "ephemeral-schema copies pgmigrations rows (P16)"
+echo "==> [Copy] Verifying that a StatefulSet of the baseline is copied, renamed and kept apart from the original..."
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledger
+  namespace: staging
+spec:
+  clusterIP: None
+  selector:
+    app: ledger
+  ports:
+    - port: 6379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ledger
+  namespace: staging
+spec:
+  serviceName: ledger
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ledger
+  template:
+    metadata:
+      labels:
+        app: ledger
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          command: ["sh", "-c"]
+          # Every pod follows the first one, as in many clustered databases.
+          args: ['if [ "${HOSTNAME##*-}" = 0 ]; then exec redis-server --dir /data; else exec redis-server --dir /data --replicaof "${LEADER}" 6379; fi']
+          env:
+            - name: LEADER
+              value: ledger-0.ledger.staging.svc.cluster.local
+          readinessProbe:
+            tcpSocket:
+              port: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 64Mi
+EOF
+kubectl -n staging rollout status statefulset/ledger --timeout=180s
+./bin/klados up copied --namespace staging --swap "web=klados-nx/web:pr-42" \
+  --resource "ledger=StatefulSet/ledger,env.LEDGER=address" --ttl 1h --wait --timeout 180s
+assert_contains "$(preview_env copied LEDGER)" "ledger-copied.staging.svc:6379" "address of the copy"
+kubectl -n staging exec ledger-copied-0 -- redis-cli SET owner preview
+retry 60 sh -c "kubectl -n staging exec ledger-copied-1 -- redis-cli GET owner | grep -qx preview"
+ORIGINAL=$(kubectl -n staging exec ledger-1 -- redis-cli GET owner)
+if [ -n "${ORIGINAL}" ]; then
+  echo "FAIL: the original StatefulSet has data of the preview: ${ORIGINAL}" >&2
+  exit 1
+fi
+./bin/klados down copied --namespace staging --wait --timeout 120s
+if kubectl -n staging get pvc -o name | grep copied; then
+  echo "FAIL: volumes of the copy still exist after teardown" >&2
+  exit 1
+fi
 
-./bin/klados down pg-schema-e2e --namespace staging --wait --timeout 120s
-
-echo "==> Nx monorepo + Postgres 18 E2E suite passed!"
+echo "==> Nx monorepo + resources E2E suite passed!"

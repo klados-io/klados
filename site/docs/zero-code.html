@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -107,10 +107,9 @@
 
       <!-- Custom DB & Redis env vars -->
       <section id="custom-env" class="docs-section">
-        <h2>Custom database and Redis environment variables</h2>
+        <h2>Your own variable names</h2>
         <p>
-          Services don't need to hardcode <code>DATABASE_URL</code> or <code>REDIS_URL</code>. Configure
-          <code>spec.postgres.envVarName</code>, <code>envVarNames</code>, <code>splitEnv</code> (<code>hostEnv</code>, <code>portEnv</code>, <code>userEnv</code>, <code>passwordEnv</code>, and <code>databaseEnv</code>), and <code>spec.redis.envVarName</code> or <code>envVarNames</code> in either <code>PreviewEnvironment</code> or a platform-owned <code>ServiceProfile</code>.
+          Services don't need to hardcode <code>DATABASE_URL</code> or <code>REDIS_URL</code>. In a <code>PreviewEnvironment</code> or <code>ServiceProfile</code>, <code>env</code> maps any variable to an output of a <a href="stateful-services.html">resource</a>:
         </p>
         <div class="terminal">
           <div class="terminal-bar">
@@ -118,31 +117,27 @@
             <button class="copy-btn" type="button">Copy</button>
           </div>
           <pre>spec:
-  postgres:
-    mode: ephemeral-schema
-    copyMode: schema
-    databases:
-      - name: app
-        clusterRef: main-pg
-        templateDatabase: app
-        services: ["api-service"]
-        envVarName: DATABASE_URL
-        envVarNames: ["MIGRATION_DATABASE_URL"]
-        splitEnv:
-          hostEnv: DB_HOST
-          portEnv: DB_PORT
-          userEnv: DB_USER
-          passwordEnv: DB_PASSWORD
-          databaseEnv: DB_NAME
-  redis:
-    mode: ephemeral
-    envVarName: REDIS_URL
-    envVarNames:
-      - BULLMQ_REDIS_URL
-      - JOBS_REDIS_URL</pre>
+  resources:
+    - name: db
+      class: postgres
+      services: ["api-service"]
+      env:
+        DATABASE_URL: url
+        MIGRATION_DATABASE_URL: url
+        DB_HOST: host
+        DB_PORT: port
+        DB_USER: user
+        DB_PASSWORD: password
+        DB_NAME: database
+    - name: cache
+      class: redis
+      env:
+        REDIS_URL: url
+        BULLMQ_REDIS_URL: url
+        JOBS_REDIS_URL: url</pre>
         </div>
         <p>
-          All injected database, Redis, and hook-output environment variables also apply to init containers automatically, so schema migration init containers run against the preview database.
+          The variables of resources and hook outputs also apply to init containers automatically, so schema migration init containers run against the preview database.
         </p>
       </section>
 

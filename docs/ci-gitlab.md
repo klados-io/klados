@@ -14,7 +14,6 @@ Configure the following in **Settings → CI/CD → Variables** (mark `PREVIEW_K
 | --- | --- | --- |
 | `PREVIEW_KUBECONFIG` | Yes | Base64-encoded kubeconfig bound to the least-privilege `klados-agent` Role (see [config/rbac/rbac.yaml](../config/rbac/rbac.yaml)). |
 | `PROXY_DOMAIN` / `BASE_DOMAIN` | Yes | Wildcard domain for `klados-proxy` (`preview.example.com`) or Gateway API subdomain routes (`staging.example.com`). |
-| `PG_CLUSTER` | Optional | CloudNativePG `Cluster` name in `PREVIEW_NAMESPACE` (for example, `staging-pg`). |
 
 ---
 
@@ -33,7 +32,6 @@ variables:
   PREVIEW_NAMESPACE: "staging"
   TARGET_SERVICE: "api-service"
   PROXY_DOMAIN: "preview.example.com"
-  PG_CLUSTER: "staging-pg"
   PREVIEW_IMAGE: "${CI_REGISTRY_IMAGE}:${PREVIEW_NAME}-${CI_COMMIT_SHORT_SHA}"
 
 build_preview_image:
@@ -73,10 +71,8 @@ deploy_preview:
         --proxy-domain "${PROXY_DOMAIN}" \
         --baggage \
         --random-header \
-        --pg-cluster "${PG_CLUSTER}" \
-        --pg-mode ephemeral-schema \
-        --pg-copy-mode schema \
-        --redis-mode ephemeral \
+        --resource db=postgres \
+        --resource cache=redis \
         --idle-sleep-after 30m \
         --ttl 24h \
         --wait \

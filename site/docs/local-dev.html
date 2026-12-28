@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -108,7 +108,7 @@
       <section id="modes" class="docs-section">
         <h2>Two unified modes for mixed-workload monorepos</h2>
         <p>
-          Inside a single <code>PreviewEnvironment</code>, you can mix native laptop services, in-cluster hot-reload containers, and unchanged/swapped cluster workloads—all sharing one isolated PostgreSQL branch, ephemeral Redis, <code>ephemeralServices</code>, and shareable preview URL:
+          Inside a single <code>PreviewEnvironment</code>, you can mix native laptop services, in-cluster hot-reload containers, and unchanged/swapped cluster workloads—all sharing one isolated database, the other <a href="stateful-services.html">resources</a> of the preview, and one shareable URL:
         </p>
 
         <div class="table-wrap">
@@ -154,12 +154,11 @@ routing:
   mode: proxy
   proxyDomain: preview.example.com
   baggage: true
-postgres:
-  cluster: main-pg
-  mode: ephemeral-schema
-  copyMode: schema
-redis:
-  mode: ephemeral
+resources:
+  - name: db
+    class: postgres
+  - name: cache
+    class: redis
 
 services:
   web:
@@ -291,7 +290,7 @@ klados dev alice -n staging -s api --port 8080:3000 --env-file apps/api/.env.kla
         </a>
         <a class="doc-pager-link doc-pager-next" href="stateful-services.html">
           <span class="doc-pager-label">Next →</span>
-          <span class="doc-pager-title">Stateful services</span>
+          <span class="doc-pager-title">Resources</span>
         </a>
       </nav>
     </main>

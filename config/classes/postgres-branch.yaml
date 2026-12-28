@@ -1,0 +1,215 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: postgres-branch
+spec:
+  # A copy of a template database on a Postgres that is already there, with a user of its own. On Postgres 18
+  # with file_copy_method = clone and a file system that can share blocks (XFS, ZFS, Btrfs), a copy of any size
+  # takes about a second and no space. It is slower elsewhere, and needs Postgres 15 or later.
+  params:
+    image: {default: "postgres:18-alpine"}
+    host: {locked: true, description: "Host of the Postgres server, for example staging-pg-rw."}
+    adminSecret: {locked: true, description: Secret with the keys username and password of a user that can create databases and users.}
+    template: {default: app, locked: true, description: Database to copy. Nothing may be connected to it.}
+    terminateConnections: {default: "false", locked: true, description: Set to true to disconnect the users of the template first.}
+  secrets:
+    - name: password
+  database: Own
+  create:
+    image: "{{.Param.image}}"
+    env: &env
+      - {name: PGHOST, value: "{{.Param.host}}"}
+      - name: PGUSER
+        valueFrom: {secretKeyRef: {name: "{{.Param.adminSecret}}", key: username}}
+      - name: PGPASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.Param.adminSecret}}", key: password}}
+      - {name: DB_NAME, value: "{{.Name}}"}
+      - {name: ROLE_NAME, value: "{{.Name}}"}
+      - name: ROLE_PASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+      - {name: TEMPLATE_DB, value: "{{.Param.template}}"}
+      - {name: TERMINATE_CONNECTIONS, value: "{{.Param.terminateConnections}}"}
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+
+        COPY_METHOD=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tAc "SHOW file_copy_method;" 2>/dev/null || echo "unknown")
+        echo "file_copy_method=${COPY_METHOD}"
+        if [ "$COPY_METHOD" != "clone" ]; then
+          echo "WARNING: file_copy_method is '${COPY_METHOD}' (not 'clone'); CREATE DATABASE will perform a full file copy instead of CoW reflink." >&2
+        fi
+
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+          -v role_name="$ROLE_NAME" \
+          -v role_pass="$ROLE_PASSWORD" <<'EOSQL'
+        SELECT set_config('klados.role_name', :'role_name', false);
+        DO $body$
+        DECLARE
+          r text := current_setting('klados.role_name');
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+            EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT', r);
+          END IF;
+        END
+        $body$;
+        ALTER ROLE :"role_name" WITH LOGIN PASSWORD :'role_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+        EOSQL
+
+        EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v db_name="$DB_NAME" <<'EOSQL'
+        SELECT 1 FROM pg_database WHERE datname = :'db_name';
+        EOSQL
+        )
+
+        if [ "$EXISTS" != "1" ]; then
+          TPL_EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v template_db="$TEMPLATE_DB" <<'EOSQL'
+        SELECT 1 FROM pg_database WHERE datname = :'template_db';
+        EOSQL
+          )
+          if [ "$TPL_EXISTS" != "1" ]; then
+            echo "ERROR: template database '${TEMPLATE_DB}' does not exist on ${PGHOST}." >&2
+            exit 1
+          fi
+
+          if [ "${TERMINATE_CONNECTIONS:-false}" = "true" ]; then
+            psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -v template_db="$TEMPLATE_DB" <<'EOSQL'
+        SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'template_db' AND pid <> pg_backend_pid();
+        EOSQL
+          else
+            ACTIVE=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v template_db="$TEMPLATE_DB" <<'EOSQL'
+        SELECT count(*) FROM pg_stat_activity WHERE datname = :'template_db' AND pid <> pg_backend_pid();
+        EOSQL
+            )
+            if [ "${ACTIVE:-0}" != "0" ]; then
+              echo "ERROR: template database '${TEMPLATE_DB}' has ${ACTIVE} active connection(s). Use a dedicated idle template database or set the param terminateConnections to true." >&2
+              exit 1
+            fi
+          fi
+
+          psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+            -v db_name="$DB_NAME" \
+            -v template_db="$TEMPLATE_DB" \
+            -v role_name="$ROLE_NAME" <<'EOSQL'
+        CREATE DATABASE :"db_name" WITH TEMPLATE :"template_db" OWNER :"role_name" STRATEGY = FILE_COPY;
+        EOSQL
+        fi
+
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+          -v db_name="$DB_NAME" \
+          -v role_name="$ROLE_NAME" <<'EOSQL'
+        REVOKE ALL ON DATABASE :"db_name" FROM PUBLIC;
+        GRANT ALL PRIVILEGES ON DATABASE :"db_name" TO :"role_name";
+        EOSQL
+
+        psql -h "$PGHOST" -U "$PGUSER" -d "$DB_NAME" -v ON_ERROR_STOP=1 \
+          -v role_name="$ROLE_NAME" <<'EOSQL'
+        SELECT set_config('klados.role_name', :'role_name', false);
+        DO $reassign$
+        DECLARE
+          target_role text := current_setting('klados.role_name');
+          rec record;
+        BEGIN
+          FOR rec IN
+            SELECT nspname FROM pg_namespace
+            WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
+          LOOP
+            EXECUTE format('ALTER SCHEMA %I OWNER TO %I', rec.nspname, target_role);
+            EXECUTE format('GRANT ALL ON SCHEMA %I TO %I', rec.nspname, target_role);
+          END LOOP;
+
+          FOR rec IN
+            SELECT n.nspname, c.relname, c.relkind
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+              AND c.relkind IN ('r','p','v','m','S','f')
+              AND NOT (
+                c.relkind = 'S' AND EXISTS (
+                  SELECT 1
+                  FROM pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass
+                    AND d.objid = c.oid
+                    AND d.refclassid = 'pg_class'::regclass
+                    AND d.deptype IN ('a', 'i')
+                )
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_class'::regclass
+                  AND d.objid = c.oid
+                  AND d.deptype = 'e'
+              )
+          LOOP
+            IF rec.relkind IN ('r','p','f') THEN
+              EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+            ELSIF rec.relkind = 'S' THEN
+              EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+            ELSIF rec.relkind = 'v' THEN
+              EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+            ELSIF rec.relkind = 'm' THEN
+              EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+            END IF;
+          END LOOP;
+
+          FOR rec IN
+            SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid) AS args, p.prokind
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_proc'::regclass
+                  AND d.objid = p.oid
+                  AND d.deptype = 'e'
+              )
+          LOOP
+            IF rec.prokind = 'p' THEN
+              EXECUTE format('ALTER PROCEDURE %I.%I(%s) OWNER TO %I', rec.nspname, rec.proname, rec.args, target_role);
+            ELSE
+              EXECUTE format('ALTER FUNCTION %I.%I(%s) OWNER TO %I', rec.nspname, rec.proname, rec.args, target_role);
+            END IF;
+          END LOOP;
+
+          FOR rec IN
+            SELECT n.nspname, t.typname
+            FROM pg_type t
+            JOIN pg_namespace n ON n.oid = t.typnamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+              AND t.typtype IN ('e','d')
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_type'::regclass
+                  AND d.objid = t.oid
+                  AND d.deptype = 'e'
+              )
+          LOOP
+            EXECUTE format('ALTER TYPE %I.%I OWNER TO %I', rec.nspname, rec.typname, target_role);
+          END LOOP;
+        END
+        $reassign$;
+        EOSQL
+  delete:
+    image: "{{.Param.image}}"
+    env: *env
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+          -v db_name="$DB_NAME" \
+          -v role_name="$ROLE_NAME" <<'EOSQL'
+        DROP DATABASE IF EXISTS :"db_name" WITH (FORCE);
+        DROP ROLE IF EXISTS :"role_name";
+        EOSQL
+  outputs:
+    url: "postgresql://{{.Name}}:{{.Secret.password}}@{{.Param.host}}:5432/{{.Name}}"
+    host: "{{.Param.host}}"
+    port: "5432"
+    user: "{{.Name}}"
+    password: "{{.Secret.password}}"
+    database: "{{.Name}}"
+  env:
+    DATABASE_URL: url

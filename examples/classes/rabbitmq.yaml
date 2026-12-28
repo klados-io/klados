@@ -1,0 +1,47 @@
+# RabbitMQ for one preview: a small class to copy when you write your own. See docs/resources.md.
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: rabbitmq
+spec:
+  params:
+    image: {default: "rabbitmq:4.1-alpine"}
+  secrets:
+    - name: password # Klados generates it and keeps it in the Secret {{.SecretName}}
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: amqp, port: 5672}
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 100, runAsGroup: 101}
+            containers:
+              - name: rabbitmq
+                image: "{{.Param.image}}"
+                env:
+                  - {name: RABBITMQ_DEFAULT_USER, value: klados}
+                  - name: RABBITMQ_DEFAULT_PASS
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                readinessProbe:
+                  tcpSocket: {port: 5672}
+  outputs:
+    url: "amqp://klados:{{.Secret.password}}@{{.Host}}:5672"
+  env:
+    AMQP_URL: url

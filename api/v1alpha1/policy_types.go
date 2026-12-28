@@ -35,9 +35,10 @@ type KladosPolicySpec struct {
 	// +optional
 	MaxTTL string `json:"maxTtl,omitempty"`
 
-	// AllowedPostgresModes restricts which spec.postgres.mode values are allowed.
+	// AllowedResources restricts what previews may use as resources. An entry is the name of a ResourceClass,
+	// a kind to copy ("StatefulSet"), or one object to copy ("StatefulSet/kafka").
 	// +optional
-	AllowedPostgresModes []PostgresMode `json:"allowedPostgresModes,omitempty"`
+	AllowedResources []string `json:"allowedResources,omitempty"`
 
 	// BlockCustomHooks prevents PreviewEnvironment callers from specifying custom hooks directly
 	// (only hooks declared in platform-owned ServiceProfiles are permitted).
@@ -49,18 +50,13 @@ type KladosPolicySpec struct {
 	// +optional
 	BlockCustomVolumeOverrides bool `json:"blockCustomVolumeOverrides,omitempty"`
 
-	// BlockCustomEphemeralServices prevents PreviewEnvironment callers from specifying custom ephemeralServices
-	// directly (only ephemeralServices declared in platform-owned ServiceProfiles are permitted).
+	// BlockCustomResources prevents PreviewEnvironment callers from adding resources of their own
+	// (only resources declared in ServiceProfiles are permitted).
 	// +optional
-	BlockCustomEphemeralServices bool `json:"blockCustomEphemeralServices,omitempty"`
-
-	// BlockCustomExternalSecrets prevents PreviewEnvironment callers from specifying custom externalSecrets
-	// directly (only externalSecrets declared in platform-owned ServiceProfiles are permitted).
-	// +optional
-	BlockCustomExternalSecrets bool `json:"blockCustomExternalSecrets,omitempty"`
+	BlockCustomResources bool `json:"blockCustomResources,omitempty"`
 
 	// BlockCallerSecretRefs prevents PreviewEnvironment callers from referencing arbitrary Kubernetes Secrets
-	// via envOverrides[].valueFrom.secretKeyRef, volumeOverrides (mode=secret), hooks[].envFrom, or redis.authSecretRef
+	// via envOverrides[].valueFrom.secretKeyRef, volumeOverrides (mode=secret), or hooks[].envFrom
 	// (only Secret references declared in platform-owned ServiceProfiles are permitted).
 	// +optional
 	BlockCallerSecretRefs bool `json:"blockCallerSecretRefs,omitempty"`

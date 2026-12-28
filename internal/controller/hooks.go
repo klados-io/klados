@@ -639,9 +639,7 @@ func parseHookOutputs(raw string) map[string]string {
 func cleanupHookJobs(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) error {
 	ns := preview.Spec.BaseNamespace
 	jobs := &batchv1.JobList{}
-	labels := previewEnvLabels(preview.Name)
-	labels["klados.io/component"] = "hook"
-	if err := c.List(ctx, jobs, client.InNamespace(ns), client.MatchingLabels(labels)); err != nil {
+	if err := c.List(ctx, jobs, client.InNamespace(ns), serviceObjects(preview.Name)); err != nil {
 		return err
 	}
 	bg := metav1.DeletePropagationBackground

@@ -111,20 +111,60 @@ spec:
                       dev:
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
-                postgres:
-                  type: object
-                  x-kubernetes-preserve-unknown-fields: true
-                redis:
-                  type: object
-                  x-kubernetes-preserve-unknown-fields: true
-                ephemeralServices:
+                resources:
                   type: array
+                  description: Databases, caches and other dependencies that previews of this service get.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
                   items:
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
-                externalSecrets:
-                  type: object
-                  x-kubernetes-preserve-unknown-fields: true
+                    required: [name]
+                    x-kubernetes-validations:
+                      - rule: "!(has(self.class) && has(self.from))"
+                        message: "set either class or from, not both"
+                      - rule: "!has(self.data) || has(self.from)"
+                        message: "data only works with from"
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 40
+                        pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                      class:
+                        type: string
+                        description: ResourceClass to make the resource from.
+                      from:
+                        type: object
+                        required: [kind, name]
+                        description: Object in baseNamespace to copy.
+                        properties:
+                          kind:
+                            type: string
+                            enum: [StatefulSet, Deployment, Cluster, SecretStore, ClusterSecretStore]
+                          name:
+                            type: string
+                            minLength: 1
+                      data:
+                        type: string
+                        enum: [empty, snapshot]
+                        description: Start a copy with empty volumes (default) or a snapshot of the source's volumes.
+                      params:
+                        type: object
+                        additionalProperties:
+                          type: string
+                      env:
+                        type: object
+                        description: Environment variables and the outputs of the resource they get. Defaults to the env of the class.
+                        additionalProperties:
+                          type: string
+                      services:
+                        type: array
+                        description: Services that get the variables (empty = the workloads of this profile).
+                        items:
+                          type: string
+                      enabled:
+                        type: boolean
+                        description: Set to false to leave the resource out.
                 hooks:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true

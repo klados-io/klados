@@ -4,37 +4,33 @@ You don't need to rewrite application business logic to adopt Klados.
 
 ---
 
-## Custom database, split connection, and multiple Redis environment variables
+## Your own variable names
 
-Your services don't need to hardcode `DATABASE_URL` or `REDIS_URL`. Klados supports custom variable names, multiple URL variables, and split PostgreSQL connection variables in both `PreviewEnvironment` and `ServiceProfile` specifications:
+Your services don't need to hardcode `DATABASE_URL` or `REDIS_URL`. In a `PreviewEnvironment` or `ServiceProfile`, `env` maps any variable to an output of a [resource](resources.md):
 
 ```yaml
 spec:
-  postgres:
-    mode: ephemeral-schema
-    copyMode: schema
-    databases:
-      - name: app
-        clusterRef: main-pg
-        templateDatabase: app
-        services: ["api-service"]
-        envVarName: DATABASE_URL
-        envVarNames: ["MIGRATION_DATABASE_URL"]
-        splitEnv:
-          hostEnv: DB_HOST
-          portEnv: DB_PORT
-          userEnv: DB_USER
-          passwordEnv: DB_PASSWORD
-          databaseEnv: DB_NAME
-  redis:
-    mode: ephemeral
-    envVarName: REDIS_URL
-    envVarNames:
-      - BULLMQ_REDIS_URL
-      - JOBS_REDIS_URL
+  resources:
+    - name: db
+      class: postgres
+      services: ["api-service"]
+      env:
+        DATABASE_URL: url
+        MIGRATION_DATABASE_URL: url
+        DB_HOST: host
+        DB_PORT: port
+        DB_USER: user
+        DB_PASSWORD: password
+        DB_NAME: database
+    - name: cache
+      class: redis
+      env:
+        REDIS_URL: url
+        BULLMQ_REDIS_URL: url
+        JOBS_REDIS_URL: url
 ```
 
-All injected database, Redis, and hook-output environment variables apply automatically to init containers as well as the main application container, so schema migration init containers run against the preview database. You can also unset baseline variables (`remove: true`) or inject `Secret` or `ConfigMap` references (`valueFrom`) with `envOverrides`.
+The variables of resources and hook outputs apply automatically to init containers as well as the main application container, so schema migration init containers run against the preview database. You can also unset baseline variables (`remove: true`) or inject `Secret` or `ConfigMap` references (`valueFrom`) with `envOverrides`.
 
 ---
 

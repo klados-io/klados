@@ -3,7 +3,8 @@ package controller
 import (
 	"context"
 	"fmt"
-	"net/url"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -26,11 +27,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
-	"github.com/klados-io/klados/internal/ephemeral"
-	"github.com/klados-io/klados/internal/eso"
 	"github.com/klados-io/klados/internal/poddefaults"
-	"github.com/klados-io/klados/internal/postgres"
-	"github.com/klados-io/klados/internal/redis"
 )
 
 const (
@@ -41,15 +38,11 @@ const (
 // PreviewEnvironmentReconciler reconciles a PreviewEnvironment object.
 type PreviewEnvironmentReconciler struct {
 	client.Client
-	Scheme            *runtime.Scheme
-	Recorder          record.EventRecorder
-	RedisAllocator    *redis.Allocator
-	EphemeralRedis    *redis.EphemeralProvisioner
-	EphemeralServices *ephemeral.Provisioner
-	ESOReconciler     *eso.Reconciler
-	Policy            *PolicyConfig
-	PodDefaults       *poddefaults.Config
-	Now               func() time.Time
+	Scheme      *runtime.Scheme
+	Recorder    record.EventRecorder
+	Policy      *PolicyConfig
+	PodDefaults *poddefaults.Config
+	Now         func() time.Time
 	// APIReader reads past the informer cache (defaults to Client).
 	APIReader client.Reader
 }
@@ -61,46 +54,34 @@ func (r *PreviewEnvironmentReconciler) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (r *PreviewEnvironmentReconciler) redisAllocator() *redis.Allocator {
-	if r.RedisAllocator != nil {
-		return r.RedisAllocator
-	}
-	a := redis.NewAllocator()
-	a.Now = r.Now
-	return a
-}
-
-func (r *PreviewEnvironmentReconciler) ephemeralRedis() *redis.EphemeralProvisioner {
-	if r.EphemeralRedis != nil {
-		return r.EphemeralRedis
-	}
-	return &redis.EphemeralProvisioner{
-		Scheme:      r.Scheme,
-		PodDefaults: r.PodDefaults,
-	}
-}
-
-func (r *PreviewEnvironmentReconciler) ephemeralServices() *ephemeral.Provisioner {
-	if r.EphemeralServices != nil {
-		return r.EphemeralServices
-	}
-	return ephemeral.NewProvisioner(r.Scheme, r.PodDefaults)
-}
-
-func (r *PreviewEnvironmentReconciler) esoReconciler() *eso.Reconciler {
-	if r.ESOReconciler != nil {
-		return r.ESOReconciler
-	}
-	return eso.NewReconciler(r.Scheme, r.Now)
-}
-
 func (r *PreviewEnvironmentReconciler) recordEvent(preview *previewv1alpha1.PreviewEnvironment, eventType, reason, message string) {
 	if r.Recorder != nil && preview != nil {
 		r.Recorder.Event(preview, eventType, reason, message)
 	}
 }
 
-// Reconcile drives the PreviewEnvironment lifecycle (profiles, policies, TTL/idle-sleep, Postgres, Redis,
+// resources returns the engine for the databases, caches and other resources of a preview.
+func (r *PreviewEnvironmentReconciler) resources(preview *previewv1alpha1.PreviewEnvironment) *resourceEngine {
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	return &resourceEngine{
+		Client: r.Client, reader: reader, scheme: r.Scheme, defaults: r.PodDefaults, now: r.now, preview: preview,
+		warn: func(reason, message string) { r.recordEvent(preview, corev1.EventTypeWarning, reason, message) },
+		persist: func(ctx context.Context) error {
+			// Update a copy, because the response overwrites the spec, which may have services left out.
+			latest := preview.DeepCopy()
+			if err := r.Status().Update(ctx, latest); err != nil {
+				return fmt.Errorf("save status: %w", err)
+			}
+			preview.ResourceVersion = latest.ResourceVersion
+			return nil
+		},
+	}
+}
+
+// Reconcile drives the PreviewEnvironment lifecycle (profiles, policies, TTL/idle-sleep, resources,
 // stateful hooks, workloads, Gateway/GAMMA routing, and finalizer teardown).
 func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
@@ -204,7 +185,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 	effectiveSpec := preview.Spec
 
-	// 4. Resolve platform-owned ServiceProfiles (expanding logical apps -> workloads, locked overrides, DBs, Redis, hooks).
+	// 4. Resolve platform-owned ServiceProfiles (expanding logical apps -> workloads, locked overrides, resources, hooks).
 	resolved, profReason, profErr := resolvePreviewWithProfiles(ctx, r.Client, preview)
 	if profErr != nil {
 		return r.failPreview(ctx, preview, profReason, profErr.Error())
@@ -224,11 +205,6 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if len(services) == 0 {
 		return r.failPreview(ctx, preview, "InvalidSpec", "at least one service must be specified via spec.targetService or spec.services")
 	}
-
-	// Build a shallow copy of preview with resolved Postgres/Redis for provisioners.
-	effectivePreview := preview.DeepCopy()
-	effectivePreview.Spec.Postgres = resolved.Postgres
-	effectivePreview.Spec.Redis = resolved.Redis
 
 	ns := preview.Spec.BaseNamespace
 	baselineWorkloads := make(map[string]*baselineWorkload, len(services))
@@ -332,282 +308,56 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		preview.Status.Phase = previewv1alpha1.PhaseProvisioning
 	}
 
-	// Secret data holds Postgres, Redis, EphemeralServices, and dynamic preProvision hook outputs.
-	secretData := map[string]string{}
+	// 7. Create, update and delete the resources: databases, caches and whatever else a class or a copy makes.
+	engine := r.resources(preview)
+	engine.asleep = datastoresAsleep
+	engine.podSecrets = map[string]struct{}{}
+	for _, bw := range baselineWorkloads {
+		_, secrets := podReferences(&bw.Template.Spec)
+		for _, name := range secrets {
+			engine.podSecrets[name] = struct{}{}
+		}
+	}
+	if engine.checkImage, err = r.Policy.imageChecker(ctx, r.Client, preview); err != nil {
+		return ctrl.Result{}, err
+	}
+	resourceRes, resErr := engine.reconcile(ctx, resolved.Resources)
+	if resErr != nil {
+		if apierrors.IsConflict(resErr) {
+			return ctrl.Result{}, resErr
+		}
+		setCondition(preview, "ResourcesReady", "False", "Failed", resErr.Error())
+		return r.failPreview(ctx, preview, "ResourceError", resErr.Error())
+	}
+	if len(resourceRes.waiting) > 0 {
+		waitMsg := strings.Join(resourceRes.waiting, "; ")
+		setCondition(preview, "ResourcesReady", "False", "Provisioning", waitMsg)
+		setCondition(preview, "Ready", "False", "ResourcesNotReady", waitMsg)
+		preview.Status.ObservedGeneration = preview.Generation
+		_ = r.Status().Update(ctx, preview)
+		return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+	}
+	resourceEnvs, err := bindResourceEnv(resolved.Resources, resourceRes, services)
+	if err != nil {
+		setCondition(preview, "ResourcesReady", "False", "Failed", err.Error())
+		return r.failPreview(ctx, preview, "ResourceError", err.Error())
+	}
+	if len(resolved.Resources) > 0 {
+		setCondition(preview, "ResourcesReady", "True", "Ready", fmt.Sprintf("%d resource(s) ready", len(resolved.Resources)))
+	} else {
+		preview.Status.Conditions = slices.DeleteFunc(preview.Status.Conditions, func(c previewv1alpha1.PreviewCondition) bool { return c.Type == "ResourcesReady" })
+	}
+	for baseline, copied := range resourceRes.hosts {
+		if _, swapped := swappedSvcHosts[baseline]; !swapped {
+			swappedSvcHosts[baseline] = copied
+		}
+	}
+
+	// 8. The preview Secret holds the resource outputs and the outputs of preProvision hooks. Hooks of
+	// ServiceProfiles get their own Secret, without anything that a caller can influence (S9).
+	secretData := maps.Clone(resourceEnvs.secret)
+	profileSecretData := maps.Clone(resourceEnvs.profile)
 	globalSecretEnvs := map[string]string{}
-	perSvcSecretEnvs := make(map[string]map[string]string, len(services))
-	var primaryPGURL, primaryRedisURL string
-
-	// 7. Tear down stale/removed/mode-changed Postgres databases and provision desired Postgres DBs.
-	pgOpts := postgres.Options{
-		Scheme:      r.Scheme,
-		PodDefaults: r.PodDefaults,
-		Now:         r.Now,
-		Asleep:      datastoresAsleep,
-	}
-	var desiredPGDBs []previewv1alpha1.PostgresDatabaseSpec
-	if effectivePreview.Spec.Postgres.IsEnabled() {
-		desiredPGDBs = effectivePreview.Spec.Postgres.EffectiveDatabases()
-	}
-	if len(preview.Status.PostgresDatabases) > 0 {
-		staleDone, staleErr := postgres.TeardownStaleDatabasesWithOptions(ctx, r.Client, effectivePreview, preview.Status.PostgresDatabases, desiredPGDBs, pgOpts)
-		if staleErr != nil {
-			setCondition(preview, "PostgresReady", "False", "TeardownFailed", staleErr.Error())
-			return r.failPreview(ctx, preview, "PostgresError", staleErr.Error())
-		}
-		if !staleDone {
-			setCondition(preview, "PostgresReady", "False", "CleaningUpStale", "Tearing down removed or mode-changed Postgres database(s)")
-			preview.Status.ObservedGeneration = preview.Generation
-			_ = r.Status().Update(ctx, preview)
-			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
-		}
-	}
-
-	if effectivePreview.Spec.Postgres.IsEnabled() {
-		pgResults, pgErr := postgres.ProvisionAll(ctx, r.Client, effectivePreview, pgOpts)
-		if pgErr != nil {
-			if apierrors.IsConflict(pgErr) {
-				return ctrl.Result{}, pgErr
-			}
-			setCondition(preview, "PostgresReady", "False", "ProvisionFailed", pgErr.Error())
-			return r.failPreview(ctx, preview, "PostgresError", pgErr.Error())
-		}
-
-		allPGReady := true
-		var waitingMsg string
-		dbStatuses := make([]previewv1alpha1.PostgresDatabaseStatus, 0, len(pgResults))
-		for idx, res := range pgResults {
-			if idx == 0 {
-				preview.Status.PostgresDatabase = res.DatabaseName
-				preview.Status.PostgresCopyMethod = res.CopyMethod
-				primaryPGURL = res.ConnectionURL
-			}
-			dbStatuses = append(dbStatuses, previewv1alpha1.PostgresDatabaseStatus{
-				Name:       res.LogicalName,
-				Mode:       res.Mode,
-				ClusterRef: res.ClusterRef,
-				Database:   res.DatabaseName,
-				Role:       res.RoleName,
-				CopyMethod: res.CopyMethod,
-				Ready:      res.Ready,
-				Message:    res.Message,
-			})
-			if res.CopyMethod == "copy" {
-				r.recordEvent(preview, corev1.EventTypeWarning, "SlowPostgresCopy",
-					fmt.Sprintf("CNPG cluster %s does not set file_copy_method=clone; database %s uses full file copy", res.ClusterRef, res.DatabaseName))
-			}
-			if !res.Ready {
-				allPGReady = false
-				if waitingMsg == "" {
-					waitingMsg = res.Message
-				}
-				continue
-			}
-
-			for envName, val := range res.EnvVars {
-				secKey := envName
-				if len(res.Services) > 0 {
-					prefix := res.LogicalName
-					if prefix == "" {
-						prefix = fmt.Sprintf("db%d", idx)
-					}
-					secKey = fmt.Sprintf("%s__%s", prefix, envName)
-					secretData[secKey] = val
-					for _, targetSvc := range res.Services {
-						if perSvcSecretEnvs[targetSvc] == nil {
-							perSvcSecretEnvs[targetSvc] = map[string]string{}
-						}
-						perSvcSecretEnvs[targetSvc][envName] = secKey
-					}
-				} else {
-					secretData[secKey] = val
-					globalSecretEnvs[envName] = secKey
-				}
-			}
-		}
-		preview.Status.PostgresDatabases = dbStatuses
-
-		if !allPGReady {
-			setCondition(preview, "PostgresReady", "False", "Provisioning", waitingMsg)
-			preview.Status.ObservedGeneration = preview.Generation
-			_ = r.Status().Update(ctx, preview)
-			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
-		}
-		setCondition(preview, "PostgresReady", "True", "Ready", fmt.Sprintf("Provisioned %d Postgres database(s)", len(pgResults)))
-	} else {
-		preview.Status.PostgresDatabase = ""
-		preview.Status.PostgresCopyMethod = ""
-		preview.Status.PostgresDatabases = nil
-	}
-
-	// 8. Provision Redis (ephemeral default or logical-db) and clean up inactive mode resources (D1..D6, S5, L7).
-	if effectivePreview.Spec.Redis.IsEnabled() {
-		if effectivePreview.Spec.Redis.EffectiveMode() == previewv1alpha1.RedisModeEphemeral {
-			_, _ = r.redisAllocator().ReleaseWithWarning(ctx, r.Client, effectivePreview)
-
-			redisProvisioner := *r.ephemeralRedis()
-			redisProvisioner.Asleep = datastoresAsleep
-			epRes, redisErr := redisProvisioner.Provision(ctx, r.Client, effectivePreview)
-			if redisErr != nil {
-				if apierrors.IsConflict(redisErr) {
-					return ctrl.Result{}, redisErr
-				}
-				setCondition(preview, "RedisReady", "False", "ProvisionFailed", redisErr.Error())
-				return r.failPreview(ctx, preview, "RedisError", redisErr.Error())
-			}
-			preview.Status.RedisService = epRes.ServiceName
-			preview.Status.RedisDbIndex = nil
-			if !epRes.Ready {
-				setCondition(preview, "RedisReady", "False", "Provisioning", epRes.Message)
-				preview.Status.ObservedGeneration = preview.Generation
-				_ = r.Status().Update(ctx, preview)
-				return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
-			}
-			setCondition(preview, "RedisReady", "True", "Ready", epRes.Message)
-			primaryRedisURL = epRes.URL
-			for k, v := range epRes.EnvVars {
-				secretData[k] = v
-				globalSecretEnvs[k] = k
-			}
-		} else {
-			_ = r.ephemeralRedis().Teardown(ctx, r.Client, effectivePreview)
-
-			alloc, redisErr := r.redisAllocator().Allocate(ctx, r.Client, effectivePreview)
-			if redisErr != nil {
-				if apierrors.IsConflict(redisErr) {
-					return ctrl.Result{}, redisErr
-				}
-				setCondition(preview, "RedisReady", "False", "AllocationFailed", redisErr.Error())
-				return r.failPreview(ctx, preview, "RedisError", redisErr.Error())
-			}
-			idx := alloc.DBIndex
-			preview.Status.RedisDbIndex = &idx
-			preview.Status.RedisService = ""
-			setCondition(preview, "RedisReady", "True", "Allocated", fmt.Sprintf("Allocated Redis logical DB %d", idx))
-			primaryRedisURL = alloc.URL
-			for k, v := range alloc.EnvVars {
-				secretData[k] = v
-				globalSecretEnvs[k] = k
-			}
-		}
-	} else {
-		_ = r.ephemeralRedis().Teardown(ctx, r.Client, effectivePreview)
-		_, _ = r.redisAllocator().ReleaseWithWarning(ctx, r.Client, effectivePreview)
-		preview.Status.RedisService = ""
-		preview.Status.RedisDbIndex = nil
-	}
-
-	// Build trusted profile-hook secret data (DB/Redis + profile EphemeralServices + persisted profile-hook outputs ONLY, never caller outputs - S9).
-	profileSecretData := make(map[string]string, len(secretData))
-	for k, v := range secretData {
-		profileSecretData[k] = v
-	}
-
-	// 8b. Provision generic ephemeralServices (e.g. OpenBao with Declarative Self-Init, Vault, MinIO, Kafka)
-	// and prune any stale ephemeral services. Runs after Postgres/Redis so configFiles can reference preview DB/Redis.
-	ephTplCtx := buildEphemeralTemplateContext(preview, primaryPGURL, primaryRedisURL)
-	extraTemplateVars := map[string]string{
-		"{{.PostgresURL}}":      ephTplCtx.PostgresURL,
-		"{{.PostgresHost}}":     ephTplCtx.PostgresHost,
-		"{{.PostgresPort}}":     ephTplCtx.PostgresPort,
-		"{{.PostgresDatabase}}": ephTplCtx.PostgresDatabase,
-		"{{.PostgresUser}}":     ephTplCtx.PostgresUser,
-		"{{.PostgresPassword}}": ephTplCtx.PostgresPassword,
-		"{{.RedisURL}}":         ephTplCtx.RedisURL,
-	}
-	esoTplCtx := eso.TemplateContext{
-		PreviewName:       preview.Name,
-		BaseNamespace:     ns,
-		PreviewSecretName: preview.SecretName(),
-		EphemeralHosts:    map[string]string{},
-		EphemeralURLs:     map[string]string{},
-		EphemeralAuthSecs: map[string]string{},
-		EphemeralSecrets:  map[string]map[string]string{},
-	}
-
-	ephResults, ephErr := r.ephemeralServices().ProvisionAll(ctx, r.Client, preview, resolved.EphemeralServices, ephTplCtx)
-	if ephErr != nil {
-		if apierrors.IsConflict(ephErr) {
-			return ctrl.Result{}, ephErr
-		}
-		setCondition(preview, "EphemeralServicesReady", "False", "ProvisionFailed", ephErr.Error())
-		return r.failPreview(ctx, preview, "EphemeralServiceError", ephErr.Error())
-	}
-	if len(ephResults) > 0 {
-		allEphReady := true
-		var waitingEphMsg string
-		ephStatuses := make([]previewv1alpha1.EphemeralServiceStatus, 0, len(ephResults))
-		for _, res := range ephResults {
-			ephStatuses = append(ephStatuses, previewv1alpha1.EphemeralServiceStatus{
-				Name:           res.Name,
-				ServiceName:    res.ServiceName,
-				Address:        res.URL,
-				AuthSecretName: res.AuthSecretName,
-				Ready:          res.Ready,
-				Message:        res.Message,
-			})
-			esoTplCtx.EphemeralHosts[res.Name] = res.Host
-			esoTplCtx.EphemeralURLs[res.Name] = res.URL
-			if res.AuthSecretName != "" {
-				esoTplCtx.EphemeralAuthSecs[res.Name] = res.AuthSecretName
-				extraTemplateVars["{{.EphemeralService."+res.Name+".AuthSecretName}}"] = res.AuthSecretName
-			}
-			extraTemplateVars["{{.EphemeralService."+res.Name+".Host}}"] = res.Host
-			extraTemplateVars["{{.EphemeralService."+res.Name+".URL}}"] = res.URL
-			if len(res.GeneratedSecrets) > 0 {
-				esoTplCtx.EphemeralSecrets[res.Name] = res.GeneratedSecrets
-				for sk, sv := range res.GeneratedSecrets {
-					extraTemplateVars["{{.EphemeralService."+res.Name+".Secret."+sk+"}}"] = sv
-				}
-			}
-
-			if !res.Ready {
-				allEphReady = false
-				if waitingEphMsg == "" {
-					waitingEphMsg = res.Message
-				}
-				continue
-			}
-
-			_, isProfileEph := resolved.ProfileEphemeralServiceNames[res.Name]
-			for envName, val := range res.InjectEnv {
-				if isUnsafeInjectedEnvName(envName) {
-					continue
-				}
-				if len(res.Services) > 0 {
-					secKey := fmt.Sprintf("eph_%s__%s", res.Name, envName)
-					secretData[secKey] = val
-					if isProfileEph {
-						profileSecretData[secKey] = val
-					}
-					for _, targetSvc := range res.Services {
-						if perSvcSecretEnvs[targetSvc] == nil {
-							perSvcSecretEnvs[targetSvc] = map[string]string{}
-						}
-						perSvcSecretEnvs[targetSvc][envName] = secKey
-					}
-				} else {
-					secretData[envName] = val
-					globalSecretEnvs[envName] = envName
-					if isProfileEph {
-						profileSecretData[envName] = val
-					}
-				}
-			}
-		}
-		preview.Status.EphemeralServices = ephStatuses
-
-		if !allEphReady {
-			setCondition(preview, "EphemeralServicesReady", "False", "Provisioning", waitingEphMsg)
-			preview.Status.ObservedGeneration = preview.Generation
-			_ = r.Status().Update(ctx, preview)
-			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
-		}
-		setCondition(preview, "EphemeralServicesReady", "True", "Ready", fmt.Sprintf("Provisioned %d ephemeral service(s)", len(ephResults)))
-	} else {
-		preview.Status.EphemeralServices = nil
-	}
-
 	for k, v := range loadPersistedHookOutputs(ctx, r.Client, ns, profileHookSecretName(preview.Name), preview.Status.HookOutputKeys) {
 		if !isUnsafeInjectedEnvName(k) {
 			profileSecretData[k] = v
@@ -625,7 +375,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		globalSecretEnvs[k] = k
 	}
 
-	// 9. Reconcile shared per-preview Secrets before preProvision hooks so hooks can read DB/Redis URLs.
+	// 9. Reconcile shared per-preview Secrets before preProvision hooks so hooks can use the resources.
 	hasSecret := len(secretData) > 0
 	if hasSecret {
 		if err := reconcileSecret(ctx, r.Client, r.Scheme, preview, secretData); err != nil {
@@ -668,12 +418,15 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		currentPreHooks = resolved.Hooks.PreProvision
 		currentReadyHooks = resolved.Hooks.PostReady
 	}
-	hasIsolatedPostgres := hasIsolatedPreviewPostgres(effectivePreview.Spec.Postgres)
+	ownDatabases, err := ownsItsDatabases(ctx, r.Client, resolved.Resources)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	envKeys := []map[string]string{globalSecretEnvs}
-	for _, keys := range perSvcSecretEnvs {
+	for _, keys := range resourceEnvs.byService {
 		envKeys = append(envKeys, keys)
 	}
-	if err := isolateManifestHooks(preview.SecretName(), secretData, envKeys, hasIsolatedPostgres, currentPreHooks, currentReadyHooks); err != nil {
+	if err := isolateManifestHooks(preview.SecretName(), secretData, envKeys, ownDatabases, currentPreHooks, currentReadyHooks); err != nil {
 		setCondition(preview, "HooksReady", "False", "NotIsolated", err.Error())
 		return r.failPreview(ctx, preview, "HookNotIsolated", err.Error())
 	}
@@ -748,50 +501,6 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		preview.Status.HookOutputKeys = nil
 	}
 
-	// 10b. Reconcile External Secrets Operator (ESO) SecretStore & cloned ExternalSecrets (after ephemeralServices & preProvision hooks).
-	var esoSecretRenameMap map[string]string
-	if resolved.ExternalSecrets != nil && resolved.ExternalSecrets.IsEnabled() {
-		podSpecs := make([]*corev1.PodSpec, 0, len(services))
-		for _, svc := range services {
-			if bw := baselineWorkloads[svc.TargetService]; bw != nil {
-				podSpecs = append(podSpecs, &bw.Template.Spec)
-			}
-		}
-		refSecrets := eso.CollectReferencedPodSecrets(podSpecs)
-		esoTplCtx.HookOutputs = allHookOutputs
-
-		esoRes, esoErr := r.esoReconciler().Reconcile(ctx, r.Client, preview, resolved.ExternalSecrets, refSecrets, esoTplCtx)
-		if esoErr != nil {
-			if apierrors.IsConflict(esoErr) {
-				return ctrl.Result{}, esoErr
-			}
-			setCondition(preview, "ExternalSecretsReady", "False", "SyncFailed", esoErr.Error())
-			return r.failPreview(ctx, preview, "ExternalSecretsError", esoErr.Error())
-		}
-		preview.Status.ExternalSecrets = &previewv1alpha1.ExternalSecretsStatus{
-			APIVersion:    esoRes.APIVersion,
-			StoreName:     esoRes.StoreName,
-			ClonedSecrets: esoRes.ClonedSecrets,
-			Ready:         esoRes.Ready,
-			Message:       esoRes.Message,
-		}
-		if !esoRes.Ready {
-			setCondition(preview, "ExternalSecretsReady", "False", "Syncing", esoRes.Message)
-			preview.Status.ObservedGeneration = preview.Generation
-			_ = r.Status().Update(ctx, preview)
-			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
-		}
-		esoSecretRenameMap = esoRes.ClonedSecrets
-		setCondition(preview, "ExternalSecretsReady", "True", "Ready", esoRes.Message)
-	} else {
-		if preview.Status.ExternalSecrets != nil {
-			if err := r.esoReconciler().Teardown(ctx, r.Client, preview); err != nil {
-				return ctrl.Result{}, fmt.Errorf("cleanup stale externalSecrets: %w", err)
-			}
-			preview.Status.ExternalSecrets = nil
-		}
-	}
-
 	// 11. Reconcile each swapped service's Deployment/StatefulSet (scaling to 0 if sleeping), optional Service, and NetworkPolicies.
 	desiredReplicas := int32(1)
 	if shouldSleep {
@@ -839,14 +548,14 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	maxRestarts := preview.Spec.FailFast.EffectiveMaxRestarts()
 	for _, svc := range services {
-		svcSecretEnvs := mergeSecretEnvMaps(globalSecretEnvs, perSvcSecretEnvs[svc.TargetService])
+		svcSecretEnvs := mergeSecretEnvMaps(resourceEnvs.byService[svc.TargetService], globalSecretEnvs)
 		bw := baselineWorkloads[svc.TargetService]
 		var lockedEnvs []previewv1alpha1.EnvVarOverride
 		if resolved.LockedEnvOverrides != nil {
 			lockedEnvs = resolved.LockedEnvOverrides[svc.TargetService]
 		}
 
-		ready, devPorts, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, baselineSvcs[svc.TargetService], svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, extraTemplateVars, esoSecretRenameMap, desiredReplicas, devPolicy, tunnelImage, devAuthSecret, artifacts)
+		ready, devPorts, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, baselineSvcs[svc.TargetService], svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, resourceEnvs.references, resourceRes.replaces, desiredReplicas, devPolicy, tunnelImage, devAuthSecret, artifacts)
 		if wErr != nil {
 			if apierrors.IsConflict(wErr) {
 				return ctrl.Result{}, wErr
@@ -1107,10 +816,10 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// podStopTimeout bounds how long teardown waits for the app's pods, for example when a node is gone.
+// podStopTimeout bounds how long teardown waits for the app's pods and for volumes, for example when a node is gone.
 const podStopTimeout = 2 * time.Minute
 
-// datastoreWakeTimeout bounds how long a cleanup waits for the datastores of a sleeping preview.
+// datastoreWakeTimeout bounds how long deletion waits for the resources of a sleeping preview.
 const datastoreWakeTimeout = 3 * time.Minute
 
 // appPodsRunning reports whether pods of the preview's own services still exist.
@@ -1126,32 +835,6 @@ func appPodsRunning(ctx context.Context, c client.Client, preview *previewv1alph
 		}
 	}
 	return false, nil
-}
-
-// wakeDatastores starts the Postgres and Redis pods of a sleeping preview, because its cleanup hooks may
-// need them, and reports whether they are up.
-func (r *PreviewEnvironmentReconciler) wakeDatastores(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment) (bool, error) {
-	deploys := &appsv1.DeploymentList{}
-	if err := r.List(ctx, deploys, client.InNamespace(preview.Spec.BaseNamespace), client.MatchingLabels(previewEnvLabels(preview.Name))); err != nil {
-		return false, err
-	}
-	awake := true
-	for i := range deploys.Items {
-		d := &deploys.Items[i]
-		if comp := d.Labels["klados.io/component"]; comp != "redis" && comp != postgres.EphemeralPostgresComponent {
-			continue
-		}
-		if d.Spec.Replicas != nil && *d.Spec.Replicas == 0 {
-			base := d.DeepCopy()
-			one := int32(1)
-			d.Spec.Replicas = &one
-			if err := r.Patch(ctx, d, client.MergeFrom(base)); err != nil {
-				return false, err
-			}
-		}
-		awake = awake && d.Status.AvailableReplicas > 0
-	}
-	return awake, nil
 }
 
 func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment) (ctrl.Result, error) {
@@ -1170,14 +853,11 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 	dropSkippedServices(preview)
 
 	// Resolve profiles in teardown-safe mode (ignoring caller policy/image validation errors)
-	// so profile-attached postTeardown hooks & Postgres/Redis always tear down cleanly.
+	// so profile-attached postTeardown hooks always run.
 	resolved := resolvePreviewForTeardown(ctx, r.Client, preview)
-	effectivePreview := preview.DeepCopy()
 	var effectiveHooks *previewv1alpha1.HooksSpec
 	effectiveServices := preview.EffectiveServices()
 	if resolved != nil {
-		effectivePreview.Spec.Postgres = resolved.Postgres
-		effectivePreview.Spec.Redis = resolved.Redis
 		effectiveHooks = resolved.Hooks
 		effectiveServices = resolved.Services
 	} else {
@@ -1189,13 +869,10 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, fmt.Errorf("cleanup routing: %w", err)
 	}
 
-	// 2. Delete preview workloads, Services, ConfigMaps, NetworkPolicies, and cloned ESO ExternalSecrets/SecretStore
-	// (keep PVCs, Secret, and ephemeralServices until postTeardown hooks finish).
+	// 2. Delete preview workloads, Services, ConfigMaps, and NetworkPolicies
+	// (keep PVCs, Secret, and resources until postTeardown hooks finish).
 	if err := cleanupWorkloads(ctx, r.Client, preview, false); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup workloads: %w", err)
-	}
-	if err := r.esoReconciler().Teardown(ctx, r.Client, preview); err != nil {
-		return ctrl.Result{}, fmt.Errorf("cleanup externalSecrets: %w", err)
 	}
 
 	// 2b. Let the app's pods stop first, so they never lose their database or volumes while they shut down.
@@ -1226,11 +903,13 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		resolvedProfNames,
 		collectPreviewPVCEnvVars(preview, effectiveServices),
 	)
+	resources := r.resources(preview)
+	resources.wakeExpired = r.now().Sub(preview.DeletionTimestamp.Time) >= podStopTimeout+datastoreWakeTimeout
 	if len(deleteHooks) > 0 {
-		if preview.Status.Sleeping && r.now().Sub(preview.DeletionTimestamp.Time) < podStopTimeout+datastoreWakeTimeout {
-			awake, err := r.wakeDatastores(ctx, preview)
+		if preview.Status.Sleeping && !resources.wakeExpired {
+			awake, err := resources.wake(ctx, "")
 			if err != nil {
-				return ctrl.Result{}, fmt.Errorf("wake datastores for postTeardown hooks: %w", err)
+				return ctrl.Result{}, fmt.Errorf("wake resources for postTeardown hooks: %w", err)
 			}
 			if !awake {
 				return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
@@ -1255,7 +934,7 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 		}
 		// Persist completed postTeardown hooks BEFORE cleanupHookJobs deletes their finished Jobs,
-		// so a subsequent Postgres/Redis requeue or finalizer conflict can never re-run teardown hooks.
+		// so a subsequent resource requeue or finalizer conflict can never re-run teardown hooks.
 		if len(newlyCompleted) > 0 {
 			key := types.NamespacedName{Namespace: preview.Namespace, Name: preview.Name}
 			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -1280,53 +959,39 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, err
 	}
 
-	// 4. Delete hook Jobs, hook output Secret, preview PVCs, shared preview Secret, and ephemeralServices.
+	// 4. Delete hook Jobs, hook output Secret, preview PVCs, and shared preview Secret.
 	_ = cleanupHookJobs(ctx, r.Client, preview)
 	if err := cleanupWorkloads(ctx, r.Client, preview, true); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup preview secret and pvcs: %w", err)
 	}
-	if err := r.ephemeralServices().TeardownAll(ctx, r.Client, preview); err != nil {
-		return ctrl.Result{}, fmt.Errorf("cleanup ephemeral services: %w", err)
-	}
 
-	// 5. Clean up Postgres (both current spec DBs and any previously recorded Status.PostgresDatabases not in spec).
-	pgOpts := postgres.Options{
-		Scheme:      r.Scheme,
-		PodDefaults: r.PodDefaults,
-		Now:         r.Now,
-	}
-	var teardownDesiredDBs []previewv1alpha1.PostgresDatabaseSpec
-	if effectivePreview.Spec.Postgres.IsEnabled() {
-		teardownDesiredDBs = effectivePreview.Spec.Postgres.EffectiveDatabases()
-		done, err := postgres.TeardownAllWithOptions(ctx, r.Client, effectivePreview, pgOpts)
+	// 5. Delete the resources, the ones that depend on others first.
+	for _, st := range slices.Backward(slices.Clone(preview.Status.Resources)) {
+		msg, err := resources.deleteResource(ctx, st.Name)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("cleanup postgres: %w", err)
+			err = fmt.Errorf("delete resource %q: %w", st.Name, err)
+			r.recordEvent(preview, corev1.EventTypeWarning, "ResourceDeleteFailed", err.Error())
+			setCondition(preview, "ResourcesReady", "False", "DeleteFailed", err.Error())
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{}, err
 		}
-		if !done {
-			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
-		}
-	}
-	if len(preview.Status.PostgresDatabases) > 0 {
-		done, err := postgres.TeardownStaleDatabasesWithOptions(ctx, r.Client, effectivePreview, preview.Status.PostgresDatabases, teardownDesiredDBs, pgOpts)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("cleanup stale postgres: %w", err)
-		}
-		if !done {
+		if msg != "" {
+			setCondition(preview, "ResourcesReady", "False", "Deleting", st.Name+": "+msg)
+			_ = r.Status().Update(ctx, preview)
 			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 		}
 	}
 
-	// 6. Clean up Redis (ephemeral resources AND logical-db lease with unreachable-Redis timeout safety - D3).
-	if err := r.ephemeralRedis().Teardown(ctx, r.Client, effectivePreview); err != nil {
-		return ctrl.Result{}, fmt.Errorf("cleanup ephemeral redis: %w", err)
+	// 6. Wait until the volumes are gone too: Kubernetes keeps each one until the pods that use it have stopped.
+	volumes := &corev1.PersistentVolumeClaimList{}
+	if err := resources.reader.List(ctx, volumes, client.InNamespace(preview.Spec.BaseNamespace), client.MatchingLabels(previewEnvLabels(preview.Name))); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list the volumes of the preview: %w", err)
 	}
-	if effectivePreview.Spec.Redis.IsEnabled() && effectivePreview.Spec.Redis.EffectiveMode() == previewv1alpha1.RedisModeLogicalDB {
-		warn, err := r.redisAllocator().ReleaseWithWarning(ctx, r.Client, effectivePreview)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("cleanup redis: %w", err)
-		}
-		if warn != "" {
-			r.recordEvent(preview, corev1.EventTypeWarning, "RedisFlushSkipped", warn)
+	for _, volume := range volumes.Items {
+		if t := volume.DeletionTimestamp; t != nil && r.now().Sub(t.Time) < podStopTimeout {
+			setCondition(preview, "ResourcesReady", "False", "Deleting", "Waiting for volume "+volume.Name+" to be deleted")
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 		}
 	}
 
@@ -1365,31 +1030,6 @@ func (r *PreviewEnvironmentReconciler) failPreview(ctx context.Context, preview 
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
-}
-
-func buildEphemeralTemplateContext(preview *previewv1alpha1.PreviewEnvironment, pgURL, redisURL string) ephemeral.TemplateContext {
-	tctx := ephemeral.TemplateContext{
-		PreviewName:       preview.Name,
-		BaseNamespace:     preview.Spec.BaseNamespace,
-		PreviewSecretName: preview.SecretName(),
-		PostgresURL:       pgURL,
-		RedisURL:          redisURL,
-	}
-	if pgURL != "" {
-		if u, err := url.Parse(pgURL); err == nil {
-			tctx.PostgresHost = u.Hostname()
-			tctx.PostgresPort = u.Port()
-			if tctx.PostgresPort == "" {
-				tctx.PostgresPort = "5432"
-			}
-			tctx.PostgresDatabase = strings.TrimPrefix(u.Path, "/")
-			if u.User != nil {
-				tctx.PostgresUser = u.User.Username()
-				tctx.PostgresPassword, _ = u.User.Password()
-			}
-		}
-	}
-	return tctx
 }
 
 func loadPersistedHookOutputs(ctx context.Context, c client.Client, ns, secretName string, keys []string) map[string]string {
@@ -1439,22 +1079,6 @@ func mergeSecretEnvMaps(global, perSvc map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
-}
-
-func hasIsolatedPreviewPostgres(pg *previewv1alpha1.PostgresSpec) bool {
-	if !pg.IsEnabled() {
-		return false
-	}
-	dbs := pg.EffectiveDatabases()
-	if len(dbs) == 0 {
-		return false
-	}
-	for _, db := range dbs {
-		if db.Mode == previewv1alpha1.PostgresModeShared {
-			return false
-		}
-	}
-	return true
 }
 
 func hasCondition(preview *previewv1alpha1.PreviewEnvironment, condType string) bool {
@@ -1616,7 +1240,7 @@ func (r *PreviewEnvironmentReconciler) findPreviewsByName(ctx context.Context, b
 }
 
 // SetupWithManager registers the controller and watches owned resources, baseline workloads/routes,
-// ServiceProfiles, KladosPolicies, and KladosClusterPolicies.
+// ServiceProfiles, ResourceClasses, KladosPolicies, and KladosClusterPolicies.
 func (r *PreviewEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&previewv1alpha1.PreviewEnvironment{}).
@@ -1629,6 +1253,7 @@ func (r *PreviewEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.mapBaselineWorkloadToPreviews)).
 		Watches(&gatewayv1.HTTPRoute{}, handler.EnqueueRequestsFromMapFunc(r.mapBaselineRouteToPreviews)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPreviewPodToPreview)).
+		Watches(&previewv1alpha1.ResourceClass{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespacePolicyOrProfileToPreviews)).
 		Watches(&previewv1alpha1.ServiceProfile{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespacePolicyOrProfileToPreviews)).
 		Watches(&previewv1alpha1.KladosPolicy{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespacePolicyOrProfileToPreviews)).
 		Watches(&previewv1alpha1.KladosClusterPolicy{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespacePolicyOrProfileToPreviews)).

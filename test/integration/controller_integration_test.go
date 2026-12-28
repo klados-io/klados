@@ -21,15 +21,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
-	"github.com/klados-io/klados/internal/poddefaults"
-	"github.com/klados-io/klados/internal/postgres"
 )
 
 func seedBaselineApp(t *testing.T, ns, name string) {
@@ -280,7 +277,6 @@ func TestIntegration_FullLifecycleAndWatchTriggers(t *testing.T) {
 	ns := createTestNamespace(t, "lifecycle")
 	seedBaselineApp(t, ns, "api")
 
-	enabled := true
 	preview := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "pr-101", Namespace: ns},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
@@ -300,24 +296,21 @@ func TestIntegration_FullLifecycleAndWatchTriggers(t *testing.T) {
 				HTTPRouteRef: "api-route",
 				BaseDomain:   "staging.example.com",
 			},
-			Redis: &previewv1alpha1.RedisSpec{
-				Enabled: &enabled,
-				Mode:    previewv1alpha1.RedisModeEphemeral,
-			},
+			Resources: []previewv1alpha1.ResourceSpec{{Name: "cache", Class: "redis"}},
 		},
 	}
 	if err := k8sClient.Create(ctx, preview); err != nil {
 		t.Fatalf("create PreviewEnvironment: %v", err)
 	}
 
-	// Step 1: Controller provisions ephemeral Redis first (with poddefaults) and waits until it is Ready.
+	// Step 1: Controller provisions Redis first (with poddefaults) and waits until it is Ready.
 	eventually(t, 15*time.Second, func() error {
 		rd := &appsv1.Deployment{}
-		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "redis-prev-pr-101"}, rd); err != nil {
+		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "cache-pr-101"}, rd); err != nil {
 			return err
 		}
 		if rd.Spec.Template.Spec.NodeSelector["workload"] != "preview" {
-			return fmt.Errorf("expected poddefaults nodeSelector on ephemeral Redis, got %v", rd.Spec.Template.Spec.NodeSelector)
+			return fmt.Errorf("expected poddefaults nodeSelector on Redis, got %v", rd.Spec.Template.Spec.NodeSelector)
 		}
 		if len(rd.Spec.Template.Spec.ImagePullSecrets) != 2 {
 			return fmt.Errorf("expected 2 imagePullSecrets from poddefaults, got %d", len(rd.Spec.Template.Spec.ImagePullSecrets))
@@ -327,7 +320,7 @@ func TestIntegration_FullLifecycleAndWatchTriggers(t *testing.T) {
 		}
 		return nil
 	})
-	markDeploymentReady(t, ns, "redis-prev-pr-101", 1)
+	markDeploymentReady(t, ns, "cache-pr-101", 1)
 
 	// Step 2: Once Redis is Ready, controller creates preview Deployment, Services, ConfigMap, NetworkPolicy, and HTTPRoutes.
 	eventually(t, 15*time.Second, func() error {
@@ -371,8 +364,8 @@ func TestIntegration_FullLifecycleAndWatchTriggers(t *testing.T) {
 		if cur.Status.ObservedGeneration != cur.Generation {
 			return fmt.Errorf("observedGeneration %d != generation %d", cur.Status.ObservedGeneration, cur.Generation)
 		}
-		if cur.Status.RedisService == "" {
-			return fmt.Errorf("expected RedisService populated")
+		if len(cur.Status.Resources) != 1 || !cur.Status.Resources[0].Ready {
+			return fmt.Errorf("resources %+v", cur.Status.Resources)
 		}
 		return nil
 	})
@@ -486,7 +479,10 @@ func TestIntegration_FullLifecycleAndWatchTriggers(t *testing.T) {
 		if !apierrors.IsNotFound(err) {
 			return fmt.Errorf("expected PreviewEnvironment to be deleted, err=%v", err)
 		}
-		// Ephemeral Redis deployment and preview HTTPRoutes should also be explicitly cleaned up
+		// Redis and the preview HTTPRoutes should also be explicitly cleaned up
+		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "cache-pr-101"}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("expected Redis deleted, err=%v", err)
+		}
 		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "api-route-hdr-pr-101"}, &gatewayv1.HTTPRoute{}); !apierrors.IsNotFound(err) {
 			return fmt.Errorf("expected preview HTTPRoute deleted, err=%v", err)
 		}
@@ -499,9 +495,7 @@ func TestIntegration_ServiceProfilePolicyMergeAndDynamicWatch(t *testing.T) {
 	ns := createTestNamespace(t, "policy-prof")
 	seedBaselineApp(t, ns, "orders")
 
-	// Create a ServiceProfile with container overrides, Redis config, Postgres config, and hooks.
-	pgEnabled := true
-	redisEnabled := true
+	// Create a ServiceProfile with container overrides, resources, and hooks.
 	profile := &previewv1alpha1.ServiceProfile{
 		ObjectMeta: metav1.ObjectMeta{Name: "orders-profile", Namespace: ns},
 		Spec: previewv1alpha1.ServiceProfileSpec{
@@ -520,15 +514,9 @@ func TestIntegration_ServiceProfilePolicyMergeAndDynamicWatch(t *testing.T) {
 					},
 				},
 			},
-			Postgres: &previewv1alpha1.PostgresSpec{
-				Enabled:  &pgEnabled,
-				Mode:     previewv1alpha1.PostgresModeEphemeralSchema,
-				CopyMode: previewv1alpha1.PostgresCopyModeEmpty,
-			},
-			Redis: &previewv1alpha1.RedisSpec{
-				Enabled:    &redisEnabled,
-				Mode:       previewv1alpha1.RedisModeEphemeral,
-				EnvVarName: "PROFILE_REDIS_URL",
+			Resources: []previewv1alpha1.ResourceSpec{
+				{Name: "db", Class: "postgres"},
+				{Name: "cache", Class: "redis", Env: map[string]string{"PROFILE_REDIS_URL": "url"}},
 			},
 			Hooks: &previewv1alpha1.HooksSpec{
 				PreProvision: []previewv1alpha1.HookJobSpec{
@@ -546,7 +534,7 @@ func TestIntegration_ServiceProfilePolicyMergeAndDynamicWatch(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "strict-policy", Namespace: ns},
 		Spec: previewv1alpha1.KladosPolicySpec{
 			AllowedImageRegistries:  []string{"ghcr.io/allowed-only/"},
-			AllowedPostgresModes:    []previewv1alpha1.PostgresMode{previewv1alpha1.PostgresModeEphemeralSchema},
+			AllowedResources:        []string{"postgres", "redis"},
 			MaxPreviewsPerNamespace: 5,
 		},
 	}
@@ -554,7 +542,7 @@ func TestIntegration_ServiceProfilePolicyMergeAndDynamicWatch(t *testing.T) {
 		t.Fatalf("create KladosPolicy: %v", err)
 	}
 
-	// Create PreviewEnvironment referencing the ServiceProfile with a caller override on Redis + ContainerOverrides.
+	// Create PreviewEnvironment referencing the ServiceProfile with a caller that joins the cache of the profile + ContainerOverrides.
 	preview := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "pr-policy", Namespace: ns},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
@@ -574,11 +562,7 @@ func TestIntegration_ServiceProfilePolicyMergeAndDynamicWatch(t *testing.T) {
 					},
 				},
 			},
-			Redis: &previewv1alpha1.RedisSpec{
-				Enabled:    &redisEnabled,
-				Mode:       previewv1alpha1.RedisModeEphemeral,
-				EnvVarName: "CALLER_REDIS_URL",
-			},
+			Resources: []previewv1alpha1.ResourceSpec{{Name: "cache", Services: []string{"orders"}}},
 		},
 	}
 	if err := k8sClient.Create(ctx, preview); err != nil {
@@ -606,7 +590,7 @@ func TestIntegration_ServiceProfilePolicyMergeAndDynamicWatch(t *testing.T) {
 		t.Fatalf("update KladosPolicy: %v", err)
 	}
 
-	// Verify controller re-reconciles out of Failed, creates ephemeral PG & Redis from profile, and then runs the profile pre-provision hook job.
+	// Verify controller re-reconciles out of Failed, creates Postgres & Redis from the profile, and then runs the profile pre-provision hook job.
 	eventually(t, 15*time.Second, func() error {
 		cur := &previewv1alpha1.PreviewEnvironment{}
 		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "pr-policy"}, cur); err != nil {
@@ -615,23 +599,10 @@ func TestIntegration_ServiceProfilePolicyMergeAndDynamicWatch(t *testing.T) {
 		if cur.Status.Phase == previewv1alpha1.PhaseFailed {
 			return fmt.Errorf("still Failed after policy update")
 		}
-		return k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "pg-ephem-pr-policy"}, &appsv1.Deployment{})
+		return k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "db-pr-policy"}, &appsv1.StatefulSet{})
 	})
-	markDeploymentReady(t, ns, "pg-ephem-pr-policy", 1)
-
-	initJob := &batchv1.Job{}
-	eventually(t, 15*time.Second, func() error {
-		return k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "prev-pg-init-pr-policy"}, initJob)
-	})
-	initJob.Status.Succeeded = 1
-	if err := k8sClient.Status().Update(ctx, initJob); err != nil {
-		t.Fatalf("mark ephemeral pg init job succeeded: %v", err)
-	}
-
-	eventually(t, 15*time.Second, func() error {
-		return k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "redis-prev-pr-policy"}, &appsv1.Deployment{})
-	})
-	markDeploymentReady(t, ns, "redis-prev-pr-policy", 1)
+	markStatefulSetReady(t, ns, "db-pr-policy", 1)
+	markDeploymentReady(t, ns, "cache-pr-policy", 1)
 
 	eventually(t, 15*time.Second, func() error {
 		jobs := &batchv1.JobList{}
@@ -647,213 +618,4 @@ func TestIntegration_ServiceProfilePolicyMergeAndDynamicWatch(t *testing.T) {
 	})
 
 	_ = k8sClient.Delete(ctx, preview)
-}
-
-func TestIntegration_PostgresReflinkAndSnapshotOnRealAPIServer(t *testing.T) {
-	ctx := context.Background()
-	ns := createTestNamespace(t, "pg-int")
-
-	// Seed CNPG source Cluster + superuser/app secrets in real envtest API server.
-	suSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "app-pg-superuser", Namespace: ns},
-		Data:       map[string][]byte{"username": []byte("postgres"), "password": []byte("supersecret")},
-	}
-	if err := k8sClient.Create(ctx, suSecret); err != nil {
-		t.Fatalf("create superuser secret: %v", err)
-	}
-
-	cnpgCluster := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "postgresql.cnpg.io/v1",
-			"kind":       "Cluster",
-			"metadata":   map[string]any{"name": "app-pg", "namespace": ns},
-			"spec": map[string]any{
-				"instances": int64(2),
-				"imageName": "ghcr.io/cloudnative-pg/postgresql:18.1",
-				"storage":   map[string]any{"size": "10Gi", "storageClass": "standard"},
-				"walStorage": map[string]any{
-					"size":         "2Gi",
-					"storageClass": "standard",
-				},
-			},
-		},
-	}
-	if err := k8sClient.Create(ctx, cnpgCluster); err != nil {
-		t.Fatalf("create CNPG cluster: %v", err)
-	}
-	cnpgCluster.Object["status"] = map[string]any{"currentPrimary": "app-pg-1"}
-	if err := k8sClient.Status().Update(ctx, cnpgCluster); err != nil {
-		t.Fatalf("update CNPG cluster status: %v", err)
-	}
-
-	// Create pre-existing ready VolumeSnapshots (data + wal) to exercise findLatestReadySnapshots and snapshot-clone teardown.
-	snap1 := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "snapshot.storage.k8s.io/v1",
-			"kind":       "VolumeSnapshot",
-			"metadata": map[string]any{
-				"name":      "app-pg-data-snap-1",
-				"namespace": ns,
-				"labels": map[string]any{
-					"cnpg.io/cluster":    "app-pg",
-					"cnpg.io/backupName": "backup-1",
-					"cnpg.io/pvcRole":    "PG_DATA",
-				},
-			},
-			"spec": map[string]any{"source": map[string]any{"persistentVolumeClaimName": "app-pg-1"}},
-		},
-	}
-	if err := k8sClient.Create(ctx, snap1); err != nil {
-		t.Fatalf("create data VolumeSnapshot: %v", err)
-	}
-	snap1.Object["status"] = map[string]any{"readyToUse": true}
-	if err := k8sClient.Status().Update(ctx, snap1); err != nil {
-		t.Fatalf("update data VolumeSnapshot status: %v", err)
-	}
-
-	walSnap := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "snapshot.storage.k8s.io/v1",
-			"kind":       "VolumeSnapshot",
-			"metadata": map[string]any{
-				"name":      "app-pg-wal-snap-1",
-				"namespace": ns,
-				"labels": map[string]any{
-					"cnpg.io/cluster":    "app-pg",
-					"cnpg.io/backupName": "backup-1",
-					"cnpg.io/pvcRole":    "PG_WAL",
-				},
-			},
-			"spec": map[string]any{"source": map[string]any{"persistentVolumeClaimName": "app-pg-1-wal"}},
-		},
-	}
-	if err := k8sClient.Create(ctx, walSnap); err != nil {
-		t.Fatalf("create wal VolumeSnapshot: %v", err)
-	}
-	walSnap.Object["status"] = map[string]any{"readyToUse": true}
-	if err := k8sClient.Status().Update(ctx, walSnap); err != nil {
-		t.Fatalf("update wal VolumeSnapshot status: %v", err)
-	}
-
-	defaults := &poddefaults.Config{
-		PostgresImage:    "postgres:18-alpine",
-		ImagePullSecrets: poddefaults.ParsePullSecrets("regcred"),
-		NodeSelector:     map[string]string{"pool": "db-jobs"},
-	}
-	if got := defaults.EffectivePostgresImage("fallback"); got != "postgres:18-alpine" {
-		t.Fatalf("EffectivePostgresImage = %q", got)
-	}
-	if got := defaults.EffectiveRedisImage("", "redis:7-alpine"); got != "redis:7-alpine" {
-		t.Fatalf("EffectiveRedisImage = %q", got)
-	}
-
-	pgOpts := postgres.Options{Scheme: testScheme, PodDefaults: defaults}
-
-	// 1) Test snapshot-clone with AutoLatestSnapshot + full TeardownAll on real API server.
-	enabled := true
-	snapPreview := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "pg-snap-pr", Namespace: ns, UID: types.UID("11111111-1111-1111-1111-111111111111")},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: ns,
-			TargetService: "api",
-			Image:         "ghcr.io/org/api:pr",
-			Postgres: &previewv1alpha1.PostgresSpec{
-				Enabled:            &enabled,
-				Mode:               previewv1alpha1.PostgresModeSnapshotClone,
-				ClusterRef:         "app-pg",
-				AutoLatestSnapshot: true,
-			},
-		},
-	}
-	results, err := postgres.ProvisionAll(ctx, k8sClient, snapPreview, pgOpts)
-	if err != nil {
-		t.Fatalf("snapshot ProvisionAll step 1: %v", err)
-	}
-	if len(results) != 1 || results[0].Ready {
-		t.Fatalf("expected snapshot clone to wait for CNPG Cluster Ready, got %+v", results)
-	}
-
-	// Mark ephemeral CNPG Cluster as Ready and create its app secret.
-	ephClusterName := "pg-prev-pg-snap-pr"
-	ephCluster := &unstructured.Unstructured{}
-	ephCluster.SetGroupVersionKind(schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"})
-	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ephClusterName}, ephCluster); err != nil {
-		t.Fatalf("get ephemeral CNPG cluster: %v", err)
-	}
-	ephCluster.Object["status"] = map[string]any{"phase": "Cluster in healthy state"}
-	if err := k8sClient.Status().Update(ctx, ephCluster); err != nil {
-		t.Fatalf("update ephemeral CNPG cluster status: %v", err)
-	}
-	if err := k8sClient.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: ephClusterName + "-app", Namespace: ns},
-		Data:       map[string][]byte{"username": []byte("app"), "password": []byte("pass123")},
-	}); err != nil {
-		t.Fatalf("create ephemeral CNPG app secret: %v", err)
-	}
-
-	results, err = postgres.ProvisionAll(ctx, k8sClient, snapPreview, pgOpts)
-	if err != nil || len(results) != 1 || !results[0].Ready {
-		t.Fatalf("snapshot ProvisionAll step 2: results=%+v err=%v", results, err)
-	}
-	if done, err := postgres.TeardownAll(ctx, k8sClient, snapPreview); err != nil || !done {
-		t.Fatalf("snapshot TeardownAll: done=%v err=%v", done, err)
-	}
-	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ephClusterName}, ephCluster); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected ephemeral CNPG cluster to be deleted on teardown, err=%v", err)
-	}
-
-	// 2) Test pg18-reflink job creation + completion + drop job teardown on real API server.
-	refPreview := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "pg-ref-pr", Namespace: ns, UID: types.UID("22222222-2222-2222-2222-222222222222")},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: ns,
-			TargetService: "api",
-			Image:         "ghcr.io/org/api:pr",
-			Postgres: &previewv1alpha1.PostgresSpec{
-				Enabled:          &enabled,
-				Mode:             previewv1alpha1.PostgresModeReflink,
-				ClusterRef:       "app-pg",
-				TemplateDatabase: "staging",
-			},
-		},
-	}
-	results, err = postgres.ProvisionAll(ctx, k8sClient, refPreview, pgOpts)
-	if err != nil {
-		t.Fatalf("reflink ProvisionAll step 1: %v", err)
-	}
-	if len(results) != 1 || results[0].Ready {
-		t.Fatalf("expected reflink to wait for SQL create Job completion, got %+v", results)
-	}
-
-	// Mark the create Job as succeeded.
-	jobs := &batchv1.JobList{}
-	if err := k8sClient.List(ctx, jobs); err != nil {
-		t.Fatalf("list jobs: %v", err)
-	}
-	var createJob *batchv1.Job
-	for i := range jobs.Items {
-		j := &jobs.Items[i]
-		if j.Namespace == ns && strings.Contains(j.Name, "pg-create-pg-ref-pr") {
-			createJob = j
-			break
-		}
-	}
-	if createJob == nil {
-		t.Fatalf("expected pg create job in namespace %s", ns)
-	}
-	if createJob.Spec.Template.Spec.NodeSelector["pool"] != "db-jobs" {
-		t.Fatalf("expected poddefaults nodeSelector on SQL job, got %v", createJob.Spec.Template.Spec.NodeSelector)
-	}
-	createJob.Status.Succeeded = 1
-	if err := k8sClient.Status().Update(ctx, createJob); err != nil {
-		t.Fatalf("update create job status: %v", err)
-	}
-
-	results, err = postgres.ProvisionAll(ctx, k8sClient, refPreview, pgOpts)
-	if err != nil || len(results) != 1 || !results[0].Ready {
-		t.Fatalf("reflink ProvisionAll step 2: results=%+v err=%v", results, err)
-	}
-	if _, err := postgres.TeardownAll(ctx, k8sClient, refPreview); err != nil {
-		t.Fatalf("reflink TeardownAll: %v", err)
-	}
 }

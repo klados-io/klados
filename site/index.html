@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Klados: Ephemeral preview environments for Kubernetes</title>
-  <meta name="description" content="Ephemeral preview environments for Kubernetes. Swap only the services you changed—with isolated PostgreSQL branches and clean Redis—inside your shared cluster." />
+  <meta name="description" content="Ephemeral preview environments for Kubernetes. Swap only the services you changed—with databases, caches, and queues of their own—inside your shared cluster." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -58,7 +58,7 @@
           </h1>
 
           <p class="hero-lead">
-            Create isolated preview environments in seconds. Klados swaps only the services you changed—with branched PostgreSQL and clean Redis—inside your shared cluster.
+            Create isolated preview environments in seconds. Klados swaps only the services you changed—with databases, caches, and queues of their own—inside your shared cluster.
           </p>
 
           <div class="hero-cmd" data-copy-text="klados up pr-42 --swap api=registry.example.com/org/api:pr-42 --wait --json">
@@ -485,8 +485,8 @@
 
           <article class="pillar">
             <div class="pillar-num">02 <span></span> ISOLATED DATA</div>
-            <h3>Branched PostgreSQL and clean Redis</h3>
-            <p>Every preview starts with a copy-on-write PostgreSQL branch and its own clean Redis sandbox. Run schema migrations, background jobs, and destructive tests without affecting baseline data.</p>
+            <h3>Databases, caches, and queues of its own</h3>
+            <p>Give every preview its own PostgreSQL, Redis, MySQL, Kafka, or Vault, or teach Klados a new tool with a few lines of YAML. Run schema migrations, background jobs, and destructive tests without affecting baseline data.</p>
           </article>
 
           <article class="pillar">
@@ -590,8 +590,9 @@ Preview:   <span class="tok-cmd">app/pr-42</span>
 Phase:     <span class="tok-key">Ready</span>
 URL:       <span class="tok-str">https://pr-42.preview.example.com</span>
 Header:    <span class="tok-flag">x-preview-id: pr-42</span>
-Postgres:  <span class="tok-key">prev_pr_42</span> <span class="tok-dim">(clone)</span>
-Redis:     <span class="tok-key">redis-prev-pr-42</span> <span class="tok-dim">(ephemeral)</span>
+Resources:
+  - <span class="tok-key">db</span> <span class="tok-dim">(postgres) ready=true</span>
+  - <span class="tok-key">cache</span> <span class="tok-dim">(redis) ready=true</span>
 Expires:   <span class="tok-dim">2026-12-26T14:00:00Z</span></pre>
           </div>
 
@@ -607,7 +608,7 @@ Expires:   <span class="tok-dim">2026-12-26T14:00:00Z</span></pre>
   <span class="tok-key">"phase"</span>: <span class="tok-str">"Ready"</span>,
   <span class="tok-key">"previewUrl"</span>: <span class="tok-str">"https://pr-42.preview.example.com"</span>,
   <span class="tok-key">"routingHeader"</span>: <span class="tok-str">"x-preview-id: pr-42"</span>,
-  <span class="tok-key">"postgresDatabase"</span>: <span class="tok-str">"prev_pr_42"</span>,
+  <span class="tok-key">"resources"</span>: [{<span class="tok-key">"name"</span>: <span class="tok-str">"db"</span>, <span class="tok-key">"type"</span>: <span class="tok-str">"postgres"</span>, <span class="tok-key">"ready"</span>: true}],
   <span class="tok-key">"expiresAt"</span>: <span class="tok-str">"2026-12-26T14:00:00Z"</span>
 }</pre>
           </div>
@@ -640,7 +641,7 @@ Expires:   <span class="tok-dim">2026-12-26T14:00:00Z</span></pre>
             <h3>Branch from your shared cluster</h3>
             <ul class="contrast-list">
               <li><span class="mark-ok">✓</span> Swaps only the changed services; everything else stays shared</li>
-              <li><span class="mark-ok">✓</span> Ready in seconds with copy-on-write PostgreSQL and clean Redis</li>
+              <li><span class="mark-ok">✓</span> Ready in seconds with a clean database and cache</li>
               <li><span class="mark-ok">✓</span> Runs on standard Kubernetes APIs with no baseline pod agents</li>
               <li><span class="mark-ok">✓</span> Automatic TTL removes routes, pods, and state on expiry</li>
             </ul>
@@ -672,7 +673,8 @@ Expires:   <span class="tok-dim">2026-12-26T14:00:00Z</span></pre>
             </div>
 
             <div class="term-panel active" data-term-panel="kubectl">
-<pre><span class="tok-accent">$</span> <span class="tok-cmd">kubectl apply</span> <span class="tok-flag">-f</span> https://klados.io/install.yaml</pre>
+<pre><span class="tok-accent">$</span> <span class="tok-cmd">kubectl apply</span> <span class="tok-flag">-f</span> https://klados.io/install.yaml
+<span class="tok-accent">$</span> <span class="tok-cmd">kubectl apply</span> <span class="tok-flag">-f</span> https://klados.io/classes.yaml</pre>
             </div>
 
             <div class="term-panel" data-term-panel="cli">

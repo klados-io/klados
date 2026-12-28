@@ -1,0 +1,60 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: redis
+spec:
+  # Redis for one preview. It keeps its data in memory only, so it does not stop while the preview sleeps.
+  params:
+    image: {default: "redis:7-alpine"}
+    maxmemory: {default: 192mb}
+    maxmemoryPolicy: {default: noeviction, description: "The default never drops the jobs of a queue."}
+    memory: {default: 256Mi, description: Memory limit of the pod.}
+  secrets:
+    - name: password
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: redis, port: 6379}
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999}
+            containers:
+              - name: redis
+                image: "{{.Param.image}}"
+                command: ["sh", "-c", 'exec redis-server "$@" --requirepass "$REDIS_PASSWORD"', "--"]
+                args: ["--save", "", "--appendonly", "no", "--maxmemory", "{{.Param.maxmemory}}", "--maxmemory-policy", "{{.Param.maxmemoryPolicy}}"]
+                env:
+                  - name: REDIS_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: redis, containerPort: 6379}
+                readinessProbe:
+                  tcpSocket: {port: 6379}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 50m, memory: 64Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+  outputs:
+    url: "redis://:{{.Secret.password}}@{{.Host}}:6379/0"
+    port: "6379"
+    password: "{{.Secret.password}}"
+  env:
+    REDIS_URL: url

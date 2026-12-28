@@ -1,24 +1,15 @@
-# MinIO and S3 Object Storage Isolation
+# MinIO and S3 object storage
 
-Klados supports two clean, zero-hack patterns for isolating S3-compatible object storage per `PreviewEnvironment`:
+There are two ways to give each preview its own object storage:
 
-1. **Ephemeral MinIO pod (`ephemeralServices`)** — Provisions a dedicated, password-protected, `NetworkPolicy`-isolated MinIO instance per preview with optional bucket seeding via `preProvision` hooks. Best for complete blast-radius isolation and zero staging bucket risk.
-2. **Shared MinIO / AWS S3 per-preview buckets (`hooks.preProvision` + `hooks.postTeardown`)** — Creates an isolated preview bucket (e.g. `preview-pr-42-uploads`) on a shared MinIO cluster or AWS S3, emits `S3_BUCKET` via `$KLADOS_OUTPUT_FILE`, and deletes the bucket on teardown.
-
----
-
-## Mode comparison
-
-| Pattern | Isolation level | Works with | Cleanup |
-| --- | --- | --- | --- |
-| **Ephemeral MinIO (`ephemeralServices`)** | Dedicated MinIO pod, random root credentials, `NetworkPolicy` | Any S3 SDK (`@aws-sdk/client-s3`, `boto3`, `minio-go`) | Instant (Deployment, Service, Secrets deleted on teardown) |
-| **Shared MinIO / AWS S3 bucket (`hooks`)** | Dedicated bucket or prefix per preview | Shared MinIO, AWS S3, Cloudflare R2, GCS S3-compat | `postTeardown` Job removes bucket and objects |
+| Way | What a preview gets | Works with |
+| --- | --- | --- |
+| [The class `minio`](#a-minio-per-preview) | A MinIO of its own with a random password | Any S3 SDK |
+| [A bucket per preview](#a-bucket-per-preview-on-shared-storage) | A bucket on storage that you run or rent | MinIO, AWS S3, Cloudflare R2, Google Cloud Storage |
 
 ---
 
-## Pattern 1: Ephemeral MinIO per preview (`ephemeralServices`)
-
-Use a locked `ServiceProfile` with `ephemeralServices` to run a dedicated MinIO instance for every preview environment. Klados auto-generates random credentials in a protected Kubernetes `Secret`, projects `MINIO_ROOT_PASSWORD` via `SecretKeyRef` (never plaintext in PodSpec), exposes both the S3 API (`9000`) and Console (`9001`), and injects `S3_ENDPOINT`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` into preview workloads and hooks:
+## A MinIO per preview
 
 ```yaml
 apiVersion: klados.io/v1alpha1
@@ -27,59 +18,37 @@ metadata:
   name: media-api
   namespace: staging
 spec:
-  lockOverrides: true
   workloads:
     - targetService: media-api
       httpRouteRef: staging-gateway-route
       envOverrides:
-        - name: S3_FORCE_PATH_STYLE
-          value: "true"
-        - name: S3_BUCKET
-          value: "uploads"
-  ephemeralServices:
-    - name: minio
-      image: minio/minio:RELEASE.2025-04-22T22-12-26Z
-      port: 9000
-      extraPorts:
-        - name: console
-          port: 9001
-      readinessPath: /minio/health/ready
-      args: ["server", "/data", "--console-address", ":9001"]
-      generatedSecrets: ["root_password"]
-      env:
-        - name: MINIO_ROOT_USER
-          value: "klados-preview"
-        - name: MINIO_ROOT_PASSWORD
-          value: "{{.GeneratedSecret.root_password}}" # mounted via SecretKeyRef
-      injectEnv:
-        S3_ENDPOINT: "{{.ServiceURL}}"
-        AWS_ACCESS_KEY_ID: "klados-preview"
-        AWS_SECRET_ACCESS_KEY: "{{.GeneratedSecret.root_password}}"
-  hooks:
-    preProvision:
-      # Runs AFTER the ephemeral MinIO pod is ready; receives S3_ENDPOINT and AWS_* from prev-<name>-secrets.
-      - name: minio-init-buckets
-        image: minio/mc:latest
-        command: ["/bin/sh", "-c"]
-        args:
-          - |
-            set -eu
-            mc alias set prev "$S3_ENDPOINT" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY"
-            mc mb --ignore-existing prev/uploads
-            mc mb --ignore-existing prev/exports
+        - {name: S3_FORCE_PATH_STYLE, value: "true"}
+        - {name: S3_BUCKET, value: uploads}
+  resources:
+    - name: storage
+      class: minio
+      params:
+        buckets: uploads,exports
 ```
 
-> [!TIP]
-> **Seeding fixtures from staging MinIO:** Mount read-only staging credentials onto the `minio-init-buckets` hook via `envFrom` inside the platform-owned `ServiceProfile`, add a `staging` alias, and run `mc mirror staging/fixtures prev/uploads` to copy lightweight test assets into each preview.
+Klados runs one pod with a volume, a random password, and a `NetworkPolicy` that lets only the preview connect. It creates the buckets, and sets `S3_ENDPOINT`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY`. The pod stops while the preview sleeps, and keeps its data. Port 9001 has the web console.
 
-> [!NOTE]
-> **Persisting larger preview uploads:** By default `/data` uses the container's ephemeral storage. If previews upload large files during testing, keep the ephemeral MinIO memory limit sized appropriately or use Pattern 2 against shared object storage.
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `buckets` | `uploads` | Buckets to create, separated by commas |
+| `storage`, `memory` | `2Gi`, `512Mi` | Size of the volume, and the memory limit |
+| `image`, `mcImage` | A fixed release of [`pgsty/minio`](https://hub.docker.com/r/pgsty/minio) and `pgsty/mc` | The images of MinIO and of its client. MinIO no longer publishes images, so the defaults come from a maintained fork. Set your own image here if you build or mirror one |
+
+The outputs are `url`, `host`, `accessKey`, and `secretKey`.
+
+> [!TIP]
+> **Start with test files from staging:** Copy the class under another name, and extend its `create` Job: give it read-only credentials for the staging storage with `envFrom`, and run `mc mirror staging/fixtures preview/uploads`.
 
 ---
 
-## Pattern 2: Isolated bucket per preview on shared MinIO or AWS S3
+## A bucket per preview on shared storage
 
-If your staging cluster already runs a shared MinIO cluster (or AWS S3 / R2) and you prefer bucket-per-preview isolation without running a MinIO pod per PR, use `preProvision` and `postTeardown` hooks with `$KLADOS_OUTPUT_FILE`:
+If you already run MinIO or use AWS S3, hooks can create one bucket per preview and return its name in `$KLADOS_OUTPUT_FILE`:
 
 ```yaml
 apiVersion: klados.io/v1alpha1
@@ -95,7 +64,7 @@ spec:
   hooks:
     preProvision:
       - name: s3-create-bucket
-        image: minio/mc:latest
+        image: pgsty/mc:RELEASE.2026-12-26T00-00-00Z
         serviceAccountName: preview-s3-provisioner
         envFrom:
           - secretRef:
@@ -110,7 +79,7 @@ spec:
             printf 'S3_BUCKET=%s\n' "$BUCKET" > "$KLADOS_OUTPUT_FILE"
     postTeardown:
       - name: s3-delete-bucket
-        image: minio/mc:latest
+        image: pgsty/mc:RELEASE.2026-12-26T00-00-00Z
         serviceAccountName: preview-s3-provisioner
         envFrom:
           - secretRef:
@@ -126,10 +95,11 @@ spec:
 
 Klados automatically persists `S3_BUCKET` from `$KLADOS_OUTPUT_FILE` into the preview `Secret`, injects it into all preview workloads and init containers, and runs `s3-delete-bucket` via finalizer when the preview is deleted or its TTL expires.
 
+You can also put the two Jobs in a [class](resources.md#write-a-class) as `create` and `delete`, and use it in several profiles.
+
 ---
 
-## Policy & security guardrails
+## Policy
 
-- Add your MinIO / `mc` images to `KladosPolicy.spec.allowedImageRegistries` (or mirror them into your private registry).
-- Set `blockCustomEphemeralServices: true` and `blockCustomHooks: true` in `KladosPolicy` so only platform-owned `ServiceProfile`s can provision MinIO pods or reference `staging-minio-admin`.
-- Generated MinIO credentials live in `eph-prev-<preview>-minio-auth`, which Klados protects from untrusted caller secret references automatically.
+- `blockCustomResources: true` and `blockCustomHooks: true` let only a `ServiceProfile` add storage or use the Secret `staging-minio-admin`.
+- `allowedImageRegistries` applies to `image` and `mcImage` when a preview or profile sets them, and to the images of hooks.

@@ -20,17 +20,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
-	"github.com/klados-io/klados/internal/redis"
 )
-
-type noopFlusher struct {
-	flushed []int32
-}
-
-func (n *noopFlusher) FlushDB(_ context.Context, _ string, dbIndex int32) error {
-	n.flushed = append(n.flushed, dbIndex)
-	return nil
-}
 
 func buildTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
@@ -108,8 +98,6 @@ func TestReconciler_FullProvisionAndTeardownLifecycle(t *testing.T) {
 		},
 	}
 
-	pgEnabled := true
-	redisEnabled := true
 	preview := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              "pr-42",
@@ -127,15 +115,6 @@ func TestReconciler_FullProvisionAndTeardownLifecycle(t *testing.T) {
 				BaseDomain:   "staging.example.com",
 				HTTPRouteRef: "api-service-route",
 			},
-			Postgres: &previewv1alpha1.PostgresSpec{
-				Enabled:    &pgEnabled,
-				Mode:       previewv1alpha1.PostgresModeReflink,
-				ClusterRef: "staging-pg",
-			},
-			Redis: &previewv1alpha1.RedisSpec{
-				Enabled:    &redisEnabled,
-				ServiceRef: "staging-redis",
-			},
 			TTL: "24h",
 			EnvOverrides: []previewv1alpha1.EnvVarOverride{
 				{Name: "FEATURE_FLAG", Value: "true"},
@@ -149,12 +128,10 @@ func TestReconciler_FullProvisionAndTeardownLifecycle(t *testing.T) {
 		WithObjects(baselineDeploy, baselineSvc, baselineRoute, preview).
 		Build()
 
-	flusher := &noopFlusher{}
 	reconciler := &PreviewEnvironmentReconciler{
-		Client:         c,
-		Scheme:         scheme,
-		RedisAllocator: &redis.Allocator{Flusher: flusher},
-		Now:            func() time.Time { return now },
+		Client: c,
+		Scheme: scheme,
+		Now:    func() time.Time { return now },
 	}
 
 	ctx := context.Background()
@@ -165,28 +142,9 @@ func TestReconciler_FullProvisionAndTeardownLifecycle(t *testing.T) {
 		t.Fatalf("reconcile 1 (finalizer): %v", err)
 	}
 
-	// Step 2: Creates Postgres reflink Job and requeues.
-	res, err := reconciler.Reconcile(ctx, req)
-	if err != nil {
-		t.Fatalf("reconcile 2 (pg job): %v", err)
-	}
-	if res.RequeueAfter == 0 {
-		t.Fatalf("expected requeue while waiting for Postgres job")
-	}
-
-	// Mark PG create job succeeded.
-	pgJob := &batchv1.Job{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-pg-create-pr-42"}, pgJob); err != nil {
-		t.Fatalf("get pg create job: %v", err)
-	}
-	pgJob.Status.Succeeded = 1
-	if err := c.Status().Update(ctx, pgJob); err != nil {
-		t.Fatalf("update pg create job status: %v", err)
-	}
-
-	// Step 3: Allocates Redis, creates Secret, Deployment, Service, and separate header + subdomain HTTPRoutes.
+	// Step 2: Creates Deployment, Service, and separate header + subdomain HTTPRoutes.
 	if _, err := reconciler.Reconcile(ctx, req); err != nil {
-		t.Fatalf("reconcile 3 (workload + routing): %v", err)
+		t.Fatalf("reconcile 2 (workload + routing): %v", err)
 	}
 
 	// Verify cloned Deployment has swapped image, replicas=1, and OwnerReference (L4).
@@ -210,10 +168,10 @@ func TestReconciler_FullProvisionAndTeardownLifecycle(t *testing.T) {
 		t.Fatalf("update preview deployment status: %v", err)
 	}
 
-	// Step 4: Transitions PreviewEnvironment to Ready.
-	res, err = reconciler.Reconcile(ctx, req)
+	// Step 3: Transitions PreviewEnvironment to Ready.
+	res, err := reconciler.Reconcile(ctx, req)
 	if err != nil {
-		t.Fatalf("reconcile 4 (ready): %v", err)
+		t.Fatalf("reconcile 3 (ready): %v", err)
 	}
 	if res.RequeueAfter != 24*time.Hour {
 		t.Fatalf("expected 24h TTL requeue, got %v", res.RequeueAfter)
@@ -235,12 +193,6 @@ func TestReconciler_FullProvisionAndTeardownLifecycle(t *testing.T) {
 	expectedHeader := "x-preview-id: " + updatedPreview.EffectiveHeaderValue()
 	if updatedPreview.Status.RoutingHeader != expectedHeader || updatedPreview.Annotations[AnnotationHeaderToken] == "" {
 		t.Fatalf("expected random routingHeader %q (S3), got %q", expectedHeader, updatedPreview.Status.RoutingHeader)
-	}
-	if updatedPreview.Status.PostgresDatabase != "prev_pr_42" {
-		t.Fatalf("unexpected postgresDatabase: %s", updatedPreview.Status.PostgresDatabase)
-	}
-	if updatedPreview.Status.RedisDbIndex == nil || *updatedPreview.Status.RedisDbIndex != 1 {
-		t.Fatalf("unexpected redisDbIndex: %v", updatedPreview.Status.RedisDbIndex)
 	}
 
 	// Verify baseline HTTPRoute was NOT mutated (R4, R6, R7).
@@ -267,33 +219,19 @@ func TestReconciler_FullProvisionAndTeardownLifecycle(t *testing.T) {
 		t.Fatalf("get subdomain HTTPRoute: %v", err)
 	}
 
-	// Step 5: Simulate TTL expiration -> triggers deletion.
+	// Step 4: Simulate TTL expiration -> triggers deletion.
 	reconciler.Now = func() time.Time { return now.Add(25 * time.Hour) }
 	if _, err := reconciler.Reconcile(ctx, req); err != nil {
-		t.Fatalf("reconcile 5 (ttl expiry): %v", err)
+		t.Fatalf("reconcile 4 (ttl expiry): %v", err)
 	}
 
-	// Step 6: Run finalizer teardown (creates PG drop job).
+	// Step 5: Complete teardown (removes finalizer, deletes preview routes).
 	if _, err := reconciler.Reconcile(ctx, req); err != nil {
-		t.Fatalf("reconcile 6 (teardown start): %v", err)
-	}
-	dropJob := &batchv1.Job{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-pg-drop-pr-42"}, dropJob); err != nil {
-		t.Fatalf("get pg drop job: %v", err)
-	}
-	dropJob.Status.Succeeded = 1
-	_ = c.Status().Update(ctx, dropJob)
-
-	// Step 7: Complete teardown (flushes Redis, removes finalizer, deletes preview routes).
-	if _, err := reconciler.Reconcile(ctx, req); err != nil {
-		t.Fatalf("reconcile 7 (teardown complete): %v", err)
+		t.Fatalf("reconcile 5 (teardown): %v", err)
 	}
 
 	if err := c.Get(ctx, req.NamespacedName, &previewv1alpha1.PreviewEnvironment{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected PreviewEnvironment to be deleted, err=%v", err)
-	}
-	if len(flusher.flushed) != 1 || flusher.flushed[0] != 1 {
-		t.Fatalf("expected Redis FLUSHDB on index 1, got %v", flusher.flushed)
 	}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "api-service-route-hdr-pr-42"}, &gatewayv1.HTTPRoute{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected preview header HTTPRoute deleted, err=%v", err)
@@ -343,7 +281,6 @@ func TestReconciler_MultiServicePreview(t *testing.T) {
 	apiD, apiS, apiR := mkBaseline("api-service")
 	webD, webS, webR := mkBaseline("web-app")
 
-	redisEnabled := true
 	preview := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              "mr-77",
@@ -360,10 +297,6 @@ func TestReconciler_MultiServicePreview(t *testing.T) {
 				Mode:       previewv1alpha1.RoutingModeBoth,
 				BaseDomain: "staging.example.com",
 			},
-			Redis: &previewv1alpha1.RedisSpec{
-				Enabled:    &redisEnabled,
-				ServiceRef: "staging-redis",
-			},
 			TTL: "24h",
 		},
 	}
@@ -374,12 +307,10 @@ func TestReconciler_MultiServicePreview(t *testing.T) {
 		WithObjects(apiD, apiS, apiR, webD, webS, webR, preview).
 		Build()
 
-	flusher := &noopFlusher{}
 	reconciler := &PreviewEnvironmentReconciler{
-		Client:         c,
-		Scheme:         scheme,
-		RedisAllocator: &redis.Allocator{Flusher: flusher},
-		Now:            func() time.Time { return now },
+		Client: c,
+		Scheme: scheme,
+		Now:    func() time.Time { return now },
 	}
 
 	ctx := context.Background()
@@ -422,18 +353,9 @@ func TestReconciler_MultiServicePreview(t *testing.T) {
 		t.Fatalf("unexpected service URLs: %+v", got.Status.Services)
 	}
 
-	if err := c.Delete(ctx, got); err != nil {
-		t.Fatalf("delete preview: %v", err)
-	}
-	if _, err := reconciler.Reconcile(ctx, req); err != nil {
-		t.Fatalf("reconcile delete: %v", err)
-	}
-	if len(flusher.flushed) != 1 || flusher.flushed[0] != 1 {
-		t.Fatalf("expected 1 Redis FLUSHDB on index 1, got %v", flusher.flushed)
-	}
 }
 
-func TestReconciler_MultiServiceGAMMAAndEphemeralRedis(t *testing.T) {
+func TestReconciler_MultiServiceGAMMAAndRedis(t *testing.T) {
 	scheme := buildTestScheme(t)
 	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
 
@@ -495,17 +417,14 @@ func TestReconciler_MultiServiceGAMMAAndEphemeralRedis(t *testing.T) {
 				Mode:       previewv1alpha1.RoutingModeBoth,
 				BaseDomain: "staging.example.com",
 			},
-			Redis: &previewv1alpha1.RedisSpec{
-				Mode: previewv1alpha1.RedisModeEphemeral,
-			},
-			TTL: "24h",
+			Resources: []previewv1alpha1.ResourceSpec{{Name: "cache", Class: "redis"}},
+			TTL:       "24h",
 		},
 	}
 
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := applyClient(scheme).
 		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}).
-		WithObjects(apiD, apiS, apiR, billingD, billingS, workerD, preview).
+		WithObjects(apiD, apiS, apiR, billingD, billingS, workerD, shippedClass(t, "redis"), preview).
 		Build()
 
 	reconciler := &PreviewEnvironmentReconciler{
@@ -522,21 +441,21 @@ func TestReconciler_MultiServiceGAMMAAndEphemeralRedis(t *testing.T) {
 	}
 	res, err := reconciler.Reconcile(ctx, req)
 	if err != nil || res.RequeueAfter == 0 {
-		t.Fatalf("reconcile 2 (ephemeral redis): res=%+v err=%v", res, err)
+		t.Fatalf("reconcile 2 (redis): res=%+v err=%v", res, err)
 	}
 
 	redisDeploy := &appsv1.Deployment{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "redis-prev-mr-88"}, redisDeploy); err != nil {
-		t.Fatalf("get ephemeral redis deployment: %v", err)
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "cache-mr-88"}, redisDeploy); err != nil {
+		t.Fatalf("get redis deployment: %v", err)
 	}
-	redisDeploy.Status.AvailableReplicas = 1
+	redisDeploy.Status = appsv1.DeploymentStatus{UpdatedReplicas: 1, AvailableReplicas: 1, ReadyReplicas: 1, Replicas: 1}
 	_ = c.Status().Update(ctx, redisDeploy)
 
 	if _, err := reconciler.Reconcile(ctx, req); err != nil {
 		t.Fatalf("reconcile 3: %v", err)
 	}
 
-	// Verify shared Secret has password-authenticated REDIS_URL pointing to redis-prev-mr-88 (S5).
+	// Verify shared Secret has password-authenticated REDIS_URL pointing to cache-mr-88 (S5).
 	sec := &corev1.Secret{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-mr-88-secrets"}, sec); err != nil {
 		t.Fatalf("get preview secret: %v", err)
@@ -545,7 +464,7 @@ func TestReconciler_MultiServiceGAMMAAndEphemeralRedis(t *testing.T) {
 	if redisURL == "" {
 		redisURL = sec.StringData["REDIS_URL"]
 	}
-	if !strings.HasPrefix(redisURL, "redis://:") || !strings.HasSuffix(redisURL, "@redis-prev-mr-88:6379/0") {
+	if !strings.HasPrefix(redisURL, "redis://:") || !strings.HasSuffix(redisURL, "@cache-mr-88.staging.svc:6379/0") {
 		t.Fatalf("unexpected password-authenticated REDIS_URL in secret: %q", redisURL)
 	}
 
@@ -584,7 +503,7 @@ func TestReconciler_MultiServiceGAMMAAndEphemeralRedis(t *testing.T) {
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "billing-service-mesh-mr-88"}, &gatewayv1.HTTPRoute{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected GAMMA mesh HTTPRoute deleted, err=%v", err)
 	}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "redis-prev-mr-88"}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected ephemeral Redis Deployment deleted, err=%v", err)
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "cache-mr-88"}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Redis Deployment deleted, err=%v", err)
 	}
 }

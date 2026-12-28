@@ -1,0 +1,94 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: postgres
+spec:
+  # An empty Postgres for one preview. Let a migration fill it, or use postgres-copy.
+  params:
+    image: {default: "postgres:18-alpine"}
+    uid: {default: "70", description: "User ID of postgres in the image: 70 for Alpine, 999 for Debian, 26 for CloudNativePG."}
+    database: {default: app}
+    storage: {default: 1Gi}
+    memory: {default: 512Mi, description: Memory limit of the pod.}
+    sslmode: {default: disable, description: "The sslmode in the URL. The server accepts TLS with a self-signed certificate, so require works and verify-full does not."}
+  secrets:
+    - name: password
+    - name: tls
+      certificate: true
+  database: Own
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: postgres, port: 5432}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: "{{int .Param.uid}}"
+              runAsGroup: "{{int .Param.uid}}"
+              fsGroup: "{{int .Param.uid}}"
+            containers:
+              - name: postgres
+                image: "{{.Param.image}}"
+                args: ["-c", "ssl=on", "-c", "ssl_cert_file=/tls/tls.crt", "-c", "ssl_key_file=/tls/tls.key"]
+                env:
+                  - {name: POSTGRES_USER, value: klados}
+                  - {name: POSTGRES_DB, value: "{{.Param.database}}"}
+                  - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+                  - name: POSTGRES_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: postgres, containerPort: 5432}
+                readinessProbe:
+                  tcpSocket: {port: 5432}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 100m, memory: 128Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /var/lib/postgresql/data}
+                  - {name: tls, mountPath: /tls, readOnly: true}
+            volumes:
+              - name: tls
+                secret:
+                  secretName: "{{.SecretName}}"
+                  defaultMode: 416 # Postgres refuses a key that others can read
+                  items:
+                    - {key: tls.crt, path: tls.crt}
+                    - {key: tls.key, path: tls.key}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  outputs:
+    url: "postgresql://klados:{{.Secret.password}}@{{.Host}}:5432/{{.Param.database}}?sslmode={{.Param.sslmode}}"
+    port: "5432"
+    user: klados
+    password: "{{.Secret.password}}"
+    database: "{{.Param.database}}"
+  env:
+    DATABASE_URL: url

@@ -20,8 +20,8 @@ import (
 )
 
 // TestArchitecture_ServiceProfileExpansionPoliciesBaggageProxyHooksAndSleep verifies all 5 architectural upgrades:
-//  1. ServiceProfile expanding logical app ("core" -> "core-api") with locked volume/ConfigMap/hook/Redis/DB isolation
-//  2. KladosPolicy + KladosClusterPolicy (RequireServiceProfile, BlockCustomHooks, MaxTTL, AllowedPostgresModes)
+//  1. ServiceProfile expanding logical app ("core" -> "core-api") with locked volume/ConfigMap/hook isolation
+//  2. KladosPolicy + KladosClusterPolicy (RequireServiceProfile, BlockCustomHooks, MaxTTL)
 //  3. W3C baggage regex matching on north-south HTTPRoute & Cilium GAMMA mesh HTTPRoute + RoutingModeProxy (no cloned subdomain)
 //  4. Stateful preProvision hook emitting dynamic outputs via terminationMessagePath into preview Secret & pods
 //  5. Idle scale-to-zero (IdleSleepAfter -> Sleeping, 0 replicas -> wake on klados.io/last-active-at)

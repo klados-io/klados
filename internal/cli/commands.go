@@ -2,11 +2,13 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -25,7 +27,7 @@ import (
 func newStatusCmd(gf *globalFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status <name>",
-		Short: "Show status, preview URL, routing header, and DB/Redis info",
+		Short: "Show status, preview URL, routing header, and resources",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, _, err := newKubeClient(gf.kubeconfig)
@@ -64,20 +66,15 @@ func newListCmd(gf *globalFlags) *cobra.Command {
 				return enc.Encode(summaries)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tPHASE\tSERVICE\tURL\tPG_DB\tREDIS\tEXPIRES")
+			fmt.Fprintln(tw, "NAME\tPHASE\tSERVICE\tURL\tRESOURCES\tEXPIRES")
 			for _, s := range summaries {
-				redisStr := "-"
-				if s.RedisService != "" {
-					redisStr = s.RedisService
-				} else if s.RedisDbIndex != nil {
-					redisStr = fmt.Sprintf("%d", *s.RedisDbIndex)
+				names := make([]string, len(s.Resources))
+				for i, r := range s.Resources {
+					names[i] = r.Name
 				}
-				pgStr := s.PostgresDatabase
-				if pgStr == "" {
-					pgStr = "-"
-				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					s.Name, s.Phase, s.TargetService, s.PreviewURL, pgStr, redisStr, s.ExpiresAt)
+				resources := cmp.Or(strings.Join(names, ","), "-")
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+					s.Name, s.Phase, s.TargetService, s.PreviewURL, resources, s.ExpiresAt)
 			}
 			return tw.Flush()
 		},
@@ -278,7 +275,7 @@ func newDownCmd(gf *globalFlags) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "down <name>",
-		Short: "Delete a PreviewEnvironment and trigger DB/Redis/route cleanup",
+		Short: "Delete a PreviewEnvironment and clean up its resources and routes",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]

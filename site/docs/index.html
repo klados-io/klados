@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -101,7 +101,7 @@
       <h1>Klados documentation</h1>
       <p class="docs-lead">
         Run multi-service ephemeral preview environments on Kubernetes with the Gateway API,
-        GAMMA service mesh routing, CloudNativePG PostgreSQL branching, and ephemeral Redis—without cloning your entire namespace.
+        GAMMA service mesh routing, and databases, caches, and queues for each preview—without cloning your entire namespace.
       </p>
 
       <!-- Overview -->
@@ -109,13 +109,13 @@
         <h2>How Klados works</h2>
         <p>
           Klados is an open-source Kubernetes operator (<code>klados.io/v1alpha1</code>), share-ingress reverse proxy (<code>klados-proxy</code>), and CLI (<code>klados</code>) that creates isolated preview environments inside a shared baseline cluster.
-          Instead of duplicating an entire namespace for every pull request, Klados clones only the changed <code>Deployment</code>, <code>StatefulSet</code>, and <code>Service</code> resources, connects them to an isolated PostgreSQL branch and Redis instance, and routes preview traffic with standard Gateway API <code>HTTPRoute</code> resources.
+          Instead of duplicating an entire namespace for every pull request, Klados clones only the changed <code>Deployment</code>, <code>StatefulSet</code>, and <code>Service</code> resources, gives them <a href="stateful-services.html">resources</a> of their own, such as a database and a cache, and routes preview traffic with standard Gateway API <code>HTTPRoute</code> resources.
         </p>
         <ul>
           <li><strong>One preview resource per pull request:</strong> Swap one service or several together in <code>spec.services</code>.</li>
           <li><strong>Unchanged services stay shared:</strong> When <code>billing</code> calls <code>auth</code> and <code>auth</code> isn't modified, traffic routes directly to the baseline <code>auth</code> service.</li>
           <li><strong>No agents on live pods:</strong> Routing uses standard Gateway API and optional GAMMA mesh rules—no privileged socket interceptors on baseline workloads.</li>
-          <li><strong>Automatic cleanup:</strong> Finalizer teardown and the TTL reaper remove preview workloads, routes, PostgreSQL branches, and ephemeral Redis pods automatically.</li>
+          <li><strong>Automatic cleanup:</strong> Finalizer teardown and the TTL reaper remove preview workloads, routes, databases, and all other resources automatically.</li>
         </ul>
       </section>
 
@@ -139,7 +139,8 @@
           </div>
 
           <div class="term-panel active" data-term-panel="kubectl">
-<pre>kubectl apply -f https://klados.io/install.yaml</pre>
+<pre>kubectl apply -f https://klados.io/install.yaml
+kubectl apply -f https://klados.io/classes.yaml   # postgres, redis, and other classes</pre>
           </div>
 
           <div class="term-panel" data-term-panel="helm">
@@ -149,7 +150,10 @@
         </div>
 
         <p>
-          Use the Helm chart when you want to enable <code>klados-proxy</code>, configure policy flags (such as <code>--allowed-image-registries</code> or <code>--watch-namespace</code>), customize helper pod defaults, or install the CEL <code>ValidatingAdmissionPolicy</code>.
+          Use the Helm chart when you want to enable <code>klados-proxy</code>, configure policy flags (such as <code>--allowed-image-registries</code> or <code>--watch-namespace</code>), or install the CEL <code>ValidatingAdmissionPolicy</code>. The chart installs the <a href="stateful-services.html#classes-that-klados-ships">resource classes</a> too, unless you set <code>resourceClasses.install=false</code>.
+        </p>
+        <p>
+          <code>helm upgrade</code> doesn't update CRDs. Before you upgrade the chart, run <code>helm show crds oci://ghcr.io/klados-io/charts/klados | kubectl apply --server-side -f -</code>.
         </p>
       </section>
 
@@ -197,21 +201,21 @@
             <span>Create, inspect, and clean up a preview</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre># Deploy a preview with isolated PostgreSQL and ephemeral Redis
+          <pre># Deploy a preview with its own PostgreSQL and Redis
 klados up pr-42 -n staging \
   --swap api-service=ghcr.io/org/api-service:pr-42 \
   --swap web-app=ghcr.io/org/web-app:pr-42 \
   --routing-mode proxy --proxy-domain preview.example.com \
   --baggage --random-header \
-  --pg-cluster main-pg --pg-mode ephemeral-schema --pg-copy-mode schema \
-  --redis-mode ephemeral --idle-sleep-after 30m --wait
+  --resource db=postgres --resource cache=redis \
+  --idle-sleep-after 30m --wait
 
 # Inspect status, stream logs, or extend TTL
 klados status pr-42 -n staging
 klados logs pr-42 -n staging -s api-service --tail 100 -f
 klados renew pr-42 -n staging --ttl 24h
 
-# Tear down pods, routes, DB branch, and ephemeral Redis
+# Tear down pods, routes, database, and cache
 klados down pr-42 -n staging --wait</pre>
         </div>
       </section>
@@ -241,9 +245,9 @@ klados down pr-42 -n staging --wait</pre>
             <span class="doc-card-desc">Run mixed-workload monorepo services locally (<code>tunnel</code>) or in-cluster (<code>sync</code>) with zero Docker builds and zero privileged pods.</span>
           </a>
           <a class="doc-card" href="stateful-services.html">
-            <span class="doc-card-kicker">Stateful services</span>
+            <span class="doc-card-kicker">Resources</span>
             <span class="doc-card-title">PostgreSQL, Redis &amp; more</span>
-            <span class="doc-card-desc">Isolate databases, caches, and queues per preview with <code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, and ephemeral Redis.</span>
+            <span class="doc-card-desc">Give each preview its own databases, caches, and queues with <code>ResourceClass</code>es, or copy a <code>StatefulSet</code> with its data.</span>
           </a>
           <a class="doc-card" href="ci.html">
             <span class="doc-card-kicker">Automation</span>

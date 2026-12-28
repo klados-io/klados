@@ -1,6 +1,6 @@
 # Architecture and GAMMA mesh
 
-Klados creates isolated preview environments inside a shared baseline Kubernetes cluster by cloning only the changed services and connecting them to isolated PostgreSQL and Redis state, reusing all unchanged baseline services.
+Klados creates isolated preview environments inside a shared baseline Kubernetes cluster by cloning only the changed services and connecting them to databases, caches, and queues of their own, reusing all unchanged baseline services.
 
 ---
 
@@ -16,14 +16,34 @@ flowchart TD
     MeshBilling -->|"header x-preview-id: pr-42"| PrevBilling["Service: billing-service-pr-42"]
     MeshBilling -->|"default"| BaseBilling["Service: billing-service"]
 
-    PrevAPI --> PrevRedis["Ephemeral Redis Pod (redis-prev-pr-42)"]
+    PrevAPI --> PrevRedis["Resource cache (cache-pr-42)"]
     PrevBilling --> PrevRedis
     Worker["worker-service-pr-42"] --> PrevRedis
 
-    PrevAPI --> PrevPG["CNPG PostgreSQL Branch (prev_pr_42 or pg-prev-pr-42)"]
+    PrevAPI --> PrevPG["Resource db (db-pr-42)"]
     PrevBilling --> PrevPG
     Worker --> PrevPG
 ```
+
+---
+
+## Resources: one mechanism for every tool
+
+Klados has no code for PostgreSQL, Redis, or any other tool. A preview lists the [resources](resources.md) it needs, and one engine handles all of them:
+
+```mermaid
+flowchart LR
+    Class["ResourceClass (postgres, redis, your own)"] --> Plan
+    Copy["Copy of a StatefulSet, Deployment, Cluster, or SecretStore"] --> Plan
+    Plan["Plan: objects, Jobs, outputs"] --> Engine["Engine: apply, wait, update, sleep, delete"]
+    Engine -->|"outputs as environment variables"| Services["Services and hooks of the preview"]
+```
+
+- **A class or a copy only says what the objects are.** A class is a YAML file with templates. A copy reads the original from the cluster.
+- **The engine does everything else, the same way for all tools.** It applies the objects with server-side apply, marks them as belonging to the preview and the resource, waits until they are ready, runs the create Job, passes on the outputs, stops workloads while the preview sleeps, and removes objects that a resource no longer has.
+- **Cleanup needs only the status.** Klados records each object in `status.resources` before it creates it, and the delete Job before the create Job runs. It can therefore clean up after a class, a profile, or the original of a copy is gone.
+
+To support another tool, add a class. The code of Klados doesn't change.
 
 ---
 
@@ -44,8 +64,8 @@ Klados doesn't modify baseline `HTTPRoute` resources. Instead, it supports two c
 
 ## Platform-owned `ServiceProfile`, `KladosPolicy`, and stateful hooks
 
-- **`ServiceProfile` (`serviceprofiles.klados.io`):** Platform teams define each logical service once—mapping Nx apps to one or more `Deployment` or `StatefulSet` resources, locking mandatory `volumeOverrides`, `configMapOverrides` (with `{{.PreviewName}}`, `{{.WorkloadName}}`, and `{{.HookOutput.<KEY>}}` placeholders), environment variables that turn off background sweeps (always applied last so per-container overrides cannot bypass them), database and Redis defaults, and `preProvision` and `postTeardown` hooks—or setting `cloneable: false` for unsafe services.
-- **`KladosPolicy`, `KladosClusterPolicy`, and CEL `ValidatingAdmissionPolicy`:** Enforce `requireServiceProfile`, `blockCustomHooks`, `blockCustomVolumeOverrides`, image registry allowlists (required by default via `--require-image-allowlist=true` across workloads, init containers, hooks, and custom Postgres/Redis images), service allowlists and denylists, `allowedPostgresModes`, `maxTtl`, `maxPreviewsPerNamespace`, and same-namespace isolation at both admission and reconcile time.
+- **`ServiceProfile` (`serviceprofiles.klados.io`):** Platform teams define each logical service once—mapping Nx apps to one or more `Deployment` or `StatefulSet` resources, locking mandatory `volumeOverrides`, `configMapOverrides` (with `{{.PreviewName}}`, `{{.WorkloadName}}`, and `{{.HookOutput.<KEY>}}` placeholders), environment variables that turn off background sweeps (always applied last so per-container overrides cannot bypass them), resources such as databases and caches, and `preProvision` and `postTeardown` hooks—or setting `cloneable: false` for unsafe services.
+- **`KladosPolicy`, `KladosClusterPolicy`, and CEL `ValidatingAdmissionPolicy`:** Enforce `requireServiceProfile`, `blockCustomHooks`, `blockCustomVolumeOverrides`, image registry allowlists (required by default via `--require-image-allowlist=true` across workloads, init containers, hooks, and images in the params of resources), service allowlists and denylists, `allowedResources`, `maxTtl`, `maxPreviewsPerNamespace`, and same-namespace isolation at both admission and reconcile time.
 - **Stateful resource-plugin hooks:** Klados pre-creates `ephemeralPVC` volumes before `preProvision` hooks run (exposing `KLADOS_PVC_<VOL>=<pvcName>` to hook pods). Platform hooks defined in `ServiceProfile` never receive caller `preview.Spec.EnvOverrides`, and reserved built-in variables (`PREVIEW_ID`, `BASE_NAMESPACE`, `KLADOS_PVC_*`, `KLADOS_OUTPUT_FILE`, etc.) cannot be overwritten or removed by callers or hooks. `preProvision` hook `Job` resources can write `KEY=VALUE` or JSON outputs to `$KLADOS_OUTPUT_FILE` (using Kubernetes `terminationMessagePath: /klados/outputs`, requiring no RBAC) or `$KLADOS_OUTPUT_SECRET`. Klados records completed hooks in `status.completedHooks` so `Once` hooks never re-run after Job TTL expiry, merges outputs into the preview `Secret` and `configMapOverrides`, and injects them into all preview workloads, init containers, and `postTeardown` jobs.
 
 ---
@@ -62,8 +82,8 @@ Your cluster needs a GAMMA-compliant service mesh only if you enable `meshRoutin
 | Capability | Requires GAMMA mesh | Handled by |
 | --- | --- | --- |
 | North-south ingress (`httpRouteRef`, header, subdomain, or proxy routing) | No | Any Gateway API controller (Envoy Gateway, Cilium, NGINX Gateway Fabric, Traefik, or Istio Ingress) |
-| Ephemeral Redis (`redis.mode: ephemeral`) and CloudNativePG PostgreSQL branching | No | Klados and CloudNativePG |
-| Background workers (`worker-service` with no HTTP routing or `Service`) | No | Direct connection to preview PostgreSQL and Redis using injected environment variables |
+| Databases, caches, and other resources | No | Klados |
+| Background workers (`worker-service` with no HTTP routing or `Service`) | No | Direct connection to the resources of the preview through environment variables |
 | Direct preview-to-preview calls (`routing.rewriteServiceUrls: true`) | No | Rewritten service URLs in preview pod environment variables |
 | East-west multi-hop routing (`meshRouting: true`, for example, `api` to `http://billing` to `billing-pr-42`) | Yes | A GAMMA-compliant service mesh and application header forwarding |
 
@@ -124,7 +144,8 @@ A cloned workload runs all background loops from the baseline image. If a servic
 
 - **Policy enforcement for `klados-agent`:** Configure `--allowed-image-registries`, `--allowed-services` or `--denied-services`, and `--max-previews-per-namespace` (or `policy.*` in the Helm chart) whenever you grant CI pipelines or AI agents the `klados-agent` role, so untrusted images can't inherit baseline `ServiceAccount` or `Secret` resources.
 - **Same-namespace enforcement:** Cross-namespace references where `spec.baseNamespace` differs from `metadata.namespace` are denied by default (`--allow-cross-namespace=false`).
-- **Operator `Secret` access:** The operator `Role` requires `Secret` access in its watched namespace to read CloudNativePG cluster credentials (`<cluster>-superuser` or `<cluster>-app`) and optional shared Redis authentication secrets, and to manage per-preview secrets (`prev-*-secrets`, `prev-pg-role-*`, and `redis-prev-*-auth`). Scope the operator with `--watch-namespace=<namespace>` in multi-tenant clusters.
+- **Who can create classes:** Klados creates the objects of a `ResourceClass` with its own permissions, and trusts the images in it. Classes are cluster-scoped for this reason. Let only cluster administrators change them.
+- **Operator `Secret` access:** The operator `Role` requires `Secret` access in its watched namespace to read the Secrets that resource classes and copies name, and to manage the ones of previews (`prev-*-secrets` and `klados-resource-*`). Scope the operator with `--watch-namespace=<namespace>` in multi-tenant clusters.
 
 ---
 
@@ -134,9 +155,9 @@ Klados clones `Deployment` and `StatefulSet` resources (`workloadKind: Deploymen
 
 ---
 
-## Why PostgreSQL and Redis don't use GAMMA mesh routing
+## Why databases and caches don't use GAMMA mesh routing
 
-Klados connects preview workloads to isolated PostgreSQL and Redis instances using environment variable injection (`DATABASE_URL` and `REDIS_URL`) rather than mesh routing for three reasons:
+Klados connects preview workloads to databases and caches with environment variables such as `DATABASE_URL` and `REDIS_URL`, and not with mesh routing, for three reasons:
 
 1. **No HTTP headers in database or Redis wire protocols:** GAMMA `HTTPRoute` resources match HTTP L7 headers (such as `baggage` or `x-preview-id`). The PostgreSQL wire protocol and Redis RESP are raw TCP protocols without HTTP headers, so a mesh proxy can't inspect a SQL query or Redis command to determine its preview.
 2. **Persistent connection pools and background workers have no request context:** ORMs and Redis clients (`pg`, Prisma, TypeORM, and `ioredis`) maintain long-lived TCP connection pools. Background workers (BullMQ, Redis Streams `XREADGROUP`, and Redis Pub/Sub `SUBSCRIBE`) run pull or subscription loops outside any inbound HTTP request, so no routing header is attached to a queue poll.

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>MinIO &amp; S3 — Klados Documentation</title>
-  <meta name="description" content="Isolate MinIO and S3-compatible object storage per preview environment in Kubernetes using ephemeralServices or bucket lifecycle hooks." />
+  <meta name="description" content="A MinIO per preview, or a bucket per preview on MinIO, AWS S3, or other S3 storage." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link active" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -95,55 +95,47 @@
       <nav class="docs-breadcrumb" aria-label="Breadcrumb">
         <a href="index.html">Docs</a>
         <span aria-hidden="true">/</span>
-        <a href="stateful-services.html">Stateful services</a>
+        <a href="stateful-services.html">Resources</a>
         <span aria-hidden="true">/</span>
         <span>MinIO &amp; S3</span>
       </nav>
 
-      <h1>MinIO &amp; S3 Object Storage</h1>
+      <h1>MinIO &amp; S3 object storage</h1>
       <p class="docs-lead">
-        Isolate S3-compatible object storage per preview environment—either by spinning up a dedicated, password-protected ephemeral MinIO pod via <code>ephemeralServices</code>, or by provisioning a per-preview bucket on shared MinIO / AWS S3 via lifecycle hooks.
+        There are two ways to give each preview its own object storage:
       </p>
 
-      <section id="modes" class="docs-section">
-        <h2>Choosing an isolation mode</h2>
+      <section id="overview" class="docs-section">
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Pattern</th>
-                <th>Isolation level</th>
+                <th>Way</th>
+                <th>What a preview gets</th>
                 <th>Works with</th>
-                <th>Teardown</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>Ephemeral MinIO (<code>ephemeralServices</code>)</strong> <span class="pill pill-green">Recommended</span></td>
-                <td>Dedicated pod, random root password, <code>NetworkPolicy</code></td>
-                <td>Any S3 SDK (<code>@aws-sdk/client-s3</code>, <code>boto3</code>, <code>minio-go</code>)</td>
-                <td>Instant (Deployment, Service, Secrets deleted automatically)</td>
+                <td><a href="#a-minio-per-preview">The class <code>minio</code></a></td>
+                <td>A MinIO of its own with a random password</td>
+                <td>Any S3 SDK</td>
               </tr>
               <tr>
-                <td><strong>Shared MinIO / AWS S3 bucket (<code>hooks</code>)</strong></td>
-                <td>Dedicated bucket per preview (<code>prev-&lt;id&gt;-uploads</code>)</td>
-                <td>Shared MinIO, AWS S3, Cloudflare R2, GCS S3-compat</td>
-                <td><code>postTeardown</code> Job deletes preview bucket and objects</td>
+                <td><a href="#a-bucket-per-preview-on-shared-storage">A bucket per preview</a></td>
+                <td>A bucket on storage that you run or rent</td>
+                <td>MinIO, AWS S3, Cloudflare R2, Google Cloud Storage</td>
               </tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <section id="ephemeral-minio" class="docs-section">
-        <h2>Pattern 1: Ephemeral MinIO pod per preview</h2>
-        <p>
-          Declare MinIO inside a locked <code>ServiceProfile</code> using <code>ephemeralServices</code>. Klados generates random root credentials in a protected Kubernetes <code>Secret</code>, projects <code>MINIO_ROOT_PASSWORD</code> via <code>SecretKeyRef</code>, isolates ingress with a <code>NetworkPolicy</code>, and runs a <code>preProvision</code> hook once MinIO passes <code>/minio/health/ready</code> to create buckets or mirror fixtures:
-        </p>
-
+      <section id="a-minio-per-preview" class="docs-section">
+        <h2>A MinIO per preview</h2>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>ServiceProfile — Ephemeral MinIO + bucket init hook</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
           <pre>apiVersion: klados.io/v1alpha1
@@ -152,61 +144,59 @@ metadata:
   name: media-api
   namespace: staging
 spec:
-  lockOverrides: true
   workloads:
     - targetService: media-api
       httpRouteRef: staging-gateway-route
       envOverrides:
-        - name: S3_FORCE_PATH_STYLE
-          value: "true"
-        - name: S3_BUCKET
-          value: "uploads"
-  ephemeralServices:
-    - name: minio
-      image: minio/minio:RELEASE.2025-04-22T22-12-26Z
-      port: 9000
-      extraPorts:
-        - name: console
-          port: 9001
-      readinessPath: /minio/health/ready
-      args: ["server", "/data", "--console-address", ":9001"]
-      generatedSecrets: ["root_password"]
-      env:
-        - name: MINIO_ROOT_USER
-          value: "klados-preview"
-        - name: MINIO_ROOT_PASSWORD
-          value: "{{.GeneratedSecret.root_password}}"
-      injectEnv:
-        S3_ENDPOINT: "{{.ServiceURL}}"
-        AWS_ACCESS_KEY_ID: "klados-preview"
-        AWS_SECRET_ACCESS_KEY: "{{.GeneratedSecret.root_password}}"
-  hooks:
-    preProvision:
-      - name: minio-init-buckets
-        image: minio/mc:latest
-        command: ["/bin/sh", "-c"]
-        args:
-          - |
-            set -eu
-            mc alias set prev "$S3_ENDPOINT" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY"
-            mc mb --ignore-existing prev/uploads
-            mc mb --ignore-existing prev/exports</pre>
+        - {name: S3_FORCE_PATH_STYLE, value: "true"}
+        - {name: S3_BUCKET, value: uploads}
+  resources:
+    - name: storage
+      class: minio
+      params:
+        buckets: uploads,exports</pre>
         </div>
-
-        <div class="callout callout-info">
-          <strong>Seeding lightweight fixtures:</strong> Mount read-only staging credentials onto the <code>minio-init-buckets</code> hook in your platform <code>ServiceProfile</code> and run <code>mc mirror staging/fixtures prev/uploads</code> to seed test assets automatically.
+        <p>Klados runs one pod with a volume, a random password, and a <code>NetworkPolicy</code> that lets only the preview connect. It creates the buckets, and sets <code>S3_ENDPOINT</code>, <code>AWS_ACCESS_KEY_ID</code>, and <code>AWS_SECRET_ACCESS_KEY</code>. The pod stops while the preview sleeps, and keeps its data. Port 9001 has the web console.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Param</th>
+                <th>Default</th>
+                <th>Meaning</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>buckets</code></td>
+                <td><code>uploads</code></td>
+                <td>Buckets to create, separated by commas</td>
+              </tr>
+              <tr>
+                <td><code>storage</code>, <code>memory</code></td>
+                <td><code>2Gi</code>, <code>512Mi</code></td>
+                <td>Size of the volume, and the memory limit</td>
+              </tr>
+              <tr>
+                <td><code>image</code>, <code>mcImage</code></td>
+                <td>A fixed release of <a href="https://hub.docker.com/r/pgsty/minio"><code>pgsty/minio</code></a> and <code>pgsty/mc</code></td>
+                <td>The images of MinIO and of its client. MinIO no longer publishes images, so the defaults come from a maintained fork. Set your own image here if you build or mirror one</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The outputs are <code>url</code>, <code>host</code>, <code>accessKey</code>, and <code>secretKey</code>.</p>
+        <div class="callout callout-cyan">
+          <p><strong>Start with test files from staging:</strong> Copy the class under another name, and extend its <code>create</code> Job: give it read-only credentials for the staging storage with <code>envFrom</code>, and run <code>mc mirror staging/fixtures preview/uploads</code>.</p>
         </div>
       </section>
 
-      <section id="shared-s3" class="docs-section">
-        <h2>Pattern 2: Isolated bucket on shared MinIO or AWS S3</h2>
-        <p>
-          When you already run a shared MinIO cluster or AWS S3 and want zero extra pods per preview, provision a preview-scoped bucket in <code>preProvision</code>, emit <code>S3_BUCKET</code> via <code>$KLADOS_OUTPUT_FILE</code>, and clean it up in <code>postTeardown</code>:
-        </p>
-
+      <section id="a-bucket-per-preview-on-shared-storage" class="docs-section">
+        <h2>A bucket per preview on shared storage</h2>
+        <p>If you already run MinIO or use AWS S3, hooks can create one bucket per preview and return its name in <code>$KLADOS_OUTPUT_FILE</code>:</p>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>ServiceProfile — Per-preview bucket on shared MinIO / S3</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
           <pre>apiVersion: klados.io/v1alpha1
@@ -222,7 +212,7 @@ spec:
   hooks:
     preProvision:
       - name: s3-create-bucket
-        image: minio/mc:latest
+        image: pgsty/mc:RELEASE.2026-12-26T00-00-00Z
         serviceAccountName: preview-s3-provisioner
         envFrom:
           - secretRef:
@@ -234,10 +224,10 @@ spec:
             BUCKET="prev-${PREVIEW_ID}-uploads"
             mc alias set s3 "$STAGING_S3_ENDPOINT" "$STAGING_S3_ACCESS_KEY" "$STAGING_S3_SECRET_KEY"
             mc mb --ignore-existing "s3/${BUCKET}"
-            printf 'S3_BUCKET=%s\n' "$BUCKET" > "$KLADOS_OUTPUT_FILE"
+            printf 'S3_BUCKET=%s\n' "$BUCKET" &gt; "$KLADOS_OUTPUT_FILE"
     postTeardown:
       - name: s3-delete-bucket
-        image: minio/mc:latest
+        image: pgsty/mc:RELEASE.2026-12-26T00-00-00Z
         serviceAccountName: preview-s3-provisioner
         envFrom:
           - secretRef:
@@ -250,14 +240,15 @@ spec:
             mc rb --force "s3/prev-${PREVIEW_ID}-uploads" || true
         continueOnFailure: true</pre>
         </div>
+        <p>Klados automatically persists <code>S3_BUCKET</code> from <code>$KLADOS_OUTPUT_FILE</code> into the preview <code>Secret</code>, injects it into all preview workloads and init containers, and runs <code>s3-delete-bucket</code> via finalizer when the preview is deleted or its TTL expires.</p>
+        <p>You can also put the two Jobs in a <a href="stateful-services.html#write-a-class">class</a> as <code>create</code> and <code>delete</code>, and use it in several profiles.</p>
       </section>
 
-      <section id="guardrails" class="docs-section">
-        <h2>Policy &amp; security guardrails</h2>
+      <section id="policy" class="docs-section">
+        <h2>Policy</h2>
         <ul>
-          <li>Add <code>minio/minio</code> and <code>minio/mc</code> (or your internal mirror) to <code>KladosPolicy.spec.allowedImageRegistries</code>.</li>
-          <li>Enable <code>blockCustomEphemeralServices: true</code> and <code>blockCustomHooks: true</code> so only platform-owned <code>ServiceProfile</code>s can reference <code>staging-minio-admin</code> or spin up MinIO pods.</li>
-          <li>Generated MinIO credentials in <code>eph-prev-&lt;preview&gt;-minio-auth</code> are automatically protected from caller secret references.</li>
+          <li><code>blockCustomResources: true</code> and <code>blockCustomHooks: true</code> let only a <code>ServiceProfile</code> add storage or use the Secret <code>staging-minio-admin</code>.</li>
+          <li><code>allowedImageRegistries</code> applies to <code>image</code> and <code>mcImage</code> when a preview or profile sets them, and to the images of hooks.</li>
         </ul>
       </section>
 
@@ -268,17 +259,17 @@ spec:
         </a>
         <a class="doc-pager-link doc-pager-next" href="statefulsets.html">
           <span class="doc-pager-label">Next →</span>
-          <span class="doc-pager-title">StatefulSets &amp; Ephemeral</span>
+          <span class="doc-pager-title">StatefulSets</span>
         </a>
       </nav>
     </main>
 
     <aside class="docs-toc" aria-label="On this page">
       <div class="docs-toc-title">On this page</div>
-      <a class="docs-toc-link active" href="#modes">Choosing a mode</a>
-      <a class="docs-toc-link" href="#ephemeral-minio">Ephemeral MinIO</a>
-      <a class="docs-toc-link" href="#shared-s3">Shared MinIO / S3</a>
-      <a class="docs-toc-link" href="#guardrails">Policy &amp; security</a>
+      <a class="docs-toc-link active" href="#overview">Overview</a>
+      <a class="docs-toc-link" href="#a-minio-per-preview">A MinIO per preview</a>
+      <a class="docs-toc-link" href="#a-bucket-per-preview-on-shared-storage">A bucket per preview on shared storage</a>
+      <a class="docs-toc-link" href="#policy">Policy</a>
     </aside>
   </div>
 
