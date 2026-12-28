@@ -81,7 +81,7 @@ func (r *PreviewEnvironmentReconciler) resources(preview *previewv1alpha1.Previe
 	}
 }
 
-// Reconcile drives the PreviewEnvironment lifecycle (profiles, policies, TTL/idle-sleep, resources,
+// Reconcile drives the PreviewEnvironment lifecycle (profiles, policies, TTL, resources,
 // stateful hooks, workloads, Gateway/GAMMA routing, and finalizer teardown).
 func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
@@ -140,7 +140,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 				preview.Status.LastDeployedAt = &nowTime
 			}
 		}
-		if preview.Status.Phase == previewv1alpha1.PhaseReady || preview.Status.Phase == previewv1alpha1.PhaseFailed || preview.Status.Phase == previewv1alpha1.PhaseSleeping {
+		if preview.Status.Phase == previewv1alpha1.PhaseReady || preview.Status.Phase == previewv1alpha1.PhaseFailed {
 			preview.Status.Phase = previewv1alpha1.PhaseProvisioning
 		}
 	}
@@ -148,7 +148,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	lastAct := metav1.NewTime(LatestActivityTime(preview, r.now()))
 	preview.Status.LastActiveAt = &lastAct
 
-	// 3. Evaluate TTL expiration (measured from latest of creation, last deploy, renewal, or proxy activity - L5).
+	// 3. Evaluate TTL expiration (measured from latest of creation, last deploy, or renewal - L5).
 	expiresAt, expired, remaining, err := EvaluateTTL(preview, r.now())
 	if err != nil {
 		return r.failPreview(ctx, preview, "InvalidTTL", err.Error())
@@ -163,15 +163,6 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		return ctrl.Result{}, nil
 	}
-
-	// 3b. Evaluate idle scale-to-zero window (spec.idleSleepAfter).
-	shouldSleep, untilSleep, idleErr := EvaluateIdleSleep(preview, r.now())
-	if idleErr != nil {
-		return r.failPreview(ctx, preview, "InvalidIdleSleepAfter", idleErr.Error())
-	}
-
-	// The datastores stop one reconcile after the workloads that use them.
-	datastoresAsleep := shouldSleep && preview.Status.Sleeping
 
 	imagePullTimeout, pullErr := preview.Spec.FailFast.EffectiveImagePullTimeout()
 	if pullErr != nil {
@@ -310,7 +301,6 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	// 7. Create, update and delete the resources: databases, caches and whatever else a class or a copy makes.
 	engine := r.resources(preview)
-	engine.asleep = datastoresAsleep
 	engine.podSecrets = map[string]struct{}{}
 	for _, bw := range baselineWorkloads {
 		_, secrets := podReferences(&bw.Template.Spec)
@@ -515,11 +505,8 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		preview.Status.HookOutputKeys = nil
 	}
 
-	// 11. Reconcile each swapped service's Deployment/StatefulSet (scaling to 0 if sleeping), optional Service, and NetworkPolicies.
+	// 11. Reconcile each swapped service's Deployment/StatefulSet, optional Service, and NetworkPolicies.
 	desiredReplicas := int32(1)
-	if shouldSleep {
-		desiredReplicas = 0
-	}
 
 	artifacts := newWorkloadArtifacts()
 	allReady := true
@@ -674,7 +661,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, fmt.Errorf("cleanup stale workloads: %w", err)
 	}
 
-	// 13. Reconcile separate Gateway API HTTPRoutes (header/baggage, subdomain/proxy, GAMMA mesh) & prune stale routes.
+	// 13. Reconcile separate Gateway API HTTPRoutes (W3C baggage, subdomain, GAMMA mesh) & prune stale routes.
 	routingResults, routeErr := reconcileAllRouting(ctx, r.Client, r.Scheme, preview, services, baselineSvcs)
 	if routeErr != nil {
 		if apierrors.IsConflict(routeErr) {
@@ -735,25 +722,9 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	preview.Status.Services = svcStatuses
 	setCondition(preview, "RoutingReady", "True", "Configured", fmt.Sprintf("Gateway API routing configured for %d service(s)", len(services)))
 
-	// 14. Update Status (Sleeping, Provisioning, or Ready) & requeue.
+	// 14. Update Status (Provisioning or Ready) & requeue.
 	preview.Status.ObservedGeneration = preview.Generation
 	prevPhase := preview.Status.Phase
-
-	if shouldSleep {
-		preview.Status.Sleeping = true
-		preview.Status.Phase = previewv1alpha1.PhaseSleeping
-		setCondition(preview, "WorkloadReady", "False", "Sleeping", fmt.Sprintf("Scaled to 0 replicas after %s idle", preview.Spec.IdleSleepAfter))
-		if err := r.Status().Update(ctx, preview); err != nil {
-			return ctrl.Result{}, err
-		}
-		if prevPhase != previewv1alpha1.PhaseSleeping {
-			previewPhaseTransitionsTotal.WithLabelValues(preview.Namespace, string(previewv1alpha1.PhaseSleeping)).Inc()
-			r.recordEvent(preview, corev1.EventTypeNormal, "Sleeping", fmt.Sprintf("Preview scaled to 0 replicas after %s idle", preview.Spec.IdleSleepAfter))
-		}
-		return ctrl.Result{RequeueAfter: remaining}, nil
-	}
-
-	preview.Status.Sleeping = false
 
 	if !allReady {
 		preview.Status.Phase = previewv1alpha1.PhaseProvisioning
@@ -823,11 +794,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		r.recordEvent(preview, corev1.EventTypeNormal, "Ready", fmt.Sprintf("PreviewEnvironment ready at %s", preview.Status.PreviewURL))
 	}
 
-	requeueAfter := remaining
-	if untilSleep > 0 && untilSleep < requeueAfter {
-		requeueAfter = untilSleep
-	}
-	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+	return ctrl.Result{RequeueAfter: remaining}, nil
 }
 
 // podStopTimeout bounds how long teardown waits for the app's pods and for volumes, for example when a node is gone.
@@ -920,15 +887,6 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 	resources := r.resources(preview)
 	resources.wakeExpired = r.now().Sub(preview.DeletionTimestamp.Time) >= podStopTimeout+datastoreWakeTimeout
 	if len(deleteHooks) > 0 {
-		if preview.Status.Sleeping && !resources.wakeExpired {
-			awake, err := resources.wake(ctx, "")
-			if err != nil {
-				return ctrl.Result{}, fmt.Errorf("wake resources for postTeardown hooks: %w", err)
-			}
-			if !awake {
-				return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
-			}
-		}
 		hooksDone, _, newlyCompleted, hookMsg, hookErr := reconcileHooks(
 			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "post",
 			deleteHooks, true, preview.Status.CompletedHooks, teardownPVCEnvs, deleteProfNames,

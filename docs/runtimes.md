@@ -42,7 +42,7 @@ Combine a platform-owned `ServiceProfile` (`lockOverrides: true`) with these fea
    - Clone and rewrite mounted setup/config files (such as `setup.yaml`) using `{{.PreviewName}}`, `{{.WorkloadName}}`, `{{.BaseNamespace}}`, `{{.TargetService}}`, and `{{.HookOutput.<KEY>}}`.
    - Enable `routing.rewriteServiceUrls: true` when setup files or environment variables also reference other swapped services in the same preview.
 3. **Direct preview `Service` FQDN callbacks:**
-   - Out-of-band workers, sandboxes, and spawned pods run outside any user's inbound HTTP request, so they do **not** automatically carry `baggage` or `x-preview-id` headers.
+   - Out-of-band workers, sandboxes, and spawned pods run outside any user's inbound HTTP request, so they do **not** automatically carry W3C `baggage` headers.
    - Point callbacks directly at the preview ClusterIP `Service` created by Klados:
      `http://<targetService>-<preview>.<baseNamespace>.svc.cluster.local:<port>`.
 4. **Baseline-image caller cloning (optional `image`):**
@@ -57,4 +57,3 @@ When the runtime control plane or its spawned pods run in a **separate namespace
 
 - **Always use FQDNs:** Short names like `http://api-pr-42:8080` only resolve inside `baseNamespace`. Use `http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080`.
 - **Allow cross-namespace `NetworkPolicy` egress:** Klados automatically clones `NetworkPolicy` resources inside `baseNamespace` (both workload policies and sibling peer policies), but does **not** mutate policies in foreign namespaces. Ensure policies in the runtime namespace allow egress to `baseNamespace` (or pods labeled `app.kubernetes.io/managed-by: klados`).
-- **Account for `idleSleepAfter`:** Only north-south requests through `klados-proxy` wake a sleeping preview. Direct in-cluster ClusterIP callbacks from long-running async jobs will fail if the preview has scaled to `0`. Set `idleSleepAfter` longer than the maximum async execution time, or omit it for previews running long-lived background agents.

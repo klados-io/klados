@@ -254,20 +254,16 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 		containerName      string
 		swaps              []string
 		routingMode        string
-		headerName         string
 		headerValue        string
-		useBaggage         bool
 		baggageKey         string
 		randomHeader       bool
 		baseDomain         string
-		proxyBaseDomain    string
 		httpRouteRef       string
 		unifiedSubdomain   bool
 		subdomainPrefix    string
 		rewriteServiceURLs bool
 		resources          resourceFlags
 		ttl                string
-		idleSleepAfter     string
 		envOverrides       []string
 		unsetEnvs          []string
 		pinBaseline        bool
@@ -352,11 +348,10 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 			}
 
 			spec := previewv1alpha1.PreviewEnvironmentSpec{
-				BaseNamespace:  baseNamespace,
-				TTL:            ttl,
-				IdleSleepAfter: idleSleepAfter,
-				EnvOverrides:   overrides,
-				PinBaseline:    pinBaseline,
+				BaseNamespace: baseNamespace,
+				TTL:           ttl,
+				EnvOverrides:  overrides,
+				PinBaseline:   pinBaseline,
 			}
 			switch strings.ToLower(onRefusedService) {
 			case "", "fail":
@@ -373,15 +368,12 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				spec.ContainerName = containerName
 			}
 
-			if httpRouteRef != "" || baseDomain != "" || proxyBaseDomain != "" || headerName != "" || headerValue != "" || useBaggage || cmd.Flags().Changed("routing-mode") || cmd.Flags().Changed("random-header") || cmd.Flags().Changed("baggage-key") || subdomainPrefix != "" || rewriteServiceURLs || unifiedSubdomain || len(services) > 0 {
+			if httpRouteRef != "" || baseDomain != "" || headerValue != "" || cmd.Flags().Changed("routing-mode") || cmd.Flags().Changed("random-header") || cmd.Flags().Changed("baggage-key") || subdomainPrefix != "" || rewriteServiceURLs || unifiedSubdomain || len(services) > 0 {
 				rs := &previewv1alpha1.RoutingSpec{
 					Mode:               previewv1alpha1.RoutingMode(routingMode),
-					HeaderName:         headerName,
 					HeaderValue:        headerValue,
-					UseBaggage:         useBaggage,
 					BaggageKey:         baggageKey,
 					BaseDomain:         baseDomain,
-					ProxyBaseDomain:    proxyBaseDomain,
 					HTTPRouteRef:       httpRouteRef,
 					SubdomainPrefix:    subdomainPrefix,
 					RewriteServiceURLs: rewriteServiceURLs,
@@ -438,21 +430,17 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().StringVarP(&image, "image", "i", "", "Optional container image tag or digest (single-service shorthand; inherits baseline image when omitted)")
 	cmd.Flags().StringVar(&containerName, "container", "", "Optional container name in multi-container pods")
 	cmd.Flags().StringArrayVar(&swaps, "swap", nil, "Swap or clone a service: <service>[=<image>][,route=<httpRoute>][,mesh[=true|false]][,container=<name>][,subdomain=<prefix>][,kind=StatefulSet][,svc=<serviceName>][,profile=<name>] (repeatable; omit =<image> to inherit baseline image)")
-	cmd.Flags().StringVar(&routingMode, "routing-mode", "both", "Routing mode: header, subdomain, both, or proxy")
-	cmd.Flags().StringVar(&headerName, "header-name", "x-preview-id", "Routing HTTP header name")
-	cmd.Flags().StringVar(&headerValue, "header-value", "", "Routing HTTP header value (defaults to preview name)")
-	cmd.Flags().BoolVar(&useBaggage, "baggage", false, "Use W3C baggage header routing (baggage: klados-preview=<token>) for OTel/Cilium GAMMA multi-hop propagation")
-	cmd.Flags().StringVar(&baggageKey, "baggage-key", "klados-preview", "W3C baggage key when --baggage is enabled")
-	cmd.Flags().BoolVar(&randomHeader, "random-header", true, "Generate a random unguessable routing header token when --header-value is empty (default true; pass --random-header=false to use preview name)")
+	cmd.Flags().StringVar(&routingMode, "routing-mode", "both", "Routing mode: header, subdomain, or both")
+	cmd.Flags().StringVar(&headerValue, "header-value", "", "W3C baggage routing token value (defaults to a random token, or preview name with --random-header=false)")
+	cmd.Flags().StringVar(&baggageKey, "baggage-key", "klados-preview", "W3C baggage member key used for preview routing")
+	cmd.Flags().BoolVar(&randomHeader, "random-header", true, "Generate a random unguessable routing token when --header-value is empty (default true; pass --random-header=false to use preview name)")
 	cmd.Flags().StringVar(&baseDomain, "base-domain", "", "Base domain for subdomain routing (e.g. staging.example.com)")
-	cmd.Flags().StringVar(&proxyBaseDomain, "proxy-domain", "", "Wildcard domain served by klados-proxy in proxy routing mode (e.g. preview.staging.example.com)")
 	cmd.Flags().BoolVar(&unifiedSubdomain, "unified-subdomain", false, "Route all swapped services under one preview hostname preserving baseline paths")
-	cmd.Flags().StringVar(&subdomainPrefix, "subdomain-prefix", "", "Hostname prefix for unified/proxy subdomain routing (defaults to preview name)")
+	cmd.Flags().StringVar(&subdomainPrefix, "subdomain-prefix", "", "Hostname prefix for unified subdomain routing (defaults to preview name)")
 	cmd.Flags().BoolVar(&rewriteServiceURLs, "rewrite-service-urls", false, "Rewrite plain env vars referencing swapped baseline services to preview Services")
 	cmd.Flags().StringVar(&httpRouteRef, "http-route", "", "Existing Gateway API HTTPRoute name to clone rules from (single-service shorthand)")
 	resources.addFlags(cmd)
 	cmd.Flags().StringVar(&ttl, "ttl", "24h", "TTL duration before automatic cleanup (e.g. 2h, 24h)")
-	cmd.Flags().StringVar(&idleSleepAfter, "idle-sleep-after", "", "Idle duration before scaling preview workloads to 0 replicas (e.g. 30m)")
 	cmd.Flags().StringArrayVar(&envOverrides, "env", nil, "Additional environment variable override (KEY=VALUE, repeatable)")
 	cmd.Flags().StringArrayVar(&unsetEnvs, "unset-env", nil, "Remove an environment variable from preview pods (repeatable)")
 	cmd.Flags().BoolVar(&pinBaseline, "pin-baseline", false, "Keep services on the baseline workload they were first copied from")

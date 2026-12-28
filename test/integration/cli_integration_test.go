@@ -128,7 +128,7 @@ func TestIntegration_CLIEndToEndAgainstRealAPIServer(t *testing.T) {
 		t.Fatalf("klados status --json failed: out=%q err=%v", out, err)
 	}
 
-	// 4) klados up multi-service with --swap, --unified-subdomain, --baggage (text output)
+	// 4) klados up multi-service with --swap, --unified-subdomain (text output)
 	out, _, err = runCLI(t,
 		"--kubeconfig", kubeconfig,
 		"--namespace", ns,
@@ -136,7 +136,6 @@ func TestIntegration_CLIEndToEndAgainstRealAPIServer(t *testing.T) {
 		"--swap", "api=ghcr.io/org/api:v2,route=api-route,mesh",
 		"--swap", "web=ghcr.io/org/web:v2,route=web-route",
 		"--unified-subdomain",
-		"--baggage",
 		"--base-domain", "staging.example.com",
 	)
 	if err != nil {

@@ -190,7 +190,7 @@ func TestReconciler_FullProvisionAndTeardownLifecycle(t *testing.T) {
 	if updatedPreview.Status.PreviewURL != "https://pr-42.staging.example.com" {
 		t.Fatalf("unexpected previewUrl: %s", updatedPreview.Status.PreviewURL)
 	}
-	expectedHeader := "x-preview-id: " + updatedPreview.EffectiveHeaderValue()
+	expectedHeader := "baggage: klados-preview=" + updatedPreview.EffectiveHeaderValue()
 	if updatedPreview.Status.RoutingHeader != expectedHeader || updatedPreview.Annotations[AnnotationHeaderToken] == "" {
 		t.Fatalf("expected random routingHeader %q (S3), got %q", expectedHeader, updatedPreview.Status.RoutingHeader)
 	}

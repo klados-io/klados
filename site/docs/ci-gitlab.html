@@ -125,9 +125,9 @@
                 <td>Base64-encoded kubeconfig bound to the least-privilege <code>klados-agent</code> Role (see <a href="ci.html#rbac">CI RBAC setup</a>).</td>
               </tr>
               <tr>
-                <td><code>PROXY_DOMAIN</code> / <code>BASE_DOMAIN</code></td>
+                <td><code>BASE_DOMAIN</code></td>
                 <td><span class="pill pill-purple">Required</span></td>
-                <td>Wildcard domain for <code>klados-proxy</code> (<code>preview.example.com</code>) or Gateway API subdomain routes (<code>staging.example.com</code>).</td>
+                <td>Base domain for Gateway API subdomain routes (<code>staging.example.com</code>).</td>
               </tr>
             </tbody>
           </table>
@@ -146,8 +146,8 @@
             <div class="terminal-left">
               <div class="terminal-dots"><span></span><span></span><span></span></div>
               <div class="term-tabs" role="tablist" aria-label="GitLab CI routing mode">
-                <button type="button" class="term-tab active" data-term="proxy" role="tab">klados-proxy (recommended)</button>
-                <button type="button" class="term-tab" data-term="gateway" role="tab">Direct Gateway API</button>
+                <button type="button" class="term-tab active" data-term="proxy" role="tab">Ephemeral Postgres (recommended)</button>
+                <button type="button" class="term-tab" data-term="gateway" role="tab">postgres-branch</button>
               </div>
             </div>
             <button class="copy-btn" type="button">Copy</button>
@@ -163,7 +163,7 @@ variables:
   PREVIEW_NAME: "mr-${CI_MERGE_REQUEST_IID}"
   PREVIEW_NAMESPACE: "staging"
   TARGET_SERVICE: "api-service"
-  PROXY_DOMAIN: "preview.example.com"
+  BASE_DOMAIN: "staging.example.com"
   PREVIEW_IMAGE: "${CI_REGISTRY_IMAGE}:${PREVIEW_NAME}-${CI_COMMIT_SHORT_SHA}"
 
 build_preview_image:
@@ -199,13 +199,10 @@ deploy_preview:
       OUT=$(klados up "${PREVIEW_NAME}" \
         --namespace "${PREVIEW_NAMESPACE}" \
         --swap "${TARGET_SERVICE}=${PREVIEW_IMAGE}" \
-        --routing-mode proxy \
-        --proxy-domain "${PROXY_DOMAIN}" \
-        --baggage \
+        --base-domain "${BASE_DOMAIN}" \
         --random-header \
         --resource db=postgres \
         --resource cache=redis \
-        --idle-sleep-after 30m \
         --ttl 24h \
         --wait \
         --json)

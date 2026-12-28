@@ -53,22 +53,3 @@ func EvaluateTTL(preview *previewv1alpha1.PreviewEnvironment, now time.Time) (ex
 	remaining = expiresAt.Sub(now)
 	return expiresAt, remaining <= 0, remaining, nil
 }
-
-// EvaluateIdleSleep computes whether an inactive preview should scale workloads to 0 replicas
-// and the remaining duration until sleep (when spec.idleSleepAfter is set).
-func EvaluateIdleSleep(preview *previewv1alpha1.PreviewEnvironment, now time.Time) (shouldSleep bool, untilSleep time.Duration, err error) {
-	if preview.Spec.IdleSleepAfter == "" {
-		return false, 0, nil
-	}
-	idleDur, err := time.ParseDuration(preview.Spec.IdleSleepAfter)
-	if err != nil {
-		return false, 0, fmt.Errorf("invalid idleSleepAfter %q: %w", preview.Spec.IdleSleepAfter, err)
-	}
-	if idleDur <= 0 {
-		return false, 0, fmt.Errorf("idleSleepAfter must be positive, got %s", idleDur)
-	}
-	lastActive := LatestActivityTime(preview, now)
-	sleepAt := lastActive.Add(idleDur)
-	remaining := sleepAt.Sub(now)
-	return remaining <= 0, remaining, nil
-}

@@ -263,7 +263,6 @@ func TestBugFixes_B1_B4_B6_B7_B10_RoutingStatefulSetAndURLs(t *testing.T) {
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
 			BaseNamespace: "staging",
 			Routing: &previewv1alpha1.RoutingSpec{
-				UseBaggage:  true,
 				BaggageKey:  "klados-preview",
 				HeaderValue: "tok123",
 			},
@@ -330,7 +329,7 @@ func TestBugFixes_B1_B4_B6_B7_B10_RoutingStatefulSetAndURLs(t *testing.T) {
 		t.Fatalf("expected 1 GAMMA route for 2-port Service, got %v err=%v", meshNames, err)
 	}
 
-	// B4: StatefulSet PVC retention policy uses WhenScaled=Retain (so idleSleepAfter preserves data).
+	// B4: StatefulSet PVC retention policy uses WhenScaled=Retain (so scale-down preserves data).
 	stsBase := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "staging"},
 		Spec: appsv1.StatefulSetSpec{

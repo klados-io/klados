@@ -422,7 +422,7 @@ func (p *PolicyConfig) ValidateResolved(
 				if item.Name == preview.Name || !item.DeletionTimestamp.IsZero() {
 					continue
 				}
-				if item.Status.Phase == previewv1alpha1.PhaseReady || item.Status.Phase == previewv1alpha1.PhaseProvisioning || item.Status.Phase == previewv1alpha1.PhaseSleeping {
+				if item.Status.Phase == previewv1alpha1.PhaseReady || item.Status.Phase == previewv1alpha1.PhaseProvisioning {
 					activeOthers++
 				}
 			}

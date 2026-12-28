@@ -30,7 +30,7 @@ concurrency:
 env:
   PREVIEW_NAMESPACE: staging
   TARGET_SERVICE: api-service
-  PROXY_DOMAIN: preview.example.com
+  BASE_DOMAIN: staging.example.com
 
 jobs:
   deploy-preview:
@@ -76,13 +76,10 @@ jobs:
           OUT=$(klados up "pr-${{ github.event.pull_request.number }}" \
             --namespace "${PREVIEW_NAMESPACE}" \
             --swap "${TARGET_SERVICE}=${IMAGE}" \
-            --routing-mode proxy \
-            --proxy-domain "${PROXY_DOMAIN}" \
-            --baggage \
+            --base-domain "${BASE_DOMAIN}" \
             --random-header \
             --resource db=postgres \
             --resource cache=redis \
-            --idle-sleep-after 30m \
             --ttl 24h \
             --wait \
             --json)

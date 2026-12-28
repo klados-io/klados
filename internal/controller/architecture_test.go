@@ -19,13 +19,12 @@ import (
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
 
-// TestArchitecture_ServiceProfileExpansionPoliciesBaggageProxyHooksAndSleep verifies all 5 architectural upgrades:
+// TestArchitecture_ServiceProfileExpansionPoliciesBaggageAndHooks verifies all 4 architectural pillars:
 //  1. ServiceProfile expanding logical app ("core" -> "core-api") with locked volume/ConfigMap/hook isolation
 //  2. KladosPolicy + KladosClusterPolicy (RequireServiceProfile, BlockCustomHooks, MaxTTL)
-//  3. W3C baggage regex matching on north-south HTTPRoute & Cilium GAMMA mesh HTTPRoute + RoutingModeProxy (no cloned subdomain)
+//  3. W3C baggage regex matching on north-south HTTPRoute & GAMMA mesh HTTPRoute + baggage injection on subdomain HTTPRoute
 //  4. Stateful preProvision hook emitting dynamic outputs via terminationMessagePath into preview Secret & pods
-//  5. Idle scale-to-zero (IdleSleepAfter -> Sleeping, 0 replicas -> wake on klados.io/last-active-at)
-func TestArchitecture_ServiceProfileExpansionPoliciesBaggageProxyHooksAndSleep(t *testing.T) {
+func TestArchitecture_ServiceProfileExpansionPoliciesBaggageAndHooks(t *testing.T) {
 	scheme := buildTestScheme(t)
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	replicas := int32(2)
@@ -118,20 +117,18 @@ func TestArchitecture_ServiceProfileExpansionPoliciesBaggageProxyHooksAndSleep(t
 		},
 	}
 
-	// Caller PreviewEnvironment ONLY passes logical name "core" + image + proxy/baggage/idleSleepAfter!
+	// Caller PreviewEnvironment ONLY passes logical name "core" + image + routing!
 	preview := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "mr-500", Namespace: "staging", Generation: 1, CreationTimestamp: metav1.NewTime(now)},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace:  "staging",
-			TTL:            "24h",
-			IdleSleepAfter: "30m",
+			BaseNamespace: "staging",
+			TTL:           "24h",
 			Services: []previewv1alpha1.ServiceOverride{
 				{TargetService: "core", Image: "registry.gitlab.com/org/core:mr-500"},
 			},
 			Routing: &previewv1alpha1.RoutingSpec{
-				Mode:            previewv1alpha1.RoutingModeProxy,
-				UseBaggage:      true,
-				ProxyBaseDomain: "preview.staging.example.com",
+				Mode:       previewv1alpha1.RoutingModeBoth,
+				BaseDomain: "staging.example.com",
 			},
 		},
 	}
@@ -245,48 +242,30 @@ func TestArchitecture_ServiceProfileExpansionPoliciesBaggageProxyHooksAndSleep(t
 		t.Fatalf("expected W3C baggage regex match on GAMMA route, got %+v", gm)
 	}
 
-	// Verify RoutingModeProxy did NOT clone a subdomain HTTPRoute and reported proxy URL!
-	allRoutes := &gatewayv1.HTTPRouteList{}
-	_ = c.List(ctx, allRoutes)
-	for _, r := range allRoutes.Items {
-		if r.Labels["klados.io/route-type"] == "subdomain" {
-			t.Fatalf("proxy mode must NOT clone subdomain HTTPRoutes, found %s", r.Name)
-		}
+	// Verify subdomain HTTPRoute injects W3C baggage via RequestHeaderModifier for GAMMA propagation!
+	subRoute := &gatewayv1.HTTPRoute{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "staging-route-core-api-sub-mr-500"}, subRoute); err != nil {
+		t.Fatalf("get subdomain route: %v", err)
+	}
+	if len(subRoute.Spec.Rules[0].Filters) != 1 ||
+		subRoute.Spec.Rules[0].Filters[0].Type != gatewayv1.HTTPRouteFilterRequestHeaderModifier ||
+		subRoute.Spec.Rules[0].Filters[0].RequestHeaderModifier.Set[0].Name != "baggage" ||
+		subRoute.Spec.Rules[0].Filters[0].RequestHeaderModifier.Set[0].Value != "klados-preview="+expectedTok {
+		t.Fatalf("expected subdomain HTTPRoute RequestHeaderModifier setting baggage=klados-preview=%s, got %+v", expectedTok, subRoute.Spec.Rules[0].Filters)
 	}
 
-	// Mark Deployment ready -> Ready phase with proxy URL & hookOutputKeys.
+	// Mark Deployment ready -> Ready phase with subdomain URL & hookOutputKeys.
 	prevDeploy.Status.AvailableReplicas = 1
 	_ = c.Status().Update(ctx, prevDeploy)
 	_, _ = reconciler.Reconcile(ctx, req)
 
 	got := &previewv1alpha1.PreviewEnvironment{}
 	_ = c.Get(ctx, req.NamespacedName, got)
-	if got.Status.Phase != previewv1alpha1.PhaseReady || got.Status.PreviewURL != "https://mr-500.preview.staging.example.com" {
-		t.Fatalf("expected Ready with proxy URL, got phase=%s url=%s", got.Status.Phase, got.Status.PreviewURL)
+	if got.Status.Phase != previewv1alpha1.PhaseReady || got.Status.PreviewURL != "https://mr-500.staging.example.com" {
+		t.Fatalf("expected Ready with subdomain URL, got phase=%s url=%s", got.Status.Phase, got.Status.PreviewURL)
 	}
 	if len(got.Status.HookOutputKeys) != 2 || got.Status.HookOutputKeys[0] != "EXT_ENV_TOKEN" || got.Status.HookOutputKeys[1] != "IAM_AGENT_ID" {
 		t.Fatalf("expected hookOutputKeys recorded, got %v", got.Status.HookOutputKeys)
-	}
-
-	// Idle scale-to-zero: advance clock 35m (> 30m idleSleepAfter) -> scales core-api-mr-500 to 0 & PhaseSleeping!
-	reconciler.Now = func() time.Time { return now.Add(35 * time.Minute) }
-	_, _ = reconciler.Reconcile(ctx, req)
-	_ = c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "core-api-mr-500"}, prevDeploy)
-	_ = c.Get(ctx, req.NamespacedName, got)
-	if *prevDeploy.Spec.Replicas != 0 || !got.Status.Sleeping || got.Status.Phase != previewv1alpha1.PhaseSleeping {
-		t.Fatalf("expected preview scaled to 0 & Sleeping, replicas=%d sleeping=%v phase=%s", *prevDeploy.Spec.Replicas, got.Status.Sleeping, got.Status.Phase)
-	}
-
-	// Wake-up: klados-proxy touches klados.io/last-active-at -> controller scales back to 1 & Ready!
-	if got.Annotations == nil {
-		got.Annotations = map[string]string{}
-	}
-	got.Annotations[AnnotationLastActiveAt] = now.Add(35 * time.Minute).UTC().Format(time.RFC3339)
-	_ = c.Update(ctx, got)
-	_, _ = reconciler.Reconcile(ctx, req)
-	_ = c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "core-api-mr-500"}, prevDeploy)
-	if *prevDeploy.Spec.Replicas != 1 {
-		t.Fatalf("expected preview woken to 1 replica, got %d", *prevDeploy.Spec.Replicas)
 	}
 }
 
