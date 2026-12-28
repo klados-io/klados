@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,27 +20,6 @@ import (
 )
 
 const AnnotationHeaderToken = "klados.io/header-token"
-
-// dangerousRedisArgs lists redis-server flags that allow arbitrary module loading,
-// file inclusion/writes, auth override, or replication tampering if supplied by untrusted callers.
-var dangerousRedisArgs = map[string]struct{}{
-	"--loadmodule":            {},
-	"--include":               {},
-	"--dir":                   {},
-	"--dbfilename":            {},
-	"--logfile":               {},
-	"--pidfile":               {},
-	"--unixsocket":            {},
-	"--requirepass":           {},
-	"--masterauth":            {},
-	"--replicaof":             {},
-	"--slaveof":               {},
-	"--aclfile":               {},
-	"--rename-command":        {},
-	"--enable-debug-command":  {},
-	"--enable-module-command": {},
-	"--protected-mode":        {},
-}
 
 // PolicyConfig enforces operator-level security guardrails and namespace quotas.
 // It is combined with cluster-wide KladosClusterPolicy and namespaced KladosPolicy CRDs using
@@ -151,19 +131,9 @@ func isPolicyCRDUnavailable(err error) bool {
 	return apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err)
 }
 
-// ValidateResolved evaluates static PolicyConfig + KladosClusterPolicy + KladosPolicy CRs against
-// both the raw PreviewEnvironment and its ServiceProfile-resolved workloads/hooks/Postgres.
-func (p *PolicyConfig) ValidateResolved(
-	ctx context.Context,
-	c client.Client,
-	preview *previewv1alpha1.PreviewEnvironment,
-	resolved *ResolvedPreview,
-) (string, error) {
-	if p == nil {
-		p = &PolicyConfig{}
-	}
-
-	// Collect all applicable declarative policy specs (static config + cluster policies + namespaced policies).
+// allPolicies returns every policy that applies to a preview: the operator flags first, then cluster
+// policies and namespaced policies.
+func (p *PolicyConfig) allPolicies(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) ([]previewv1alpha1.KladosPolicySpec, error) {
 	policies := []previewv1alpha1.KladosPolicySpec{
 		{
 			AllowedImageRegistries:  p.AllowedImageRegistries,
@@ -182,11 +152,47 @@ func (p *PolicyConfig) ValidateResolved(
 	if c != nil {
 		specs, err := listPolicySpecs(ctx, c, preview)
 		if err != nil {
-			return "PolicyError", err
+			return nil, err
 		}
 		policies = append(policies, specs...)
 	}
+	return policies, nil
+}
 
+// imageChecker returns a function that reports whether every policy allows an image.
+func (p *PolicyConfig) imageChecker(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (func(string) error, error) {
+	if p == nil {
+		p = &PolicyConfig{}
+	}
+	policies, err := p.allPolicies(ctx, c, preview)
+	if err != nil {
+		return nil, err
+	}
+	return func(image string) error {
+		for _, pol := range policies {
+			if !(&PolicyConfig{AllowedImageRegistries: pol.AllowedImageRegistries}).isImageAllowed(image) {
+				return fmt.Errorf("image %q is not in allowed registries %v", image, pol.AllowedImageRegistries)
+			}
+		}
+		return nil
+	}, nil
+}
+
+// ValidateResolved evaluates static PolicyConfig + KladosClusterPolicy + KladosPolicy CRs against
+// both the raw PreviewEnvironment and its ServiceProfile-resolved workloads/hooks/resources.
+func (p *PolicyConfig) ValidateResolved(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	resolved *ResolvedPreview,
+) (string, error) {
+	if p == nil {
+		p = &PolicyConfig{}
+	}
+	policies, err := p.allPolicies(ctx, c, preview)
+	if err != nil {
+		return "PolicyError", err
+	}
 	services := preview.EffectiveServices()
 	if resolved != nil && len(resolved.Services) > 0 {
 		services = resolved.Services
@@ -222,19 +228,7 @@ func (p *PolicyConfig) ValidateResolved(
 		return reason, err
 	}
 
-	// 4. Callers must never pass dangerous redis-server flags (module loading, file access, auth override).
-	if preview.Spec.Redis != nil && len(preview.Spec.Redis.ExtraArgs) > 0 {
-		if err := validateRedisExtraArgs(preview.Spec.Redis.ExtraArgs); err != nil {
-			return "UnsafeRedisArgs", err
-		}
-	}
-
-	// 5. Callers must never inject reserved or shell/runtime-hijacking env var names via DB/Redis specs (S9).
-	if reason, err := validateCallerInjectedEnvNames(preview); err != nil {
-		return reason, err
-	}
-
-	// 6. Enforce unconditional safety invariants on caller-supplied manifest overrides (PodSpecPatch, PodTemplate, HTTPRouteOverrides).
+	// 4. Enforce unconditional safety invariants on caller-supplied manifest overrides (PodSpecPatch, PodTemplate, HTTPRouteOverrides).
 	blockSecretRefs := false
 	for _, pol := range policies {
 		if pol.BlockCallerSecretRefs {
@@ -291,11 +285,10 @@ func (p *PolicyConfig) ValidateResolved(
 		if pol.BlockCustomVolumeOverrides && resolved != nil && resolved.CallerHadCustomVolumes {
 			return "CustomVolumeOverridesDenied", fmt.Errorf("KladosPolicy forbids custom volumeOverrides in PreviewEnvironment (define volumeOverrides in ServiceProfile instead)")
 		}
-		if pol.BlockCustomEphemeralServices && resolved != nil && resolved.CallerHadCustomEphemeralServices {
-			return "CustomEphemeralServicesDenied", fmt.Errorf("KladosPolicy forbids custom ephemeralServices in PreviewEnvironment (define ephemeralServices in ServiceProfile instead)")
-		}
-		if pol.BlockCustomExternalSecrets && resolved != nil && resolved.CallerHadCustomExternalSecrets {
-			return "CustomExternalSecretsDenied", fmt.Errorf("KladosPolicy forbids custom externalSecrets in PreviewEnvironment (define externalSecrets in ServiceProfile instead)")
+		if resolved != nil {
+			if reason, err := checkResourcePolicy(pol, preview.Spec.BaseNamespace, resolved.Resources); err != nil {
+				return reason, err
+			}
 		}
 		if pol.BlockCallerSecretRefs {
 			if reason, err := validateNoCallerSecretRefs(preview); err != nil {
@@ -318,23 +311,6 @@ func (p *PolicyConfig) ValidateResolved(
 			reqDur, reqErr := time.ParseDuration(preview.EffectiveTTL())
 			if reqErr == nil && reqDur > maxDur {
 				return "TTLPolicyViolation", fmt.Errorf("requested ttl %s exceeds policy maxTtl %s", reqDur, maxDur)
-			}
-		}
-
-		// AllowedPostgresModes check.
-		pgSpec := preview.Spec.Postgres
-		if resolved != nil && resolved.Postgres != nil {
-			pgSpec = resolved.Postgres
-		}
-		if len(pol.AllowedPostgresModes) > 0 && pgSpec.IsEnabled() {
-			for _, db := range pgSpec.EffectiveDatabases() {
-				mode := db.Mode
-				if mode == "" {
-					mode = previewv1alpha1.PostgresModeReflink
-				}
-				if !containsPGMode(pol.AllowedPostgresModes, mode) {
-					return "PostgresModeDenied", fmt.Errorf("postgres mode %q is not in allowedPostgresModes %v", mode, pol.AllowedPostgresModes)
-				}
 			}
 		}
 
@@ -393,32 +369,6 @@ func (p *PolicyConfig) ValidateResolved(
 							}
 						}
 					}
-				}
-			}
-		}
-
-		// Validate redis.image and postgres.image against the image registry allowlist as well.
-		if preview.Spec.Redis != nil && preview.Spec.Redis.Image != "" && !checker.isImageAllowed(preview.Spec.Redis.Image) {
-			return "ImageNotAllowed", fmt.Errorf("redis.image %q is not in allowed registries %v", preview.Spec.Redis.Image, pol.AllowedImageRegistries)
-		}
-		if resolved != nil && resolved.Redis != nil && resolved.Redis.Image != "" && !checker.isImageAllowed(resolved.Redis.Image) {
-			return "ImageNotAllowed", fmt.Errorf("redis.image %q is not in allowed registries %v", resolved.Redis.Image, pol.AllowedImageRegistries)
-		}
-		if preview.Spec.Postgres != nil && preview.Spec.Postgres.Image != "" && !checker.isImageAllowed(preview.Spec.Postgres.Image) {
-			return "ImageNotAllowed", fmt.Errorf("postgres.image %q is not in allowed registries %v", preview.Spec.Postgres.Image, pol.AllowedImageRegistries)
-		}
-		if resolved != nil && resolved.Postgres != nil && resolved.Postgres.Image != "" && !checker.isImageAllowed(resolved.Postgres.Image) {
-			return "ImageNotAllowed", fmt.Errorf("postgres.image %q is not in allowed registries %v", resolved.Postgres.Image, pol.AllowedImageRegistries)
-		}
-		for _, es := range preview.Spec.EphemeralServices {
-			if es.Image != "" && !checker.isImageAllowed(es.Image) {
-				return "ImageNotAllowed", fmt.Errorf("ephemeralService %q image %q is not in allowed registries %v", es.Name, es.Image, pol.AllowedImageRegistries)
-			}
-		}
-		if resolved != nil {
-			for _, es := range resolved.EphemeralServices {
-				if es.Image != "" && !checker.isImageAllowed(es.Image) {
-					return "ImageNotAllowed", fmt.Errorf("ephemeralService %q image %q is not in allowed registries %v", es.Name, es.Image, pol.AllowedImageRegistries)
 				}
 			}
 		}
@@ -529,11 +479,7 @@ func isProtectedSecretName(name string) bool {
 	if lower == "" {
 		return false
 	}
-	return strings.HasSuffix(lower, "-superuser") ||
-		strings.HasPrefix(lower, "prev-pg-role-") ||
-		strings.HasPrefix(lower, "pg-ephem-auth-") ||
-		(strings.HasPrefix(lower, "redis-prev-") && strings.HasSuffix(lower, "-auth")) ||
-		(strings.HasPrefix(lower, "eph-prev-") && (strings.HasSuffix(lower, "-auth") || strings.HasSuffix(lower, "-cfg")))
+	return strings.HasSuffix(lower, "-superuser") || strings.HasPrefix(lower, resourceSecretPrefix)
 }
 
 func validateCallerProtectedSecrets(preview *previewv1alpha1.PreviewEnvironment) (string, error) {
@@ -591,19 +537,6 @@ func validateCallerProtectedSecrets(preview *previewv1alpha1.PreviewEnvironment)
 			return r, err
 		}
 	}
-	for _, es := range preview.Spec.EphemeralServices {
-		if r, err := checkEnvs(es.Env, fmt.Sprintf("spec.ephemeralServices[%s].env", es.Name)); err != nil {
-			return r, err
-		}
-	}
-	if preview.Spec.ExternalSecrets != nil && preview.Spec.ExternalSecrets.Store != nil && preview.Spec.ExternalSecrets.Store.Vault != nil {
-		tokSec := preview.Spec.ExternalSecrets.Store.Vault.TokenSecretName
-		if tokSec != "" && !strings.Contains(tokSec, "{{") {
-			if r, err := checkSecret(tokSec, "spec.externalSecrets.store.vault.tokenSecretName"); err != nil {
-				return r, err
-			}
-		}
-	}
 	for _, svc := range preview.Spec.Services {
 		if r, err := checkEnvs(svc.EnvOverrides, fmt.Sprintf("services[%s].envOverrides", svc.TargetService)); err != nil {
 			return r, err
@@ -620,11 +553,6 @@ func validateCallerProtectedSecrets(preview *previewv1alpha1.PreviewEnvironment)
 			if r, err := checkSecret(so.Name, fmt.Sprintf("services[%s].secretOverrides", svc.TargetService)); err != nil {
 				return r, err
 			}
-		}
-	}
-	if preview.Spec.Redis != nil && preview.Spec.Redis.AuthSecretRef != nil {
-		if r, err := checkSecret(preview.Spec.Redis.AuthSecretRef.Name, "spec.redis.authSecretRef"); err != nil {
-			return r, err
 		}
 	}
 	if preview.Spec.Hooks != nil {
@@ -697,17 +625,6 @@ func validateNoCallerSecretRefs(preview *previewv1alpha1.PreviewEnvironment) (st
 			return "CallerSecretRefDenied", fmt.Errorf("KladosPolicy forbids caller secretOverride %q in spec.secretOverrides (define secretOverrides in ServiceProfile)", so.Name)
 		}
 	}
-	for _, es := range preview.Spec.EphemeralServices {
-		if s := hasEnvSecret(es.Env); s != "" {
-			return "CallerSecretRefDenied", fmt.Errorf("KladosPolicy forbids caller secretKeyRef %q in ephemeralService %q", s, es.Name)
-		}
-	}
-	if preview.Spec.ExternalSecrets != nil && preview.Spec.ExternalSecrets.Store != nil && preview.Spec.ExternalSecrets.Store.Vault != nil {
-		tokSec := preview.Spec.ExternalSecrets.Store.Vault.TokenSecretName
-		if tokSec != "" && !strings.Contains(tokSec, "{{") {
-			return "CallerSecretRefDenied", fmt.Errorf("KladosPolicy forbids caller externalSecrets.store.vault.tokenSecretName %q (use a preview template or define in ServiceProfile)", tokSec)
-		}
-	}
 	for _, svc := range preview.Spec.Services {
 		if s := hasEnvSecret(svc.EnvOverrides); s != "" {
 			return "CallerSecretRefDenied", fmt.Errorf("KladosPolicy forbids caller secretKeyRef %q in service %q", s, svc.TargetService)
@@ -726,9 +643,6 @@ func validateNoCallerSecretRefs(preview *previewv1alpha1.PreviewEnvironment) (st
 			}
 		}
 	}
-	if preview.Spec.Redis != nil && preview.Spec.Redis.AuthSecretRef != nil && preview.Spec.Redis.AuthSecretRef.Name != "" {
-		return "CallerSecretRefDenied", fmt.Errorf("KladosPolicy forbids caller spec.redis.authSecretRef %q (define in ServiceProfile)", preview.Spec.Redis.AuthSecretRef.Name)
-	}
 	if preview.Spec.Hooks != nil {
 		for _, list := range [][]previewv1alpha1.HookJobSpec{preview.Spec.Hooks.PreProvision, preview.Spec.Hooks.PostReady, preview.Spec.Hooks.PostTeardown} {
 			for _, h := range list {
@@ -744,29 +658,6 @@ func validateNoCallerSecretRefs(preview *previewv1alpha1.PreviewEnvironment) (st
 		}
 	}
 	return "", nil
-}
-
-func validateRedisExtraArgs(args []string) error {
-	for _, arg := range args {
-		lower := strings.ToLower(strings.TrimSpace(arg))
-		if lower == "" {
-			continue
-		}
-		flagName, _, _ := strings.Cut(lower, "=")
-		if _, blocked := dangerousRedisArgs[flagName]; blocked {
-			return fmt.Errorf("redis.extraArgs contains disallowed flag %q", arg)
-		}
-	}
-	return nil
-}
-
-func containsPGMode(allowed []previewv1alpha1.PostgresMode, target previewv1alpha1.PostgresMode) bool {
-	for _, m := range allowed {
-		if m == target {
-			return true
-		}
-	}
-	return false
 }
 
 // isImageAllowed enforces boundary-aware OCI registry/repository prefix matching so
@@ -856,75 +747,25 @@ func ParseCSVList(raw string) []string {
 	return out
 }
 
-func validateCallerInjectedEnvNames(preview *previewv1alpha1.PreviewEnvironment) (string, error) {
-	check := func(field, name string) error {
-		if name != "" && isUnsafeInjectedEnvName(name) {
-			return fmt.Errorf("%s %q is a reserved or unsafe environment variable name", field, name)
+// checkResourcePolicy checks the resources of a preview against one policy.
+func checkResourcePolicy(pol previewv1alpha1.KladosPolicySpec, ns string, resources []resolvedResource) (string, error) {
+	services := &PolicyConfig{AllowedServices: pol.AllowedServices, DeniedServices: pol.DeniedServices}
+	for _, r := range resources {
+		if pol.BlockCustomResources && r.changedByCaller() {
+			return "CustomResourcesDenied", fmt.Errorf("KladosPolicy forbids resource %q in PreviewEnvironment (define it in a ServiceProfile instead)", r.Name)
 		}
-		return nil
-	}
-	if preview.Spec.Postgres != nil {
-		pg := preview.Spec.Postgres
-		if err := check("spec.postgres.envVarName", pg.EnvVarName); err != nil {
-			return "UnsafeEnvVarName", err
-		}
-		for _, n := range pg.EnvVarNames {
-			if err := check("spec.postgres.envVarNames", n); err != nil {
-				return "UnsafeEnvVarName", err
+		names := []string{r.Class}
+		if r.From != nil {
+			names = []string{r.From.Kind, r.From.Kind + "/" + r.From.Name}
+			if pol.RequireServiceProfile && r.origin == fromCaller {
+				return "ServiceProfileRequired", fmt.Errorf("KladosPolicy requires a ServiceProfile to copy %s (resource %q)", names[1], r.Name)
+			}
+			if r.isWorkloadCopy() && !services.isServiceAllowed(ns, r.From.Name) {
+				return "ServiceNotAllowed", fmt.Errorf("resource %q copies %s/%s, which is not permitted by Klados policy", r.Name, ns, r.From.Name)
 			}
 		}
-		if pg.SplitEnv != nil {
-			for _, pair := range [][2]string{
-				{"spec.postgres.splitEnv.hostEnv", pg.SplitEnv.HostEnv},
-				{"spec.postgres.splitEnv.portEnv", pg.SplitEnv.PortEnv},
-				{"spec.postgres.splitEnv.userEnv", pg.SplitEnv.UserEnv},
-				{"spec.postgres.splitEnv.passwordEnv", pg.SplitEnv.PasswordEnv},
-				{"spec.postgres.splitEnv.databaseEnv", pg.SplitEnv.DatabaseEnv},
-			} {
-				if err := check(pair[0], pair[1]); err != nil {
-					return "UnsafeEnvVarName", err
-				}
-			}
-		}
-		for _, db := range pg.Databases {
-			if err := check("spec.postgres.databases[].envVarName", db.EnvVarName); err != nil {
-				return "UnsafeEnvVarName", err
-			}
-			for _, n := range db.EnvVarNames {
-				if err := check("spec.postgres.databases[].envVarNames", n); err != nil {
-					return "UnsafeEnvVarName", err
-				}
-			}
-			if db.SplitEnv != nil {
-				for _, pair := range [][2]string{
-					{"spec.postgres.databases[].splitEnv.hostEnv", db.SplitEnv.HostEnv},
-					{"spec.postgres.databases[].splitEnv.portEnv", db.SplitEnv.PortEnv},
-					{"spec.postgres.databases[].splitEnv.userEnv", db.SplitEnv.UserEnv},
-					{"spec.postgres.databases[].splitEnv.passwordEnv", db.SplitEnv.PasswordEnv},
-					{"spec.postgres.databases[].splitEnv.databaseEnv", db.SplitEnv.DatabaseEnv},
-				} {
-					if err := check(pair[0], pair[1]); err != nil {
-						return "UnsafeEnvVarName", err
-					}
-				}
-			}
-		}
-	}
-	if preview.Spec.Redis != nil {
-		if err := check("spec.redis.envVarName", preview.Spec.Redis.EnvVarName); err != nil {
-			return "UnsafeEnvVarName", err
-		}
-		for _, n := range preview.Spec.Redis.EnvVarNames {
-			if err := check("spec.redis.envVarNames", n); err != nil {
-				return "UnsafeEnvVarName", err
-			}
-		}
-	}
-	for _, es := range preview.Spec.EphemeralServices {
-		for k := range es.InjectEnv {
-			if err := check(fmt.Sprintf("spec.ephemeralServices[%s].injectEnv", es.Name), k); err != nil {
-				return "UnsafeEnvVarName", err
-			}
+		if len(pol.AllowedResources) > 0 && !slices.ContainsFunc(names, func(n string) bool { return slices.Contains(pol.AllowedResources, n) }) {
+			return "ResourceNotAllowed", fmt.Errorf("resource %q uses %s, which is not in allowedResources %v", r.Name, names[len(names)-1], pol.AllowedResources)
 		}
 	}
 	return "", nil

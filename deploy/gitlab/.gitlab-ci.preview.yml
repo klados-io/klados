@@ -1,6 +1,5 @@
 # GitLab CI template for Nx monorepos deploying multi-service ephemeral
-# PreviewEnvironments with Gateway API routing, ephemeral Redis (default),
-# and CloudNativePG Postgres branching.
+# PreviewEnvironments with Gateway API routing and their own Postgres and Redis.
 #
 # Include this in your monorepo's .gitlab-ci.yml and override the variables below
 # to match your staging cluster, Helm-deployed services, and registry.
@@ -8,7 +7,6 @@
 # Required CI/CD variables:
 #   PREVIEW_KUBECONFIG  - Base64-encoded kubeconfig with the least-privilege `klados-agent` Role
 #   BASE_DOMAIN         - Staging wildcard base domain (e.g. staging.example.com)
-#   PG_CLUSTER          - CloudNativePG Cluster name in PREVIEW_NAMESPACE (optional)
 #
 # Mapping Nx apps to Kubernetes Deployments (M5):
 #   Set APP_DEPLOYMENTS_MAP as a JSON object mapping an Nx project name to one or more
@@ -33,10 +31,9 @@ variables:
   PREVIEW_NAME: "mr-${CI_MERGE_REQUEST_IID}"
   PREVIEW_NAMESPACE: "staging"
   BASE_DOMAIN: "staging.example.com"
-  PG_CLUSTER: "staging-pg"
-  PG_MODE: "pg18-reflink"              # or "snapshot-clone" (pair with --pg-auto-snapshot)
-  PG_TEMPLATE_DB: "staging_template"   # lock-free template DB for pg18-reflink
-  REDIS_MODE: "ephemeral"              # dedicated password-protected Redis pod per preview
+  # What each preview gets of its own, as <name>=<class>. Leave it empty when ServiceProfiles define it, which
+  # they must for classes that use a server of staging (postgres-branch, postgres-copy, redis-shared-db).
+  RESOURCES: "db=postgres cache=redis"
   PREVIEW_TTL: "24h"
   ROUTE_SUFFIX: "-route"               # fallback route suffix when not in APP_DEPLOYMENTS_MAP
   INGRESS_APPS: "api-service web-app"  # fallback ingress apps
@@ -140,15 +137,17 @@ deploy_preview:
         esac
       done
 
+      RESOURCE_ARGS=""
+      for res in $RESOURCES; do
+        RESOURCE_ARGS="${RESOURCE_ARGS} --resource ${res}"
+      done
+
       # shellcheck disable=SC2086
       OUT=$(klados up "${PREVIEW_NAME}" \
         --namespace "${PREVIEW_NAMESPACE}" \
         ${SWAP_ARGS} \
+        ${RESOURCE_ARGS} \
         --base-domain "${BASE_DOMAIN}" \
-        --pg-cluster "${PG_CLUSTER}" \
-        --pg-mode "${PG_MODE}" \
-        --pg-template-db "${PG_TEMPLATE_DB}" \
-        --redis-mode "${REDIS_MODE}" \
         --ttl "${PREVIEW_TTL}" \
         --wait \
         --json)

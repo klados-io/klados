@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>StatefulSets &amp; Ephemeral Services — Klados Documentation</title>
-  <meta name="description" content="Clone Kubernetes StatefulSets with isolated PVCs and branch Kafka/Redpanda, MongoDB, MySQL, and OpenSearch per preview environment with ephemeralServices." />
+  <title>StatefulSets — Klados Documentation</title>
+  <meta name="description" content="Clone a StatefulSet as a service of a preview, or copy one with its data as a resource." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link active" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link active" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -95,25 +95,46 @@
       <nav class="docs-breadcrumb" aria-label="Breadcrumb">
         <a href="index.html">Docs</a>
         <span aria-hidden="true">/</span>
-        <a href="stateful-services.html">Stateful services</a>
+        <a href="stateful-services.html">Resources</a>
         <span aria-hidden="true">/</span>
-        <span>StatefulSets &amp; Ephemeral</span>
+        <span>StatefulSets</span>
       </nav>
 
-      <h1>StatefulSets &amp; Generic Ephemeral Services</h1>
+      <h1>StatefulSets</h1>
       <p class="docs-lead">
-        Clone baseline Kubernetes <code>StatefulSet</code> workloads with isolated PVCs and headless Services, and branch any other containerized dependency—such as <strong>Kafka/Redpanda</strong>, <strong>MongoDB</strong>, <strong>MySQL</strong>, or <strong>OpenSearch</strong>—using Klados's reusable <code>ephemeralServices</code> primitive.
+        There are two ways to give a preview its own copy of a <code>StatefulSet</code>. Which one fits depends on why you need it:
       </p>
 
-      <section id="statefulset-cloning" class="docs-section">
-        <h2>Cloning Kubernetes <code>StatefulSet</code> workloads</h2>
-        <p>
-          Klados natively clones both <code>Deployment</code> and <code>StatefulSet</code> workloads. When <code>workloadKind</code> is omitted, Klados checks <code>Deployment</code> first and automatically falls back to <code>StatefulSet</code>:
-        </p>
+      <section id="overview" class="docs-section">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>You want to</th>
+                <th>Use</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Test a change to the workload itself, such as a new image</td>
+                <td><a href="#clone-a-statefulset-as-a-service">A service of the preview</a> (<code>spec.services</code>)</td>
+              </tr>
+              <tr>
+                <td>Give your services a private copy of something they depend on, such as a Kafka or an internal ledger</td>
+                <td><a href="#copy-a-statefulset-as-a-resource">A resource of the preview</a> (<code>spec.resources</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>For tools that Klados ships a class for, such as Kafka, MySQL, MongoDB, and OpenSearch, a <a href="stateful-services.html">class</a> is often simpler than a copy.</p>
+      </section>
 
+      <section id="clone-a-statefulset-as-a-service" class="docs-section">
+        <h2>Clone a StatefulSet as a service</h2>
+        <p>Klados clones <code>Deployment</code> and <code>StatefulSet</code> workloads. Without <code>workloadKind</code>, it looks for a <code>Deployment</code> first and then for a <code>StatefulSet</code>:</p>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>PreviewEnvironment cloning a StatefulSet with volumeOverrides</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
           <pre>apiVersion: klados.io/v1alpha1
@@ -125,7 +146,7 @@ spec:
   baseNamespace: staging
   services:
     - targetService: telemetry-collector
-      workloadKind: StatefulSet          # optional: auto-detected when omitted
+      workloadKind: StatefulSet          # optional
       image: ghcr.io/org/collector:pr-42
       meshRouting: true
       volumeOverrides:
@@ -134,162 +155,105 @@ spec:
           pvc:
             size: 2Gi</pre>
         </div>
-
         <ul>
-          <li><strong>Headless Service &amp; DNS preservation:</strong> Automatically discovers the baseline <code>StatefulSet.spec.serviceName</code>, clones a preview headless <code>Service</code> (preserving <code>clusterIP: None</code> and <code>publishNotReadyAddresses</code>), and wires the preview <code>StatefulSet</code> to it.</li>
-          <li><strong>Isolated <code>VolumeClaimTemplates</code>:</strong> Copies every baseline <code>volumeClaimTemplates[]</code> entry (unless replaced by a <code>volumeOverride</code>) onto the preview <code>StatefulSet</code>, labeled <code>klados.io/component: statefulset-pvc</code> so preview pods get fresh PVCs that are deleted automatically on teardown.</li>
-          <li><strong>Volume isolation modes:</strong> Supports <code>ephemeralPVC</code> (including cross-service <code>pvc.sharedName</code> and <code>KLADOS_PVC_&lt;VOL&gt;</code> hook env vars), <code>emptyDir</code>, <code>subPath</code>, <code>configMap</code>, <code>secret</code>, and pod-scoped <code>replace</code>.</li>
-          <li><strong>Idle scale-to-zero:</strong> Preview <code>StatefulSet</code>s scale cleanly to <code>0</code> replicas after <code>idleSleepAfter</code> and wake on request via <code>klados-proxy</code>.</li>
+          <li><strong>Network identity:</strong> Klados also clones the headless Service that <code>spec.serviceName</code> names, as <code>&lt;target&gt;-&lt;preview&gt;</code>.</li>
+          <li><strong>Volumes:</strong> The clone keeps every entry of <code>volumeClaimTemplates</code>, unless a <code>volumeOverride</code> replaces it. Its pods get new, empty volumes. Klados deletes them with the preview, and not before.</li>
+          <li><strong>Sleep:</strong> With <code>idleSleepAfter</code>, the clone stops when nobody uses the preview, and starts again on the next request through <code>klados-proxy</code> or with <code>klados renew</code>.</li>
         </ul>
       </section>
 
-      <section id="blueprints" class="docs-section">
-        <h2>Generic <code>ephemeralServices</code> blueprints</h2>
-        <p>
-          Any containerized stateful service can be branched per preview inside a <code>ServiceProfile</code> or <code>PreviewEnvironment</code> using <code>ephemeralServices</code>—giving you a dedicated <code>Deployment</code>, <code>ClusterIP</code> <code>Service</code>, <code>NetworkPolicy</code>, persistent <code>generatedSecrets</code>, templated <code>configFiles</code>, readiness gating, and automatic finalizer cleanup.
-        </p>
-
-        <h3>Kafka / Redpanda</h3>
+      <section id="copy-a-statefulset-as-a-resource" class="docs-section">
+        <h2>Copy a StatefulSet as a resource</h2>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>ephemeralServices — Redpanda (Kafka-compatible)</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre>ephemeralServices:
-  - name: redpanda
-    image: docker.redpanda.com/redpandadata/redpanda:v24.3.1
-    port: 9092
-    args:
-      - redpanda
-      - start
-      - --overprovisioned
-      - --smp=1
-      - --memory=256M
-      - --reserve-memory=0M
-      - --kafka-addr=internal://0.0.0.0:9092
-      - --advertise-kafka-addr=internal://{{.ServiceHost}}:9092
-    resources:
-      requests: { cpu: 100m, memory: 256Mi }
-      limits:   { cpu: 1000m, memory: 512Mi }
-    injectEnv:
-      KAFKA_BROKERS: "{{.ServiceHost}}:9092"</pre>
-        </div>
-
-        <h3>MongoDB</h3>
-        <div class="terminal">
-          <div class="terminal-bar">
-            <span>ephemeralServices — MongoDB</span>
-            <button class="copy-btn" type="button">Copy</button>
-          </div>
-          <pre>ephemeralServices:
-  - name: mongodb
-    image: mongo:7
-    port: 27017
-    generatedSecrets: ["root_password"]
+          <pre>resources:
+  - name: ledger
+    from: {kind: StatefulSet, name: ledger}
+    data: snapshot                  # or empty (default)
     env:
-      - name: MONGO_INITDB_ROOT_USERNAME
-        value: "klados"
-      - name: MONGO_INITDB_ROOT_PASSWORD
-        value: "{{.GeneratedSecret.root_password}}"
-    injectEnv:
-      MONGODB_URI: "mongodb://klados:{{.GeneratedSecret.root_password}}@{{.ServiceHost}}:27017/app?authSource=admin"</pre>
+      LEDGER_ADDRESS: address</pre>
         </div>
-
-        <h3>MySQL / MariaDB</h3>
+        <p>Or with the CLI:</p>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>ephemeralServices — MySQL</span>
+            <span>Shell</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre>ephemeralServices:
-  - name: mysql
-    image: mysql:8.4
-    port: 3306
-    generatedSecrets: ["root_password"]
-    env:
-      - name: MYSQL_ROOT_PASSWORD
-        value: "{{.GeneratedSecret.root_password}}"
-      - name: MYSQL_DATABASE
-        value: "app"
-    resources:
-      requests: { cpu: 100m, memory: 256Mi }
-      limits:   { cpu: 1000m, memory: 512Mi }
-    injectEnv:
-      MYSQL_URL: "mysql://root:{{.GeneratedSecret.root_password}}@{{.ServiceHost}}:3306/app"</pre>
+          <pre>klados up pr-42 -n staging --swap api=ghcr.io/org/api:pr-42 \
+  --resource ledger=StatefulSet/ledger,data=snapshot,env.LEDGER_ADDRESS=address</pre>
         </div>
-
-        <h3>OpenSearch</h3>
-        <div class="terminal">
-          <div class="terminal-bar">
-            <span>ephemeralServices — OpenSearch</span>
-            <button class="copy-btn" type="button">Copy</button>
-          </div>
-          <pre>ephemeralServices:
-  - name: opensearch
-    image: opensearchproject/opensearch:2.18.0
-    port: 9200
-    readinessPath: /_cluster/health
-    env:
-      - name: discovery.type
-        value: "single-node"
-      - name: DISABLE_SECURITY_PLUGIN
-        value: "true"
-      - name: OPENSEARCH_JAVA_OPTS
-        value: "-Xms256m -Xmx256m"
-    resources:
-      requests: { cpu: 100m, memory: 512Mi }
-      limits:   { cpu: 1000m, memory: 768Mi }
-    injectEnv:
-      OPENSEARCH_URL: "{{.ServiceURL}}"</pre>
-        </div>
-      </section>
-
-      <section id="placeholders" class="docs-section">
-        <h2>Template placeholder reference</h2>
+        <p>Klados copies the workload, all Services that select its pods, and its volumes under new names, for example <code>ledger-pr-42</code>. In the pod's variables, arguments, ConfigMaps, and Secrets it replaces the old Service and pod names with the new ones. The members of a cluster therefore find each other, and not the baseline. With <code>kind: Deployment</code> it copies a Deployment in the same way.</p>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Placeholder</th>
-                <th>Available in</th>
-                <th>Resolved value</th>
+                <th>Param</th>
+                <th>Default</th>
+                <th>Meaning</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><code>{{.PreviewName}}</code>, <code>{{.BaseNamespace}}</code>, <code>{{.PreviewSecretName}}</code></td>
-                <td>All overrides &amp; ephemeralServices</td>
-                <td>Preview name, baseline namespace, and shared <code>prev-&lt;name&gt;-secrets</code> Secret name</td>
+                <td><code>replicas</code></td>
+                <td>Same as the original</td>
+                <td>Number of pods. A clustered tool may need its configuration to agree.</td>
               </tr>
               <tr>
-                <td><code>{{.ServiceHost}}</code>, <code>{{.ServiceURL}}</code>, <code>{{.ServicePort}}</code></td>
-                <td><code>ephemeralServices</code></td>
-                <td>Ephemeral Service host, <code>http://&lt;host&gt;:&lt;port&gt;</code>, and port</td>
+                <td><code>egress</code></td>
+                <td><code>preview</code></td>
+                <td><code>preview</code> lets the copy connect only to DNS and to pods of the same preview, so a name that Klados didn't recognize can't lead it to the baseline. <code>any</code> removes this limit.</td>
               </tr>
               <tr>
-                <td><code>{{.AuthSecretName}}</code>, <code>{{.GeneratedSecret.&lt;KEY&gt;}}</code></td>
-                <td><code>ephemeralServices</code></td>
-                <td>Protected auth Secret name and persisted 32-char random hex token</td>
+                <td><code>snapshotClass</code></td>
+                <td>The default of the cluster</td>
+                <td>The <code>VolumeSnapshotClass</code> for <code>data: snapshot</code></td>
               </tr>
               <tr>
-                <td><code>{{.PostgresURL}}</code>, <code>{{.PostgresHost}}</code>, <code>{{.PostgresPort}}</code>, <code>{{.PostgresDatabase}}</code>, <code>{{.PostgresUser}}</code>, <code>{{.PostgresPassword}}</code></td>
-                <td><code>ephemeralServices</code>, <code>configMapOverrides</code>, <code>secretOverrides</code></td>
-                <td>Primary provisioned preview PostgreSQL connection fields</td>
+                <td><code>isDatabase</code></td>
+                <td><code>false</code></td>
+                <td>Set to <code>true</code> if this is the database that migration Jobs of a Helm chart write to</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The outputs are <code>host</code>, <code>port</code>, <code>address</code> (<code>host:port</code>), and <code>port-&lt;name&gt;</code> for each named port. There are no default variables, so set <code>env</code>. Passwords stay those of the original, because they are part of its data. If your services already get the address of the original through their configuration, <code>routing.rewriteServiceUrls: true</code> points them to the copy.</p>
+        <p><strong><code>data: snapshot</code></strong> needs a CSI driver that supports <code>VolumeSnapshot</code>. Klados takes a snapshot of each volume, and starts the pods when the new volumes are ready. The snapshots of several pods aren't taken at the same instant, so check that your tool can recover from that.</p>
+        <p>Klados refuses to copy a workload with the annotation <code>klados.io/cloneable: "false"</code>, or one whose <code>ServiceProfile</code> has <code>cloneable: false</code>. Use this for systems that must not run twice on the same data.</p>
+      </section>
+
+      <section id="volume-isolation-modes-volumeoverrides" class="docs-section">
+        <h2>Volume isolation modes (<code>volumeOverrides</code>)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mode</th>
+                <th>Behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>ephemeralPVC</code></td>
+                <td>Pre-creates a per-preview PVC (optionally shared across multiple services in the same preview via <code>pvc.sharedName</code>) and exposes <code>KLADOS_PVC_&lt;VOL&gt;=&lt;pvcName&gt;</code> to <code>preProvision</code> / <code>postTeardown</code> hooks.</td>
               </tr>
               <tr>
-                <td><code>{{.RedisURL}}</code></td>
-                <td><code>ephemeralServices</code>, <code>configMapOverrides</code>, <code>secretOverrides</code></td>
-                <td>Provisioned preview Redis connection URL</td>
+                <td><code>emptyDir</code></td>
+                <td>Replaces the baseline volume with an isolated pod-local <code>emptyDir</code>.</td>
               </tr>
               <tr>
-                <td><code>{{.EphemeralService.&lt;NAME&gt;.Host}}</code>, <code>.URL</code>, <code>.AuthSecretName</code>, <code>.Secret.&lt;KEY&gt;</code></td>
-                <td><code>configMapOverrides</code>, <code>secretOverrides</code>, <code>externalSecrets</code></td>
-                <td>Host, URL, auth Secret name, and generated secrets of ephemeral service <code>&lt;NAME&gt;</code></td>
+                <td><code>subPath</code></td>
+                <td>Prefixes container <code>volumeMounts[].subPath</code> with <code>&lt;subPathPrefix&gt;/&lt;previewName&gt;</code> (or <code>&lt;previewName&gt;</code>) on a shared volume.</td>
               </tr>
               <tr>
-                <td><code>{{.HookOutput.&lt;KEY&gt;}}</code></td>
-                <td><code>configMapOverrides</code>, <code>secretOverrides</code>, <code>externalSecrets</code></td>
-                <td>Dynamic key/value output written to <code>$KLADOS_OUTPUT_FILE</code> by a <code>preProvision</code> hook</td>
+                <td><code>configMap</code> / <code>secret</code></td>
+                <td>Replaces the volume with a specified <code>ConfigMap</code> or <code>Secret</code>.</td>
+              </tr>
+              <tr>
+                <td><code>replace</code></td>
+                <td>Supplies a full pod-scoped <code>corev1.VolumeSource</code> replacement (<code>hostPath</code> and node-level mounts are unconditionally rejected for callers).</td>
               </tr>
             </tbody>
           </table>
@@ -310,9 +274,10 @@ spec:
 
     <aside class="docs-toc" aria-label="On this page">
       <div class="docs-toc-title">On this page</div>
-      <a class="docs-toc-link active" href="#statefulset-cloning">StatefulSet cloning</a>
-      <a class="docs-toc-link" href="#blueprints">Ephemeral blueprints</a>
-      <a class="docs-toc-link" href="#placeholders">Template placeholders</a>
+      <a class="docs-toc-link active" href="#overview">Overview</a>
+      <a class="docs-toc-link" href="#clone-a-statefulset-as-a-service">Clone a StatefulSet as a service</a>
+      <a class="docs-toc-link" href="#copy-a-statefulset-as-a-resource">Copy a StatefulSet as a resource</a>
+      <a class="docs-toc-link" href="#volume-isolation-modes-volumeoverrides">Volume isolation modes (volumeOverrides)</a>
     </aside>
   </div>
 

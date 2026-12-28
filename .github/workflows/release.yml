@@ -351,7 +351,7 @@ jobs:
       - name: Generate SHA256 checksums
         run: |
           set -euo pipefail
-          (cd dist && sha256sum klados_*.tar.gz klados_*.zip install.yaml klados-*.tgz > checksums.txt)
+          (cd dist && sha256sum klados_*.tar.gz klados_*.zip install.yaml classes.yaml klados-*.tgz > checksums.txt)
           cat dist/checksums.txt
 
       - name: Publish GitHub Release
@@ -374,6 +374,7 @@ jobs:
             ### Kubernetes Operator (single manifest)
             ```bash
             kubectl apply -f https://github.com/${{ github.repository }}/releases/download/${{ needs.prepare.outputs.tag }}/install.yaml
+            kubectl apply -f https://github.com/${{ github.repository }}/releases/download/${{ needs.prepare.outputs.tag }}/classes.yaml
             ```
 
             ### Helm (OCI)
@@ -393,5 +394,6 @@ jobs:
             dist/klados_*.tar.gz
             dist/klados_*.zip
             dist/install.yaml
+            dist/classes.yaml
             dist/klados-*.tgz
             dist/checksums.txt

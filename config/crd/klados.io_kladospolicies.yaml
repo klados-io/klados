@@ -46,21 +46,18 @@ spec:
                 maxTtl:
                   type: string
                   pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
-                allowedPostgresModes:
+                allowedResources:
                   type: array
+                  description: ResourceClass names, or kinds or objects to copy (StatefulSet, StatefulSet/kafka), that previews may use.
                   items:
                     type: string
-                    enum: [pg18-reflink, snapshot-clone, ephemeral-schema, shared]
+                blockCustomResources:
+                  type: boolean
+                  default: false
                 blockCustomHooks:
                   type: boolean
                   default: false
                 blockCustomVolumeOverrides:
-                  type: boolean
-                  default: false
-                blockCustomEphemeralServices:
-                  type: boolean
-                  default: false
-                blockCustomExternalSecrets:
                   type: boolean
                   default: false
                 blockCallerSecretRefs:

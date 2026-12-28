@@ -232,7 +232,7 @@ func TestManifestHooksOnlyReachPreviewData(t *testing.T) {
 		t.Fatal("a chart Job must not run when the preview has no data of its own")
 	}
 	if err := isolateManifestHooks("s", map[string]string{"REDIS_URL": "redis://prev"}, []map[string]string{{"REDIS_URL": "REDIS_URL"}}, false, hooks()); err == nil {
-		t.Fatal("a chart Job must not run when only Redis is provisioned and Postgres is not isolated")
+		t.Fatal("a chart Job must not run when the preview has a cache but no database of its own")
 	}
 	if err := isolateManifestHooks("s", data, []map[string]string{global}, false, hooks()); err == nil {
 		t.Fatal("a chart Job must not run against a shared database")
@@ -290,8 +290,8 @@ func TestInspectPodIssuePrefersFatalAcrossContainersAndOOMRestarts(t *testing.T)
 	}
 }
 
-// A sleeping preview stops its Redis pod too, and starts it again for its cleanup hooks.
-func TestDatastoresSleepAndWakeForCleanup(t *testing.T) {
+// A sleeping preview stops the resources of classes that set sleep too, and starts them again for its cleanup hooks.
+func TestResourcesSleepAndWakeForCleanup(t *testing.T) {
 	ctx := context.Background()
 	f := newHookFixture(t)
 	now := time.Now()
@@ -299,15 +299,21 @@ func TestDatastoresSleepAndWakeForCleanup(t *testing.T) {
 	p := f.preview()
 	p.Spec.IdleSleepAfter = "1h"
 	p.Spec.TTL = "100h"
-	p.Spec.Redis = &previewv1alpha1.RedisSpec{Mode: previewv1alpha1.RedisModeEphemeral, SleepWhenIdle: true}
+	// Not a database that Klados knows by name: any class that sets sleep must stop.
+	class := shippedClass(t, "vault")
+	class.Spec.Sleep = true
+	if err := f.c.Create(ctx, class); err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.Resources = []previewv1alpha1.ResourceSpec{{Name: "store", Class: "vault"}}
 	if err := f.c.Update(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	redisReplicas := func() int32 {
+	storeReplicas := func() int32 {
 		t.Helper()
 		deploys := &appsv1.DeploymentList{}
-		if err := f.c.List(ctx, deploys, client.MatchingLabels{"klados.io/component": "redis"}); err != nil || len(deploys.Items) != 1 {
-			t.Fatalf("%d redis Deployments, err %v", len(deploys.Items), err)
+		if err := f.c.List(ctx, deploys, client.MatchingLabels{LabelResource: "store"}); err != nil || len(deploys.Items) != 1 {
+			t.Fatalf("%d Deployments, err %v", len(deploys.Items), err)
 		}
 		return *deploys.Items[0].Spec.Replicas
 	}
@@ -336,22 +342,22 @@ func TestDatastoresSleepAndWakeForCleanup(t *testing.T) {
 
 	now = now.Add(2 * time.Hour)
 	f.reconcile()
-	if !f.preview().Status.Sleeping || redisReplicas() != 1 {
-		t.Fatal("the workloads must stop before Redis does")
+	if !f.preview().Status.Sleeping || storeReplicas() != 1 {
+		t.Fatal("the workloads must stop before the resource does")
 	}
 	f.reconcile()
 	setAllAvailable()
 	f.reconcile()
-	if redisReplicas() != 0 || !f.preview().Status.Sleeping {
-		t.Fatalf("Redis has %d replicas, sleeping=%v", redisReplicas(), f.preview().Status.Sleeping)
+	if storeReplicas() != 0 || !f.preview().Status.Sleeping {
+		t.Fatalf("the resource has %d replicas, sleeping=%v", storeReplicas(), f.preview().Status.Sleeping)
 	}
 
 	f.ran = nil
 	f.r.Now = time.Now // the fake client stamps deletions with the real time
 	f.delete()
 	f.settle()
-	if len(f.ran) != 0 || redisReplicas() != 1 {
-		t.Fatalf("cleanup must wait for Redis: hooks ran %v, %d replicas", f.ran, redisReplicas())
+	if len(f.ran) != 0 || storeReplicas() != 1 {
+		t.Fatalf("cleanup must wait for the resource: hooks ran %v, %d replicas", f.ran, storeReplicas())
 	}
 	setAllAvailable()
 	f.reconcile()
@@ -360,6 +366,6 @@ func TestDatastoresSleepAndWakeForCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(jobs.Items, func(j batchv1.Job) bool { return j.Status.Succeeded == 0 }) {
-		t.Fatal("the cleanup hook did not start once Redis was up")
+		t.Fatal("the cleanup hook did not start once the resource was up")
 	}
 }

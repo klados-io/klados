@@ -9,8 +9,6 @@ env:
   TARGET_SERVICE: api-service
   HTTP_ROUTE: api-service-route
   BASE_DOMAIN: staging.example.com
-  PG_CLUSTER: staging-pg
-  REDIS_SERVICE: staging-redis
 
 jobs:
   deploy-preview:
@@ -51,9 +49,8 @@ jobs:
             --image "${IMAGE}" \
             --http-route "${HTTP_ROUTE}" \
             --base-domain "${BASE_DOMAIN}" \
-            --pg-cluster "${PG_CLUSTER}" \
-            --pg-mode pg18-reflink \
-            --redis-service "${REDIS_SERVICE}" \
+            --resource db=postgres \
+            --resource cache=redis \
             --ttl 24h \
             --wait \
             --json)
@@ -61,16 +58,14 @@ jobs:
           echo "url=$(echo "${OUTPUT}" | jq -r '.previewUrl')" >> "$GITHUB_OUTPUT"
           echo "header=$(echo "${OUTPUT}" | jq -r '.routingHeader')" >> "$GITHUB_OUTPUT"
           echo "curl=$(echo "${OUTPUT}" | jq -r '.curlExample')" >> "$GITHUB_OUTPUT"
-          echo "pg=$(echo "${OUTPUT}" | jq -r '.postgresDatabase')" >> "$GITHUB_OUTPUT"
-          echo "redis=$(echo "${OUTPUT}" | jq -r '.redisDbIndex')" >> "$GITHUB_OUTPUT"
+          echo "resources=$(echo "${OUTPUT}" | jq -r '[.resources[]? | "`\(.name)` (\(.type))"] | join(", ")')" >> "$GITHUB_OUTPUT"
 
       - name: Comment Preview Info on PR
         uses: actions/github-script@v7
         env:
           PREVIEW_URL: ${{ steps.preview.outputs.url }}
           PREVIEW_HEADER: ${{ steps.preview.outputs.header }}
-          PREVIEW_PG: ${{ steps.preview.outputs.pg }}
-          PREVIEW_REDIS: ${{ steps.preview.outputs.redis }}
+          PREVIEW_RESOURCES: ${{ steps.preview.outputs.resources }}
           PREVIEW_CURL: ${{ steps.preview.outputs.curl }}
         with:
           script: |
@@ -78,8 +73,7 @@ jobs:
               `### Preview Environment Ready (\`pr-${context.issue.number}\`)`,
               `- **URL:** ${process.env.PREVIEW_URL}`,
               `- **Routing Header:** \`${process.env.PREVIEW_HEADER}\``,
-              `- **Postgres DB:** \`${process.env.PREVIEW_PG}\``,
-              `- **Redis DB Index:** \`${process.env.PREVIEW_REDIS}\``,
+              `- **Resources:** ${process.env.PREVIEW_RESOURCES}`,
               ``,
               '```bash',
               `${process.env.PREVIEW_CURL}`,

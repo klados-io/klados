@@ -26,7 +26,6 @@ import (
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 	"github.com/klados-io/klados/internal/controller"
 	"github.com/klados-io/klados/internal/poddefaults"
-	"github.com/klados-io/klados/internal/redis"
 	"github.com/klados-io/klados/internal/version"
 )
 
@@ -61,11 +60,7 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		helperPullSecrets       string
 		helperNodeSelector      string
 		helperTolerationsJSON   string
-		postgresImage           string
-		redisImage              string
 		tunnelImage             string
-		helperPostgresUID       int64
-		helperRedisUID          int64
 		allowDevMode            bool
 		blockDevSyncMode        bool
 		blockDevFileExport      bool
@@ -79,7 +74,7 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	fs.StringVar(&watchNamespace, "watch-namespace", "", "Optional single namespace to watch (defaults to all namespaces).")
 
 	// Security & quota policy flags (S1, S2, W9).
-	fs.StringVar(&allowedImageRegistries, "allowed-image-registries", "", "Comma-separated image registry prefixes allowed for preview workloads, DB/Redis helpers, and hooks (required by default unless --require-image-allowlist=false or a KladosPolicy/KladosClusterPolicy sets one).")
+	fs.StringVar(&allowedImageRegistries, "allowed-image-registries", "", "Comma-separated image registry prefixes allowed for preview workloads, resource params, and hooks (required by default unless --require-image-allowlist=false or a KladosPolicy/KladosClusterPolicy sets one).")
 	fs.BoolVar(&requireImageAllowlist, "require-image-allowlist", true, "Fail closed and reject PreviewEnvironments unless allowed image registries are configured via --allowed-image-registries, KladosClusterPolicy, or KladosPolicy (default true - S1).")
 	fs.StringVar(&allowedServices, "allowed-services", "", "Comma-separated allowlist of service names (or ns/service) permitted to be cloned (empty = allow all).")
 	fs.StringVar(&deniedServices, "denied-services", "", "Comma-separated denylist of service names (or ns/service) that must never be cloned.")
@@ -92,14 +87,10 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	fs.StringVar(&redactDevEnvKeys, "redact-dev-env-keys", "", "Comma-separated env var glob patterns stripped by klados-tunnel before exporting env vars to developer laptops.")
 
 	// Helper pod defaults for tainted nodes and air-gapped registries (M9, M13).
-	fs.StringVar(&helperPullSecrets, "helper-image-pull-secrets", "", "Comma-separated imagePullSecret names applied to helper pods (SQL jobs, ephemeral Redis, hooks).")
+	fs.StringVar(&helperPullSecrets, "helper-image-pull-secrets", "", "Comma-separated imagePullSecret names applied to helper pods (resources and hooks).")
 	fs.StringVar(&helperNodeSelector, "helper-node-selector", "", "Comma-separated key=value nodeSelector pairs applied to helper pods.")
 	fs.StringVar(&helperTolerationsJSON, "helper-tolerations", "", "JSON array of Kubernetes Toleration objects applied to helper pods.")
-	fs.StringVar(&postgresImage, "postgres-image", "", "Default container image for Postgres SQL helper jobs (overrides KLADOS_POSTGRES_IMAGE).")
-	fs.StringVar(&redisImage, "redis-image", "", "Default container image for ephemeral Redis pods (overrides KLADOS_REDIS_IMAGE).")
 	fs.StringVar(&tunnelImage, "tunnel-image", "", "Container image for klados-tunnel local dev stub pods and sync sidecars (overrides KLADOS_TUNNEL_IMAGE).")
-	fs.Int64Var(&helperPostgresUID, "helper-postgres-uid", 0, "Optional non-root UID/GID override for Postgres helper pods (0 = auto-detect: 70 Alpine, 26 CloudNativePG, 999 Debian).")
-	fs.Int64Var(&helperRedisUID, "helper-redis-uid", 0, "Optional non-root UID/GID override for ephemeral Redis pods (0 = default 999).")
 
 	// Production JSON logging by default (M11); developers can pass --zap-devel=true locally.
 	opts := zap.Options{Development: false}
@@ -124,15 +115,7 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		ImagePullSecrets: poddefaults.ParsePullSecrets(helperPullSecrets),
 		NodeSelector:     nodeSel,
 		Tolerations:      tolerations,
-		PostgresImage:    postgresImage,
-		RedisImage:       redisImage,
 		TunnelImage:      tunnelImage,
-	}
-	if helperPostgresUID > 0 {
-		defaultsCfg.PostgresUID = &helperPostgresUID
-	}
-	if helperRedisUID > 0 {
-		defaultsCfg.RedisUID = &helperRedisUID
 	}
 
 	policyCfg := &controller.PolicyConfig{
@@ -192,13 +175,12 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	}
 
 	reconciler := &controller.PreviewEnvironmentReconciler{
-		Client:         mgr.GetClient(),
-		APIReader:      mgr.GetAPIReader(),
-		Scheme:         mgr.GetScheme(),
-		Recorder:       mgr.GetEventRecorderFor("klados-controller"),
-		RedisAllocator: redis.NewAllocator(),
-		Policy:         policyCfg,
-		PodDefaults:    defaultsCfg,
+		Client:      mgr.GetClient(),
+		APIReader:   mgr.GetAPIReader(),
+		Scheme:      mgr.GetScheme(),
+		Recorder:    mgr.GetEventRecorderFor("klados-controller"),
+		Policy:      policyCfg,
+		PodDefaults: defaultsCfg,
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "PreviewEnvironment")

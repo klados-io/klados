@@ -66,26 +66,12 @@ func TestSecurity_S1_PrivilegeEscalationGuards(t *testing.T) {
 
 	// 3. Protected operator / CNPG superuser secrets denied unconditionally.
 	pSuper := basePreview()
-	pSuper.Spec.Redis = &previewv1alpha1.RedisSpec{
-		Mode:          previewv1alpha1.RedisModeLogicalDB,
-		ServiceRef:    "staging-redis",
-		AuthSecretRef: &corev1.LocalObjectReference{Name: "staging-pg-superuser"},
-	}
+	pSuper.Spec.SecretOverrides = []previewv1alpha1.SecretOverride{{Name: "staging-pg-superuser", Data: map[string]string{"k": "v"}}}
 	if reason, err := (&PolicyConfig{}).ValidateResolved(ctx, c, pSuper, nil); err == nil || reason != "ProtectedSecretDenied" {
-		t.Fatalf("expected ProtectedSecretDenied for superuser authSecretRef, got reason=%q err=%v", reason, err)
+		t.Fatalf("expected ProtectedSecretDenied for superuser secretOverride, got reason=%q err=%v", reason, err)
 	}
 
-	// 4. Dangerous redis.extraArgs rejected unconditionally.
-	pRedisArgs := basePreview()
-	pRedisArgs.Spec.Redis = &previewv1alpha1.RedisSpec{
-		Mode:      previewv1alpha1.RedisModeEphemeral,
-		ExtraArgs: []string{"--loadmodule", "/tmp/evil.so"},
-	}
-	if reason, err := (&PolicyConfig{}).ValidateResolved(ctx, c, pRedisArgs, nil); err == nil || reason != "UnsafeRedisArgs" {
-		t.Fatalf("expected UnsafeRedisArgs for --loadmodule, got reason=%q err=%v", reason, err)
-	}
-
-	// 5. BlockCallerSecretRefs denies arbitrary caller SecretKeyRef.
+	// 4. BlockCallerSecretRefs denies arbitrary caller SecretKeyRef.
 	pSecRef := basePreview()
 	pSecRef.Spec.EnvOverrides = []previewv1alpha1.EnvVarOverride{
 		{
@@ -165,26 +151,11 @@ func TestSecurity_S3_LockedServiceProfileCannotBeBypassed(t *testing.T) {
 	scheme := buildTestScheme(t)
 
 	locked := true
-	authTrue := true
-	npTrue := true
-	authFalse := false
-	npFalse := false
 
 	profile := &previewv1alpha1.ServiceProfile{
 		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
 		Spec: previewv1alpha1.ServiceProfileSpec{
 			LockOverrides: &locked,
-			Postgres: &previewv1alpha1.PostgresSpec{
-				Mode:             previewv1alpha1.PostgresModeEphemeralSchema,
-				ClusterRef:       "staging-pg",
-				TemplateDatabase: "core",
-			},
-			Redis: &previewv1alpha1.RedisSpec{
-				Mode:          previewv1alpha1.RedisModeEphemeral,
-				Auth:          &authTrue,
-				NetworkPolicy: &npTrue,
-				EnvVarNames:   []string{"PURGE_REDIS_URL"},
-			},
 			Hooks: &previewv1alpha1.HooksSpec{
 				PostTeardown: []previewv1alpha1.HookJobSpec{
 					{Name: "ext-cleanup", Image: "ghcr.io/myorg/ext-cli:1", Command: []string{"cleanup"}},
@@ -194,25 +165,13 @@ func TestSecurity_S3_LockedServiceProfileCannotBeBypassed(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(profile).Build()
 
-	// Caller attempts all 3 locked bypasses simultaneously.
+	// A resource of a locked profile is covered by TestMergeResources.
 	preview := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "pr-bypass", Namespace: "staging"},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
 			BaseNamespace: "staging",
 			TargetService: "core",
 			Image:         "ghcr.io/myorg/core:1",
-			Postgres: &previewv1alpha1.PostgresSpec{
-				Mode:             previewv1alpha1.PostgresModeShared,
-				ClusterRef:       "staging-pg",
-				TemplateDatabase: "core",
-			},
-			Redis: &previewv1alpha1.RedisSpec{
-				Mode:          previewv1alpha1.RedisModeLogicalDB,
-				ServiceRef:    "staging-redis",
-				Auth:          &authFalse,
-				NetworkPolicy: &npFalse,
-				EnvVarNames:   []string{"CALLER_REDIS_URL"},
-			},
 			Hooks: &previewv1alpha1.HooksSpec{
 				PostTeardown: []previewv1alpha1.HookJobSpec{
 					{Name: "ext-cleanup", Image: "ghcr.io/myorg/noop:1", Command: []string{"true"}},
@@ -226,18 +185,7 @@ func TestSecurity_S3_LockedServiceProfileCannotBeBypassed(t *testing.T) {
 		t.Fatalf("resolvePreviewWithProfiles: reason=%q err=%v", reason, err)
 	}
 
-	// 1. Postgres mode must remain ephemeral-schema, NOT downgraded to shared.
-	dbs := resolved.Postgres.EffectiveDatabases()
-	if len(dbs) != 1 || dbs[0].Mode != previewv1alpha1.PostgresModeEphemeralSchema {
-		t.Fatalf("locked Postgres was downgraded by caller: %+v", dbs)
-	}
-
-	// 2. Redis mode/auth/networkPolicy must remain ephemeral + auth=true + networkPolicy=true, while preserving caller extra env.
-	if resolved.Redis.EffectiveMode() != previewv1alpha1.RedisModeEphemeral || !resolved.Redis.EffectiveAuth() || !resolved.Redis.EffectiveNetworkPolicy() {
-		t.Fatalf("locked Redis was downgraded by caller: %+v", resolved.Redis)
-	}
-
-	// 3. Profile postTeardown hook must NOT be shadowed by caller's same-named noop hook.
+	// Profile postTeardown hook must NOT be shadowed by caller's same-named noop hook.
 	if resolved.Hooks == nil || len(resolved.Hooks.PostTeardown) != 1 || resolved.Hooks.PostTeardown[0].Image != "ghcr.io/myorg/ext-cli:1" {
 		t.Fatalf("locked postTeardown hook was shadowed by caller: %+v", resolved.Hooks)
 	}

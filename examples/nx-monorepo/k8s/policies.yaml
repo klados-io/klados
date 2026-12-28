@@ -6,11 +6,9 @@ metadata:
 spec:
   allowedImageRegistries:
     - "klados-nx/"
-    - "postgres"
-    - "redis"
     - "alpine"
-  allowedPostgresModes:
-    - ephemeral-schema
-    - pg18-reflink
+  allowedResources:
+    - postgres
+    - redis
   maxTtl: "24h"
   maxPreviewsPerNamespace: 5

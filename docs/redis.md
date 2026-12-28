@@ -1,60 +1,55 @@
 # Redis isolation
 
-Klados provisions an isolated Redis sandbox for each `PreviewEnvironment` custom resource so all swapped services in a multi-service preview share the same Redis instance without affecting the baseline environment or other previews.
+Each preview can have a Redis of its own, which all its services share. Redis is a [resource](resources.md) like any other. There are two classes:
 
-Configure Redis isolation in `spec.redis`.
+| Class | What a preview gets | BullMQ, Streams, Pub/Sub |
+| --- | --- | --- |
+| `redis` (recommended) | A Redis pod | All work |
+| `redis-shared-db` | A numbered database on a Redis that you run | Pub/Sub reaches all databases of the server, so previews can receive each other's messages |
 
-> [!NOTE]
-> **Redis Cluster limitation:** Neither mode supports Redis Cluster topology, and `logical-db` relies on numbered databases (`SELECT N`), which Redis Cluster doesn't support. If your baseline environment runs Redis Cluster, use `mode: ephemeral` (the default) for an isolated standalone Redis instance per preview; cluster-specific commands and hash-slot behavior aren't exercised in previews.
-
----
-
-## `ephemeral` mode (default)
-
-Because Redis Pub/Sub is server-global across logical database indexes (`SELECT N`), `ephemeral` is the default and recommended mode for BullMQ, Redis Streams, and Redis Pub/Sub:
-
-```yaml
-spec:
-  redis:
-    mode: ephemeral
-    image: redis:7-alpine        # optional
-    port: 6379                   # optional
-    envVarName: REDIS_URL        # primary environment variable
-    envVarNames:                 # optional additional environment variables
-      - JOBS_REDIS_URL
-    auth: true                   # default true: random per-preview --requirepass
-    networkPolicy: true          # default true: restrict ingress to this preview's pods
-    maxMemory: "192mb"           # optional
-    maxMemoryPolicy: noeviction  # default noeviction (safe for BullMQ/queues; set allkeys-lru for pure caches)
-    sleepWhenIdle: false         # default false: set true to stop Redis while the preview sleeps
-```
-
-In `ephemeral` mode, Klados performs three actions:
-
-- Reconciles a lightweight single-replica `Deployment`, a `ClusterIP` `Service` (`redis-prev-<name>`, 256 MiB default memory limit), a per-preview password `Secret` (`redis-prev-<name>-auth`), and an isolating `NetworkPolicy`.
-- Injects `redis://:<password>@redis-prev-<name>:6379/0` into all configured Redis environment variables across preview workloads and init containers.
-- Deletes all ephemeral Redis resources on teardown, avoiding Pub/Sub leakage, the 63-database limit, and `FLUSHDB` calls.
-
-Redis keeps running while the preview sleeps (`idleSleepAfter`). With `sleepWhenIdle: true` it stops too, and everything in it is lost, such as sessions and queued jobs.
+Both set `REDIS_URL` and work with clients for a single Redis. If your baseline runs Redis Cluster, previews don't exercise its commands and hash slots.
 
 ---
 
-## `logical-db` mode (shared standalone Redis)
-
-Allocates an exclusive logical database index (`1` through `maxDbIndex`, reserving `0` for baseline) on a shared standalone Redis instance using optimistic locking on `ConfigMap/klados-redis-leases`. Supports `authSecretRef` (`passwordKey` and optional `usernameKey`) and `tls: true` (`rediss://`).
+## A Redis per preview: `redis`
 
 ```yaml
-spec:
-  redis:
-    mode: logical-db
-    serviceRef: staging-redis
-    port: 6379
-    maxDbIndex: 63
-    tls: true
-    authSecretRef:
-      name: staging-redis-auth
-      passwordKey: password
-    envVarName: REDIS_URL
+resources:
+  - name: cache
+    class: redis
+    env:                           # optional; default REDIS_URL: url
+      REDIS_URL: url
+      JOBS_REDIS_URL: url
+    params:
+      maxmemory: 64mb              # default 192mb
+      maxmemoryPolicy: allkeys-lru # default noeviction, which never drops the jobs of a queue
 ```
 
-On teardown, Klados runs `AUTH` (when configured), `SELECT <idx>`, and `FLUSHDB` over TCP or TLS RESP and releases the lease. If the shared Redis instance remains unreachable past the teardown timeout (default `2m`), Klados emits a `RedisFlushSkipped` warning event recording the unflushed database index and releases the lease so deletion completes cleanly.
+Klados runs one pod with a random password and a `NetworkPolicy` that lets only the preview connect. Other params are `image` (default `redis:7-alpine`) and `memory`, the memory limit of the pod (default `256Mi`). Keep `memory` above `maxmemory`.
+
+Redis keeps its data in memory only. It therefore keeps running while the preview sleeps.
+
+The outputs are `url`, `host`, `port`, and `password`.
+
+---
+
+## A database on a shared Redis: `redis-shared-db`
+
+This class needs no pod per preview. Each preview gets one of the databases 1 to 15 of a Redis that you run. The params that name the server are locked, so they belong in a `ServiceProfile`:
+
+```yaml
+resources: # in a ServiceProfile
+  - name: cache
+    class: redis-shared-db
+    params:
+      host: staging-redis
+      secret: staging-redis-auth   # leave it out when Redis has no password
+      secretKey: password          # default
+```
+
+Redis itself keeps the list of databases in use, in the key `klados:databases` of database 0. Klados empties a database before a preview gets it and when the preview is deleted. If Redis can't be reached then, the preview is deleted anyway, and its database stays reserved until you remove it from the list with `HDEL klados:databases <number>`.
+
+> [!WARNING]
+> A Redis that loses its data on restart loses the list too, and could then give one database to two previews. Use the class `redis` for such a server.
+
+For more than 15 databases, TLS, or a Redis user name, copy the class under another name and change its two Jobs.

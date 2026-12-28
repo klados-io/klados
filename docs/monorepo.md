@@ -10,7 +10,7 @@ Klados is built for multi-service monorepos: detect which apps a pull request ac
 
 1. **Detect changed apps:** Use your monorepo tool's dependency graph (such as Nx `--affected`) or CI path filters (such as `dorny/paths-filter`) to find which deployable apps are impacted by the PR or MR.
 2. **Build only changed images:** Build and push Docker images only for those affected services, tagged with the PR/MR identifier and commit SHA.
-3. **Pass repeatable `--swap` flags:** Run one `klados up` command passing `--swap <app>=<image>` for every affected service. All swapped services share the preview's PostgreSQL branch, ephemeral Redis, and routing context.
+3. **Pass repeatable `--swap` flags:** Run one `klados up` command passing `--swap <app>=<image>` for every affected service. All swapped services share the preview's resources, such as its database and Redis, and its routing context.
 4. **Leave everything else on baseline:** Unchanged services are never cloned or rebuilt.
 
 ---

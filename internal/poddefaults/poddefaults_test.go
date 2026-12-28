@@ -33,40 +33,6 @@ func TestApplyAndHelpers(t *testing.T) {
 		t.Fatalf("unexpected tolerations: %+v", spec.Tolerations)
 	}
 
-	// EffectivePostgresImage env fallbacks
-	t.Setenv("KLADOS_POSTGRES_IMAGE", "pg:env1")
-	if got := nilCfg.EffectivePostgresImage("fb"); got != "pg:env1" {
-		t.Fatalf("got %q want pg:env1", got)
-	}
-	t.Setenv("KLADOS_POSTGRES_IMAGE", "")
-	t.Setenv("PREVIEW_OP_POSTGRES_IMAGE", "pg:legacy")
-	if got := nilCfg.EffectivePostgresImage("fb"); got != "pg:legacy" {
-		t.Fatalf("got %q want pg:legacy", got)
-	}
-	t.Setenv("PREVIEW_OP_POSTGRES_IMAGE", "")
-	if got := nilCfg.EffectivePostgresImage("fb"); got != "fb" {
-		t.Fatalf("got %q want fb", got)
-	}
-	if got := (&Config{PostgresImage: "pg:cfg"}).EffectivePostgresImage("fb"); got != "pg:cfg" {
-		t.Fatalf("got %q want pg:cfg", got)
-	}
-
-	// EffectiveRedisImage env & spec fallbacks
-	if got := (&Config{RedisImage: "r:cfg"}).EffectiveRedisImage("r:spec", "r:fb"); got != "r:spec" {
-		t.Fatalf("got %q want r:spec", got)
-	}
-	if got := (&Config{RedisImage: "r:cfg"}).EffectiveRedisImage("", "r:fb"); got != "r:cfg" {
-		t.Fatalf("got %q want r:cfg", got)
-	}
-	t.Setenv("KLADOS_REDIS_IMAGE", "r:env")
-	if got := nilCfg.EffectiveRedisImage("", "r:fb"); got != "r:env" {
-		t.Fatalf("got %q want r:env", got)
-	}
-	t.Setenv("KLADOS_REDIS_IMAGE", "")
-	if got := nilCfg.EffectiveRedisImage("", "r:fb"); got != "r:fb" {
-		t.Fatalf("got %q want r:fb", got)
-	}
-
 	// ParsePullSecrets
 	if got := ParsePullSecrets(" a , , b "); len(got) != 2 || got[0].Name != "a" || got[1].Name != "b" {
 		t.Fatalf("unexpected ParsePullSecrets: %+v", got)

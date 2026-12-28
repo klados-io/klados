@@ -233,86 +233,6 @@ func TestGap_L10_SecondPushWithCrashingNewPodDoesNotStayReady(t *testing.T) {
 	}
 }
 
-// TestGap_L7_DisablingOrSwitchingPostgresTearsDownOldDB verifies L7:
-// removing Postgres or switching modes cleans up previously provisioned Postgres resources.
-func TestGap_L7_DisablingOrSwitchingPostgresTearsDownOldDB(t *testing.T) {
-	ctx := context.Background()
-	scheme := buildTestScheme(t)
-	replicas := int32(1)
-
-	baseDeploy := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "staging"},
-		Spec: appsv1.DeploymentSpec{
-			Replicas: &replicas,
-			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}},
-				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "ghcr.io/myorg/api:staging"}}},
-			},
-		},
-	}
-	enabled := true
-	preview := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "pr-pg-switch", Namespace: "staging", Generation: 1},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: "staging",
-			TargetService: "api",
-			Image:         "ghcr.io/myorg/api:1",
-			Postgres: &previewv1alpha1.PostgresSpec{
-				Enabled:  &enabled,
-				Mode:     previewv1alpha1.PostgresModeEphemeralSchema,
-				CopyMode: previewv1alpha1.PostgresCopyModeEmpty,
-			},
-		},
-	}
-
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}, &batchv1.Job{}).
-		WithObjects(baseDeploy, preview).
-		Build()
-	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "pr-pg-switch"}}
-
-	_, _ = r.Reconcile(ctx, req) // finalizer
-	_, _ = r.Reconcile(ctx, req) // creates pg-ephem-pr-pg-switch
-
-	pgDep := &appsv1.Deployment{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "pg-ephem-pr-pg-switch"}, pgDep); err != nil {
-		t.Fatalf("expected ephemeral postgres deployment created: %v", err)
-	}
-	pgDep.Status.AvailableReplicas = 1
-	_ = c.Status().Update(ctx, pgDep)
-	_, _ = r.Reconcile(ctx, req) // creates init job
-
-	initJob := &batchv1.Job{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-pg-init-pr-pg-switch"}, initJob); err != nil {
-		t.Fatalf("expected init job: %v", err)
-	}
-	initJob.Status.Succeeded = 1
-	_ = c.Status().Update(ctx, initJob)
-	_, _ = r.Reconcile(ctx, req) // PostgresDatabases status recorded with Mode=ephemeral-schema
-
-	got := &previewv1alpha1.PreviewEnvironment{}
-	_ = c.Get(ctx, req.NamespacedName, got)
-	if len(got.Status.PostgresDatabases) != 1 || got.Status.PostgresDatabases[0].Mode != previewv1alpha1.PostgresModeEphemeralSchema {
-		t.Fatalf("expected Status.PostgresDatabases mode recorded, got %+v", got.Status.PostgresDatabases)
-	}
-
-	// Now disable Postgres -> ephemeral Postgres Deployment must be torn down (L7)!
-	disabled := false
-	got.Spec.Postgres.Enabled = &disabled
-	got.Generation = 2
-	_ = c.Update(ctx, got)
-	if _, err := r.Reconcile(ctx, req); err != nil {
-		t.Fatalf("reconcile disable postgres: %v", err)
-	}
-
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "pg-ephem-pr-pg-switch"}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("CRITICAL (L7): expected ephemeral Postgres Deployment deleted after disabling Postgres, err=%v", err)
-	}
-}
-
 // TestGap_X3_X4_OnceHookPersistencePreCreatedPVCAndConfigMapHookOutputs verifies X3 & X4:
 // - ephemeralPVC is created BEFORE preProvision hooks run and exposed via KLADOS_PVC_<VOL>
 // - {{.HookOutput.<KEY>}} is rendered into configMapOverrides
@@ -471,33 +391,7 @@ func TestGap_S1_S6_S7_R8_SecurityAndExtraHTTPRoutes(t *testing.T) {
 		t.Fatalf("expected ImageAllowlistRequired (S1), got reason=%q err=%v", reason, err)
 	}
 
-	// S6: Image allowlist also checks spec.redis.image and spec.postgres.image.
 	polAllow := &PolicyConfig{AllowedImageRegistries: []string{"ghcr.io/myorg/"}}
-	en := true
-	pBadRedis := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "p-redis", Namespace: "staging"},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: "staging",
-			TargetService: "web",
-			Image:         "ghcr.io/myorg/web:1",
-			Redis:         &previewv1alpha1.RedisSpec{Enabled: &en, Mode: previewv1alpha1.RedisModeEphemeral, Image: "evil.io/redis:latest"},
-		},
-	}
-	if reason, err := polAllow.ValidateResolved(ctx, c1, pBadRedis, nil); err == nil || reason != "ImageNotAllowed" {
-		t.Fatalf("expected ImageNotAllowed for evil redis.image (S6), got reason=%q err=%v", reason, err)
-	}
-	pBadPG := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "p-pg", Namespace: "staging"},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: "staging",
-			TargetService: "web",
-			Image:         "ghcr.io/myorg/web:1",
-			Postgres:      &previewv1alpha1.PostgresSpec{Enabled: &en, Mode: previewv1alpha1.PostgresModeEphemeralSchema, Image: "evil.io/pg:18"},
-		},
-	}
-	if reason, err := polAllow.ValidateResolved(ctx, c1, pBadPG, nil); err == nil || reason != "ImageNotAllowed" {
-		t.Fatalf("expected ImageNotAllowed for evil postgres.image (S6), got reason=%q err=%v", reason, err)
-	}
 
 	// S7 + R8: Locked ServiceProfile env overrides beat services[].containers[].envOverrides,
 	// AND extraHttpRouteRefs mounts an unswapped baseline /api route onto the preview subdomain.
@@ -747,48 +641,6 @@ func TestArch_TemplateHashIgnoresAPIServerDefaultsAndPostTeardownKeepsPVCs(t *te
 	}
 }
 
-// TestArch_LockedServiceProfileRejectsCallerDisablingPostgresOrRedis verifies locked ServiceProfile DB/Redis isolation cannot be bypassed.
-func TestArch_LockedServiceProfileRejectsCallerDisablingPostgresOrRedis(t *testing.T) {
-	ctx := context.Background()
-	scheme := buildTestScheme(t)
-	enabled := true
-	disabled := false
-
-	profile := &previewv1alpha1.ServiceProfile{
-		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
-		Spec: previewv1alpha1.ServiceProfileSpec{
-			Workloads: []previewv1alpha1.ServiceProfileWorkload{{TargetService: "core"}},
-			Postgres:  &previewv1alpha1.PostgresSpec{Enabled: &enabled, Mode: previewv1alpha1.PostgresModeEphemeralSchema, CopyMode: previewv1alpha1.PostgresCopyModeEmpty},
-			Redis:     &previewv1alpha1.RedisSpec{Enabled: &enabled, Mode: previewv1alpha1.RedisModeEphemeral},
-		},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(profile).Build()
-
-	pDisablePG := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "p1", Namespace: "staging"},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: "staging",
-			Services:      []previewv1alpha1.ServiceOverride{{ProfileRef: "core", Image: "ghcr.io/myorg/core:1"}},
-			Postgres:      &previewv1alpha1.PostgresSpec{Enabled: &disabled},
-		},
-	}
-	if _, reason, err := resolvePreviewWithProfiles(ctx, c, pDisablePG); err == nil || reason != "ProfileOverrideLocked" {
-		t.Fatalf("expected ProfileOverrideLocked when caller disables locked profile Postgres, got reason=%q err=%v", reason, err)
-	}
-
-	pDisableRedis := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "p2", Namespace: "staging"},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: "staging",
-			Services:      []previewv1alpha1.ServiceOverride{{ProfileRef: "core", Image: "ghcr.io/myorg/core:1"}},
-			Redis:         &previewv1alpha1.RedisSpec{Enabled: &disabled},
-		},
-	}
-	if _, reason, err := resolvePreviewWithProfiles(ctx, c, pDisableRedis); err == nil || reason != "ProfileOverrideLocked" {
-		t.Fatalf("expected ProfileOverrideLocked when caller disables locked profile Redis, got reason=%q err=%v", reason, err)
-	}
-}
-
 // TestGap_S9_ProfileHooksIgnoreCallerEnvOverridesAndProtectBuiltInVars verifies S9:
 // - Caller preview.Spec.EnvOverrides (e.g. BASH_ENV, PREVIEW_ID, SUBSTRATE_ATESPACE) are NEVER injected into ServiceProfile hooks.
 // - Reserved built-in hook env vars (PREVIEW_ID, BASE_NAMESPACE, KLADOS_PVC_*, etc.) cannot be overwritten or removed on ANY hook.
@@ -908,7 +760,7 @@ func TestGap_S9_ProfileHooksIgnoreCallerEnvOverridesAndProtectBuiltInVars(t *tes
 	}
 
 	// Verify S9 envFrom isolation: caller-hook outputs NEVER enter prev-<preview>-profile-secrets,
-	// and dangerous env var names (BASH_ENV, LD_PRELOAD) are stripped from all hook outputs and blocked on DB/Redis specs.
+	// and dangerous env var names (BASH_ENV, LD_PRELOAD) are stripped from all hook outputs.
 	callerJob.Status.Succeeded = 1
 	_ = c.Status().Update(ctx, callerJob)
 	_ = c.Create(ctx, &corev1.Pod{
@@ -968,20 +820,6 @@ func TestGap_S9_ProfileHooksIgnoreCallerEnvOverridesAndProtectBuiltInVars(t *tes
 		postJob.Spec.Template.Spec.Containers[0].EnvFrom[0].SecretRef.Name != profileHookSecretName(preview.Name) {
 		t.Fatalf("CRITICAL (S9): expected profile postTeardown hook to mount %s, got %+v",
 			profileHookSecretName(preview.Name), postJob.Spec.Template.Spec.Containers[0].EnvFrom)
-	}
-
-	// Verify caller cannot pass dangerous envVarNames via Postgres/Redis specs.
-	pol := &PolicyConfig{}
-	pUnsafeEnv := &previewv1alpha1.PreviewEnvironment{
-		ObjectMeta: metav1.ObjectMeta{Name: "p-unsafe-env", Namespace: "staging"},
-		Spec: previewv1alpha1.PreviewEnvironmentSpec{
-			BaseNamespace: "staging",
-			TargetService: "core",
-			Redis:         &previewv1alpha1.RedisSpec{EnvVarNames: []string{"BASH_ENV"}},
-		},
-	}
-	if reason, err := pol.ValidateResolved(ctx, c, pUnsafeEnv, nil); err == nil || reason != "UnsafeEnvVarName" {
-		t.Fatalf("CRITICAL (S9): expected UnsafeEnvVarName for redis.envVarNames=[BASH_ENV], got reason=%q err=%v", reason, err)
 	}
 }
 
@@ -1180,7 +1018,7 @@ func newHookFixture(t *testing.T) *hookFixture {
 			Services:      []previewv1alpha1.ServiceOverride{{TargetService: "web"}, {TargetService: "core"}},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).
+	c := applyClient(scheme).
 		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &batchv1.Job{}).
 		WithObjects(mkDeploy("core"), mkDeploy("web"), profile, preview).Build()
 	return &hookFixture{

@@ -1,0 +1,61 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: redis-shared-db
+spec:
+  # A database (1 to 15) of a Redis that is already there. Redis itself keeps the list of databases in use,
+  # in the key klados:databases of database 0. A Redis that loses its data on restart loses that list too, and
+  # could then give one database to two previews: use the class redis instead.
+  params:
+    image: {default: "redis:7-alpine"}
+    host: {locked: true, description: Host of the shared Redis.}
+    port: {default: "6379", locked: true}
+    secret: {default: none, locked: true, description: Secret with the password of the shared Redis. Leave it out when there is none.}
+    secretKey: {default: password, locked: true}
+  networkPolicy: false
+  create:
+    image: "{{.Param.image}}"
+    env: &env
+      - {name: REDIS_HOST, value: "{{.Param.host}}"}
+      - {name: REDIS_PORT, value: "{{.Param.port}}"}
+      - {name: OWNER, value: "{{.BaseNamespace}}/{{.Name}}"}
+      - name: REDISCLI_AUTH
+        valueFrom: {secretKeyRef: {name: "{{.Param.secret}}", key: "{{.Param.secretKey}}", optional: true}}
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+        redis() { redis-cli -e -h "$REDIS_HOST" -p "$REDIS_PORT" "$@"; }
+        db=$(redis EVAL '
+          local owners = redis.call("HGETALL", KEYS[1])
+          for i = 1, #owners, 2 do if owners[i + 1] == ARGV[1] then return owners[i] end end
+          for db = 1, 15 do if redis.call("HSETNX", KEYS[1], db, ARGV[1]) == 1 then return db end end
+          return redis.error_reply("all 15 databases are in use")
+        ' 1 klados:databases "$OWNER")
+        redis -n "$db" FLUSHDB
+        password=$(printf %s "${REDISCLI_AUTH:-}" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g')
+        printf 'DB=%s\nURL=redis://%s%s:%s/%s\n' "$db" "${password:+:$password@}" "$REDIS_HOST" "$REDIS_PORT" "$db" > "$KLADOS_OUTPUT_FILE"
+  delete:
+    image: "{{.Param.image}}"
+    env: *env
+    continueOnFailure: true # do not block the deletion of previews when Redis is gone
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+        redis() { redis-cli -e -h "$REDIS_HOST" -p "$REDIS_PORT" "$@"; }
+        db=$(redis EVAL '
+          local owners = redis.call("HGETALL", KEYS[1])
+          for i = 1, #owners, 2 do if owners[i + 1] == ARGV[1] then return owners[i] end end
+          return ""
+        ' 1 klados:databases "$OWNER")
+        [ -n "$db" ] || exit 0
+        redis -n "$db" FLUSHDB
+        redis HDEL klados:databases "$db"
+  outputs:
+    url: "{{.JobOutput.URL}}"
+    host: "{{.Param.host}}"
+    port: "{{.Param.port}}"
+    db: "{{.JobOutput.DB}}"
+  env:
+    REDIS_URL: url

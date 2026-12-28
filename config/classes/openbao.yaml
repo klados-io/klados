@@ -1,0 +1,61 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: openbao
+spec:
+  # OpenBao in dev mode for one preview, unsealed and with a KV store at secret/. It keeps its data in memory
+  # only, so it does not stop while the preview sleeps. To fill it, copy this class and add a create Job.
+  params:
+    image: {default: "openbao/openbao:2.2.0"}
+    memory: {default: 256Mi, description: Memory limit of the pod.}
+  secrets:
+    - name: token
+  allowedNamespaces: [external-secrets] # so that the External Secrets Operator can read from it
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: http, port: 8200}
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 100, runAsGroup: 100, fsGroup: 100}
+            containers:
+              - name: openbao
+                image: "{{.Param.image}}"
+                command: ["bao", "server", "-dev", "-dev-no-store-token", "-dev-listen-address=0.0.0.0:8200"]
+                env:
+                  - name: BAO_DEV_ROOT_TOKEN_ID
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: token}}
+                ports:
+                  - {name: http, containerPort: 8200}
+                readinessProbe:
+                  httpGet: {path: /v1/sys/health, port: 8200}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 50m, memory: 64Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+  outputs:
+    url: "http://{{.Host}}:8200"
+    token: "{{.Secret.token}}"
+  env:
+    BAO_ADDR: url
+    BAO_TOKEN: token
+    VAULT_ADDR: url
+    VAULT_TOKEN: token

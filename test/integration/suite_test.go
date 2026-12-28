@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -32,11 +33,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+	"sigs.k8s.io/yaml"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 	"github.com/klados-io/klados/internal/controller"
 	"github.com/klados-io/klados/internal/poddefaults"
-	"github.com/klados-io/klados/internal/redis"
 )
 
 var (
@@ -94,6 +95,12 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
+	if err := installResourceClasses(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to install the resource classes: %v\n", err)
+		_ = testEnv.Stop()
+		os.Exit(1)
+	}
+
 	mgr, err := ctrl.NewManager(testCfg, ctrl.Options{
 		Scheme:                 testScheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
@@ -122,15 +129,12 @@ func TestMain(m *testing.M) {
 		ImagePullSecrets: poddefaults.ParsePullSecrets("ghcr-pull-secret, internal-reg"),
 		NodeSelector:     nodeSel,
 		Tolerations:      tols,
-		PostgresImage:    "postgres:18-alpine",
-		RedisImage:       "redis:7-alpine",
 	}
 
 	reconciler = &controller.PreviewEnvironmentReconciler{
-		Client:         mgr.GetClient(),
-		Scheme:         mgr.GetScheme(),
-		Recorder:       mgr.GetEventRecorderFor("klados-integration-controller"),
-		RedisAllocator: redis.NewAllocator(),
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
+		Recorder: mgr.GetEventRecorderFor("klados-integration-controller"),
 		Policy: &controller.PolicyConfig{
 			DeniedServices: controller.ParseCSVList("kube-system/coredns"),
 		},
@@ -176,6 +180,32 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "warning: stopping envtest: %v\n", err)
 	}
 	os.Exit(code)
+}
+
+// installResourceClasses creates the classes that Klados ships and the examples. The API server refuses unknown fields.
+func installResourceClasses() error {
+	files, err := filepath.Glob(filepath.Join("..", "..", "config", "classes", "*.yaml"))
+	if err != nil {
+		return err
+	}
+	examples, err := filepath.Glob(filepath.Join("..", "..", "examples", "classes", "*.yaml"))
+	if err != nil {
+		return err
+	}
+	for _, file := range append(files, examples...) {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		u := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal(raw, &u.Object); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if err := k8sClient.Create(context.Background(), u, client.FieldValidation(metav1.FieldValidationStrict)); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	return nil
 }
 
 func resolveEnvtestAssets() string {
@@ -265,6 +295,18 @@ func markDeploymentReady(t *testing.T, ns, name string, replicas int32) {
 		d.Status.AvailableReplicas = replicas
 		d.Status.ObservedGeneration = d.Generation
 		return k8sClient.Status().Update(context.Background(), d)
+	})
+}
+
+func markStatefulSetReady(t *testing.T, ns, name string, replicas int32) {
+	t.Helper()
+	eventually(t, 15*time.Second, func() error {
+		s := &appsv1.StatefulSet{}
+		if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, s); err != nil {
+			return err
+		}
+		s.Status = appsv1.StatefulSetStatus{Replicas: replicas, UpdatedReplicas: replicas, ReadyReplicas: replicas, AvailableReplicas: replicas, ObservedGeneration: s.Generation}
+		return k8sClient.Status().Update(context.Background(), s)
 	})
 }
 

@@ -1,0 +1,74 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: mongodb
+spec:
+  # An empty MongoDB for one preview.
+  params:
+    image: {default: "mongo:8.0"}
+    database: {default: app}
+    storage: {default: 2Gi}
+    memory: {default: 1Gi, description: Memory limit of the pod.}
+  secrets:
+    - name: password
+  database: Own
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: mongodb, port: 27017}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999}
+            containers:
+              - name: mongodb
+                image: "{{.Param.image}}"
+                env:
+                  - {name: MONGO_INITDB_ROOT_USERNAME, value: klados}
+                  - name: MONGO_INITDB_ROOT_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: mongodb, containerPort: 27017}
+                readinessProbe:
+                  tcpSocket: {port: 27017}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 100m, memory: 256Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /data/db}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  outputs:
+    url: "mongodb://klados:{{.Secret.password}}@{{.Host}}:27017/{{.Param.database}}?authSource=admin"
+    port: "27017"
+    user: klados
+    password: "{{.Secret.password}}"
+    database: "{{.Param.database}}"
+  env:
+    MONGODB_URL: url

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -29,12 +30,18 @@ routing:
   mode: proxy
   proxyDomain: preview.example.com
   baggage: true
-postgres:
-  cluster: main-pg
-  mode: ephemeral-schema
-  copyMode: schema
-redis:
-  mode: ephemeral
+resources:
+  - name: bus
+    from: {kind: StatefulSet, name: kafka}
+    data: snapshot
+    env: {KAFKA_BROKERS: address}
+  - name: db
+    class: postgres
+    params: {version: "17"}
+    services: [api, web]
+  - name: search
+    class: opensearch
+    services: [web]
 services:
   web:
     dir: apps/web
@@ -120,8 +127,21 @@ services:
 	if spec.Routing == nil || spec.Routing.Mode != previewv1alpha1.RoutingModeProxy || !spec.Routing.UseBaggage {
 		t.Fatalf("unexpected routing spec: %+v", spec.Routing)
 	}
-	if spec.Postgres == nil || spec.Postgres.ClusterRef != "main-pg" || spec.Postgres.Mode != previewv1alpha1.PostgresModeEphemeralSchema {
-		t.Fatalf("unexpected postgres spec: %+v", spec.Postgres)
+	// Without web, which is not part of this session.
+	want := []previewv1alpha1.ResourceSpec{
+		{Name: "bus", From: &previewv1alpha1.ResourceSource{Kind: "StatefulSet", Name: "kafka"}, Data: previewv1alpha1.ResourceDataSnapshot, Env: map[string]string{"KAFKA_BROKERS": "address"}},
+		{Name: "db", Class: "postgres", Params: map[string]string{"version": "17"}, Services: []string{"api"}},
+	}
+	if !reflect.DeepEqual(spec.Resources, want) {
+		t.Fatalf("resources\n got %+v\nwant %+v", spec.Resources, want)
+	}
+
+	// A misspelled key must not leave the services on the shared database.
+	if err := os.WriteFile(cfgPath, []byte("resource: [{name: db, class: postgres}]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadDevConfig(cfgPath); err == nil || !strings.Contains(err.Error(), "resource") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -140,6 +160,7 @@ func TestUpsertDevPreviewIncrementalMergeVsReplace(t *testing.T) {
 					Dev:           &previewv1alpha1.ServiceDevSpec{Enabled: true, Mode: previewv1alpha1.DevModeTunnel},
 				},
 			},
+			Resources: []previewv1alpha1.ResourceSpec{{Name: "db", Class: "postgres", Services: []string{"api"}}, {Name: "bus", Class: "kafka"}},
 		},
 	}
 
@@ -155,6 +176,9 @@ func TestUpsertDevPreviewIncrementalMergeVsReplace(t *testing.T) {
 				Dev:           &previewv1alpha1.ServiceDevSpec{Enabled: true, Mode: previewv1alpha1.DevModeTunnel},
 			},
 		},
+		Resources: []previewv1alpha1.ResourceSpec{
+			{Name: "db", Class: "mysql", Services: []string{"worker"}}, {Name: "bus", Class: "kafka", Services: []string{"worker"}}, {Name: "cache", Class: "redis"},
+		},
 	}
 	updated, err := upsertDevPreview(ctx, c, key, desired, false, 10*time.Second)
 	if err != nil {
@@ -162,6 +186,12 @@ func TestUpsertDevPreviewIncrementalMergeVsReplace(t *testing.T) {
 	}
 	if len(updated.Spec.Services) != 2 || updated.Spec.Services[0].TargetService != "api" || updated.Spec.Services[1].TargetService != "worker" {
 		t.Fatalf("expected merged services [api, worker], got %+v", updated.Spec.Services)
+	}
+
+	// The database that api uses stays as it is; worker only joins it.
+	wantResources := []previewv1alpha1.ResourceSpec{{Name: "db", Class: "postgres", Services: []string{"api", "worker"}}, {Name: "bus", Class: "kafka"}, {Name: "cache", Class: "redis"}}
+	if !reflect.DeepEqual(updated.Spec.Resources, wantResources) {
+		t.Fatalf("merged resources %+v", updated.Spec.Resources)
 	}
 
 	// With replace=true -> replaces spec.services cleanly.
@@ -286,8 +316,8 @@ func TestDevAttachable(t *testing.T) {
 		want  bool
 	}{
 		{"ready", previewv1alpha1.PhaseReady, nil, nil, true},
-		{"only sync unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("PostgresReady", "True"), cond("WorkloadReady", "False")}, true},
-		{"prereq postgres provisioning with stale services", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("PostgresReady", "False")}, false},
+		{"only sync unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("ResourcesReady", "True"), cond("WorkloadReady", "False")}, true},
+		{"resources provisioning with stale services", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("ResourcesReady", "False")}, false},
 		{"prereq hooks running with stale services", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, true), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{cond("HooksReady", "False")}, false},
 		{"postReady hooks running after workloads ready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, true), st("web", tun, true)}, []previewv1alpha1.PreviewCondition{{Type: "HooksReady", Status: "False", Reason: "Running"}, {Type: "Ready", Status: "False", Reason: "HooksRunning"}}, true},
 		{"tunnel unready", previewv1alpha1.PhaseProvisioning, []previewv1alpha1.ServiceStatus{st("api", syn, false), st("web", tun, false)}, nil, false},

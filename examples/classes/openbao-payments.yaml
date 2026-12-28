@@ -1,0 +1,129 @@
+# OpenBao that sets itself up from a config file: KV, a Transit key and a Database engine on the preview's own
+# Postgres. See docs/vault-and-openbao.md.
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: openbao-payments
+spec:
+  params:
+    image: {default: "openbao/openbao:2.4.1"}
+    dbHost: {description: "Usually {{.Resource.db.host}}"}
+    dbName: {default: app}
+    dbUser: {default: klados}
+    dbPassword: {description: "Usually {{.Resource.db.password}}"}
+  secrets:
+    - name: token
+    - name: sealKey
+  allowedNamespaces: [external-secrets] # so that the External Secrets Operator can read from it
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: http, port: 8200}
+    - apiVersion: v1
+      kind: Secret # and not a ConfigMap, because the file holds a password and a token
+      metadata:
+        name: "{{.Name}}-config"
+      stringData:
+        config.hcl: |
+          storage "inmem" {}
+          listener "tcp" {
+            address     = "0.0.0.0:8200"
+            tls_disable = true
+          }
+          disable_mlock = true
+          seal "static" {
+            current_key_id = "preview"
+            current_key    = "env://SEAL_KEY"
+          }
+          initialize "setup" {
+            request "kv" {
+              operation = "update"
+              path      = "sys/mounts/secret"
+              data      = { type = "kv", options = { version = "2" } }
+            }
+            request "transit" {
+              operation = "update"
+              path      = "sys/mounts/transit"
+              data      = { type = "transit" }
+            }
+            request "transit-key" {
+              operation = "update"
+              path      = "transit/keys/payments-pii"
+              data      = { type = "aes256-gcm96" }
+            }
+            request "database" {
+              operation = "update"
+              path      = "sys/mounts/database"
+              data      = { type = "database" }
+            }
+            request "database-config" {
+              operation = "update"
+              path      = "database/config/postgres"
+              data = {
+                plugin_name       = "postgresql-database-plugin"
+                allowed_roles     = ["app-rw"]
+                connection_url    = "postgresql://{{username}}:{{password}}@{{.Param.dbHost}}:5432/{{.Param.dbName}}?sslmode=disable"
+                username          = "{{.Param.dbUser}}"
+                password          = "{{.Param.dbPassword}}"
+              }
+            }
+            request "database-role" {
+              operation = "update"
+              path      = "database/roles/app-rw"
+              data = {
+                db_name             = "postgres"
+                creation_statements = ["CREATE ROLE \"{{name}}\" LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}'; GRANT {{.Param.dbUser}} TO \"{{name}}\";"]
+                default_ttl         = "1h"
+              }
+            }
+            request "token" {
+              operation = "update"
+              path      = "auth/token/create"
+              data      = { id = "{{.Secret.token}}", policies = ["root"], no_parent = true }
+            }
+          }
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 100, runAsGroup: 1000, fsGroup: 1000}
+            containers:
+              - name: openbao
+                image: "{{.Param.image}}"
+                command: ["bao", "server", "-config=/config/config.hcl"]
+                env:
+                  - name: SEAL_KEY
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: sealKey}}
+                ports:
+                  - {name: http, containerPort: 8200}
+                readinessProbe:
+                  httpGet: {path: /v1/sys/health, port: 8200}
+                volumeMounts:
+                  - {name: config, mountPath: /config, readOnly: true}
+            volumes:
+              - name: config
+                secret:
+                  secretName: "{{.Name}}-config"
+  outputs:
+    url: "http://{{.Host}}:8200"
+    token: "{{.Secret.token}}"
+  env:
+    BAO_ADDR: url
+    BAO_TOKEN: token
+    VAULT_ADDR: url
+    VAULT_TOKEN: token

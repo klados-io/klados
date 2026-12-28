@@ -1,0 +1,183 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: resourceclasses.klados.io
+spec:
+  group: klados.io
+  names:
+    kind: ResourceClass
+    listKind: ResourceClassList
+    plural: resourceclasses
+    singular: resourceclass
+  scope: Cluster
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Database
+          type: string
+          jsonPath: .spec.database
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                params:
+                  type: object
+                  description: Settings that the class accepts.
+                  additionalProperties:
+                    type: object
+                    properties:
+                      description:
+                        type: string
+                      default:
+                        type: string
+                        description: A param without a default is required.
+                      locked:
+                        type: boolean
+                        description: Only a ServiceProfile may set this param, not a PreviewEnvironment.
+                secrets:
+                  type: array
+                  description: Secret values of the resource; random unless from or certificate is set.
+                  items:
+                    type: object
+                    required: [name]
+                    x-kubernetes-validations:
+                      - rule: "!(has(self.from) && has(self.certificate) && self.certificate)"
+                        message: "set either from or certificate, not both"
+                    properties:
+                      name:
+                        type: string
+                        pattern: '^[A-Za-z0-9_-]+$'
+                      from:
+                        type: object
+                        required: [name, key]
+                        properties:
+                          name:
+                            type: string
+                          key:
+                            type: string
+                      certificate:
+                        type: boolean
+                objects:
+                  type: array
+                  description: Kubernetes objects to create in baseNamespace.
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                create:
+                  description: Job that runs once, when the objects are ready.
+                  type: object
+                  required: [image]
+                  properties:
+                    image:
+                      type: string
+                    command:
+                      type: array
+                      items:
+                        type: string
+                    args:
+                      type: array
+                      items:
+                        type: string
+                    env:
+                      type: array
+                      items:
+                        type: object
+                        required: [name]
+                        properties:
+                          name:
+                            type: string
+                          value:
+                            type: string
+                          valueFrom:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                    envFrom:
+                      type: array
+                      items:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                    serviceAccountName:
+                      type: string
+                    tokenAudience:
+                      type: string
+                    timeoutSeconds:
+                      type: integer
+                      format: int64
+                    backoffLimit:
+                      type: integer
+                      format: int32
+                    continueOnFailure:
+                      type: boolean
+                delete:
+                  description: Job that runs before the objects are deleted.
+                  type: object
+                  required: [image]
+                  properties:
+                    image:
+                      type: string
+                    command:
+                      type: array
+                      items:
+                        type: string
+                    args:
+                      type: array
+                      items:
+                        type: string
+                    env:
+                      type: array
+                      items:
+                        type: object
+                        required: [name]
+                        properties:
+                          name:
+                            type: string
+                          value:
+                            type: string
+                          valueFrom:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                    envFrom:
+                      type: array
+                      items:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                    serviceAccountName:
+                      type: string
+                    tokenAudience:
+                      type: string
+                    timeoutSeconds:
+                      type: integer
+                      format: int64
+                    backoffLimit:
+                      type: integer
+                      format: int32
+                    continueOnFailure:
+                      type: boolean
+                outputs:
+                  type: object
+                  additionalProperties:
+                    type: string
+                env:
+                  type: object
+                  additionalProperties:
+                    type: string
+                database:
+                  type: string
+                  enum: [Own, Shared]
+                sleep:
+                  type: boolean
+                networkPolicy:
+                  type: boolean
+                  default: true
+                allowedNamespaces:
+                  type: array
+                  items:
+                    type: string

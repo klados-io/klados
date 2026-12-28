@@ -1,0 +1,196 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: postgres-copy
+spec:
+  # A Postgres for one preview, filled with pg_dump from another one. It works with any Postgres.
+  params:
+    image: {default: "postgres:18-alpine"}
+    uid: {default: "70", description: "User ID of postgres in the image: 70 for Alpine, 999 for Debian, 26 for CloudNativePG."}
+    database: {default: app}
+    storage: {default: 1Gi}
+    memory: {default: 512Mi, description: Memory limit of the pod.}
+    sslmode: {default: disable, description: "The sslmode in the URL. The server accepts TLS with a self-signed certificate, so require works and verify-full does not."}
+    copy: {default: schema, description: "schema copies the tables and the history of migrations. data copies the rows too."}
+    tables: {default: "", description: "Comma-separated tables to copy, for copy=data. Empty copies all."}
+    migrationTables: {default: "", description: Comma-separated tables with the history of migrations that Klados does not know.}
+    sourceHost: {locked: true, description: Host of the database to copy.}
+    sourceDatabase: {default: app, locked: true}
+    sourceSecret: {locked: true, description: "Secret with the keys username and password for the source. A user that can only read is enough."}
+  secrets:
+    - name: password
+    - name: tls
+      certificate: true
+  database: Own
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: postgres, port: 5432}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: "{{int .Param.uid}}"
+              runAsGroup: "{{int .Param.uid}}"
+              fsGroup: "{{int .Param.uid}}"
+            containers:
+              - name: postgres
+                image: "{{.Param.image}}"
+                args: ["-c", "ssl=on", "-c", "ssl_cert_file=/tls/tls.crt", "-c", "ssl_key_file=/tls/tls.key"]
+                env:
+                  - {name: POSTGRES_USER, value: klados}
+                  - {name: POSTGRES_DB, value: "postgres"}
+                  - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+                  - name: POSTGRES_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: postgres, containerPort: 5432}
+                readinessProbe:
+                  tcpSocket: {port: 5432}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 100m, memory: 128Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /var/lib/postgresql/data}
+                  - {name: tls, mountPath: /tls, readOnly: true}
+            volumes:
+              - name: tls
+                secret:
+                  secretName: "{{.SecretName}}"
+                  defaultMode: 416 # Postgres refuses a key that others can read
+                  items:
+                    - {key: tls.crt, path: tls.crt}
+                    - {key: tls.key, path: tls.key}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  create:
+    image: "{{.Param.image}}"
+    timeoutSeconds: 1800
+    env:
+      - {name: PGHOST, value: "{{.Host}}"}
+      - {name: PGUSER, value: klados}
+      - name: PGPASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+      - {name: DB_NAME, value: "{{.Param.database}}"}
+      - {name: SRC_PGHOST, value: "{{.Param.sourceHost}}"}
+      - {name: SRC_DB_NAME, value: "{{.Param.sourceDatabase}}"}
+      - name: SRC_PGUSER
+        valueFrom: {secretKeyRef: {name: "{{.Param.sourceSecret}}", key: username}}
+      - name: SRC_PGPASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.Param.sourceSecret}}", key: password}}
+      - {name: COPY, value: "{{.Param.copy}}"}
+      - {name: TABLES, value: "{{.Param.tables}}"}
+      - {name: MIGRATION_TABLES, value: "{{.Param.migrationTables}}"}
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+
+        EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v db_name="$DB_NAME" <<'EOSQL'
+        SELECT 1 FROM pg_database WHERE datname = :'db_name';
+        EOSQL
+        )
+        if [ "$EXISTS" = "1" ]; then
+          exit 0
+        fi
+
+        INIT_DB="${DB_NAME}__init"
+        cleanup_init_db() {
+          psql -h "$PGHOST" -U "$PGUSER" -d postgres -v init_db="$INIT_DB" <<'EOSQL' >/dev/null 2>&1 || true
+        DROP DATABASE IF EXISTS :"init_db" WITH (FORCE);
+        EOSQL
+        }
+        trap cleanup_init_db EXIT
+
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -v init_db="$INIT_DB" <<'EOSQL'
+        DROP DATABASE IF EXISTS :"init_db" WITH (FORCE);
+        CREATE DATABASE :"init_db";
+        EOSQL
+
+        if [ "$COPY" = "schema" ]; then
+          PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" \
+            --schema-only --no-owner --no-privileges -f /tmp/schema.sql
+          psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/schema.sql
+
+          # Copy rows of any existing migration history tables so migration tools do not re-run old migrations (P16).
+          MIG_LIST=$(PGPASSWORD="${SRC_PGPASSWORD:-}" psql -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" -tA \
+            -v extra_tables="${MIGRATION_TABLES:-}" <<'EOSQL'
+        SELECT schemaname || '.' || tablename
+        FROM pg_tables
+        WHERE schemaname NOT LIKE 'pg_%' AND schemaname <> 'information_schema'
+          AND (
+            tablename IN (
+              'schema_migrations', 'pgmigrations', '_prisma_migrations', 'knex_migrations', 'knex_migrations_lock',
+              'typeorm_migrations', 'flyway_schema_history', 'alembic_version', 'goose_db_version',
+              '__drizzle_migrations', 'mikro_orm_migrations', 'SequelizeMeta', 'sequelize_meta',
+              'ar_internal_metadata', 'django_migrations', 'databasechangelog', 'databasechangeloglock'
+            )
+            OR (:'extra_tables' <> '' AND (tablename = ANY(string_to_array(:'extra_tables', ',')) OR (schemaname || '.' || tablename) = ANY(string_to_array(:'extra_tables', ','))))
+          );
+        EOSQL
+          )
+          printf '%s\n' "$MIG_LIST" | while IFS= read -r tbl; do
+            [ -n "$tbl" ] || continue
+            PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" \
+              --data-only --no-owner --no-privileges -t "$tbl" -f /tmp/mig.sql
+            psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/mig.sql
+          done
+        elif [ "$COPY" = "data" ]; then
+          if [ -n "${TABLES:-}" ]; then
+            set --
+            OLD_IFS="$IFS"
+            IFS=','
+            for t in $TABLES; do
+              [ -n "$t" ] && set -- "$@" -t "$t"
+            done
+            IFS="$OLD_IFS"
+            PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" \
+              --no-owner --no-privileges "$@" -f /tmp/data.sql
+          else
+            PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" \
+              --no-owner --no-privileges -f /tmp/data.sql
+          fi
+          psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/data.sql
+        fi
+
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+          -v init_db="$INIT_DB" \
+          -v db_name="$DB_NAME" <<'EOSQL'
+        ALTER DATABASE :"init_db" RENAME TO :"db_name";
+        EOSQL
+        trap - EXIT
+  outputs:
+    url: "postgresql://klados:{{.Secret.password}}@{{.Host}}:5432/{{.Param.database}}?sslmode={{.Param.sslmode}}"
+    port: "5432"
+    user: klados
+    password: "{{.Secret.password}}"
+    database: "{{.Param.database}}"
+  env:
+    DATABASE_URL: url

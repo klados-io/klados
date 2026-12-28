@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Vault &amp; OpenBao — Klados Documentation</title>
-  <meta name="description" content="Isolate HashiCorp Vault (OSS and Enterprise), OpenBao, and External Secrets Operator (ESO) per preview environment in Kubernetes with Klados." />
+  <meta name="description" content="A Vault or OpenBao per preview, namespaces on a shared server, and copies of External Secrets Operator stores." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link active" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -95,284 +95,243 @@
       <nav class="docs-breadcrumb" aria-label="Breadcrumb">
         <a href="index.html">Docs</a>
         <span aria-hidden="true">/</span>
-        <a href="stateful-services.html">Stateful services</a>
+        <a href="stateful-services.html">Resources</a>
         <span aria-hidden="true">/</span>
         <span>Vault &amp; OpenBao</span>
       </nav>
 
-      <h1>Vault, OpenBao &amp; External Secrets</h1>
+      <h1>Vault, OpenBao &amp; External Secrets Operator</h1>
       <p class="docs-lead">
-        Isolate <strong>OpenBao</strong>, <strong>HashiCorp Vault OSS</strong>, <strong>Vault Enterprise</strong>, and <strong>External Secrets Operator (ESO)</strong> per preview environment using Klados's composable <code>ephemeralServices</code>, <code>externalSecrets</code>, and <code>secretOverrides</code> primitives—without giving <code>klados-operator</code> Vault admin credentials or rewriting <code>remoteRef</code> keys.
+        Each preview can have secrets of its own, without giving Klados admin rights on your Vault. Pick what fits:
       </p>
 
-      <section id="patterns" class="docs-section">
-        <h2>Choosing an isolation pattern</h2>
+      <section id="overview" class="docs-section">
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Pattern</th>
-                <th>Compatible with</th>
-                <th>Engines &amp; Consumption</th>
-                <th>How it works</th>
+                <th>Your services read secrets</th>
+                <th>Use</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>Ephemeral OpenBao (Self-Init)</strong> <span class="pill pill-green">Recommended</span></td>
-                <td>OpenBao (OSS, MPL-2.0)</td>
-                <td>KV v1/v2, Transit, PKI, Database (wired to preview Postgres) · Direct SDK + ESO</td>
-                <td>Dedicated pod per preview configured declaratively via OpenBao's native <code>initialize</code> HCL block.</td>
+                <td>From Vault or OpenBao with an SDK</td>
+                <td><a href="#a-vault-or-openbao-per-preview">A Vault or OpenBao per preview</a>, or <a href="#a-namespace-per-preview-on-a-shared-server">a namespace per preview</a></td>
               </tr>
               <tr>
-                <td><strong>Ephemeral Vault OSS</strong></td>
-                <td>HashiCorp Vault OSS &amp; Enterprise</td>
-                <td>KV, Transit, PKI, Database · Direct SDK + ESO</td>
-                <td>Dedicated per-preview pod with auto-generated root token + optional platform <code>preProvision</code> seed Job.</td>
+                <td>From Kubernetes Secrets that the External Secrets Operator (ESO) fills</td>
+                <td><a href="#external-secrets-operator">A copy of the SecretStore</a>, usually together with one of the above</td>
               </tr>
               <tr>
-                <td><strong>Shared Namespace</strong></td>
-                <td>OpenBao 2.3+ (OSS) &amp; Vault Enterprise</td>
-                <td>All engines · Direct SDK + ESO</td>
-                <td>Platform hook (with its own least-privilege SA) creates/deletes a child namespace; ESO points preview <code>SecretStore</code> at <code>{{.HookOutput.VAULT_NAMESPACE}}</code>.</td>
-              </tr>
-              <tr>
-                <td><strong><code>secretOverrides</code> only</strong></td>
-                <td>Any secret manager / ESO</td>
-                <td>K8s Secrets (env, volumes)</td>
-                <td>Clones baseline or ESO-synced K8s <code>Secret</code> and overrides keys like <code>DATABASE_URL</code> and <code>REDIS_URL</code>.</td>
+                <td>From Kubernetes Secrets, and only a few keys must differ</td>
+                <td><a href="#change-a-few-keys-secretoverrides"><code>secretOverrides</code></a></td>
               </tr>
             </tbody>
           </table>
         </div>
+        <p>Vaults and copies of stores are <a href="stateful-services.html">resources</a> like databases.</p>
       </section>
 
-      <section id="openbao-ephemeral" class="docs-section">
-        <h2>Pattern 1: Ephemeral OpenBao with Declarative Self-Init + ESO</h2>
-        <p>
-          OpenBao natively supports <strong>Declarative Self-Initialization</strong> (<code>initialize</code> HCL blocks), so a single locked <code>ServiceProfile</code> can bootstrap KV v2, Transit, PKI, and a Database engine wired directly to the preview's branched PostgreSQL instance—with zero custom operator code.
-        </p>
-
-        <div class="callout callout-info">
-          <strong>Automatic secret hygiene:</strong> Whenever any <code>configFiles</code> or <code>env</code> entry references a secret placeholder (<code>{{.GeneratedSecret.*}}</code>, <code>{{.PostgresPassword}}</code>, <code>{{.PostgresURL}}</code>, or <code>{{.RedisURL}}</code>), Klados automatically stores the rendered file in a <code>0400</code> Kubernetes <code>Secret</code> (never a plaintext <code>ConfigMap</code>) and projects env vars via <code>SecretKeyRef</code>.
-        </div>
-
+      <section id="a-vault-or-openbao-per-preview" class="docs-section">
+        <h2>A Vault or OpenBao per preview</h2>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>ServiceProfile — Ephemeral OpenBao (KV + Transit + PKI + Database + ESO)</span>
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>resources:
+  - name: vault
+    class: openbao # or vault</pre>
+        </div>
+        <p>Klados runs one pod in dev mode: unsealed, with a random root token, and with an empty KV version 2 store at <code>secret/</code>. Services get <code>VAULT_ADDR</code> and <code>VAULT_TOKEN</code>, and with <code>openbao</code> also <code>BAO_ADDR</code> and <code>BAO_TOKEN</code>. The data is in memory only, so the pod keeps running while the preview sleeps.</p>
+        <p>Other pods can't connect, except those of the preview and of the namespace <code>external-secrets</code>. If ESO runs in another namespace, copy the class and change <code>allowedNamespaces</code>.</p>
+        <h3 id="fill-it">Fill it</h3>
+        <p>Copy the class under a new name, and add a Job that loads what your services expect. It runs once, before any service or hook starts:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre># In a copy of config/classes/vault.yaml
+spec:
+  create:
+    image: hashicorp/vault:1.18
+    env:
+      - {name: VAULT_ADDR, value: "http://{{.Host}}:8200"}
+      - name: VAULT_TOKEN
+        valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: token}}
+    command: ["sh", "-eu", "-c"]
+    args:
+      - |
+        vault secrets enable transit || true
+        vault write -f transit/keys/payments-pii
+        vault kv put secret/billing stripe_key=sk_test_123</pre>
+        </div>
+        <p>If the data in the memory of the pod is lost, for example when its node restarts, the Job doesn't run again. For that case, use a setup file.</p>
+        <h3 id="let-openbao-set-itself-up">Let OpenBao set itself up</h3>
+        <p>OpenBao can <a href="https://openbao.org/docs/configuration/self-init/">initialize itself</a> from its configuration file on every start, with no Job. <a href="https://github.com/klados-io/klados/blob/main/examples/classes/openbao-payments.yaml">examples/classes/openbao-payments.yaml</a> is a complete class that does this. It has a KV store, a Transit key, and a Database engine that hands out users for the preview's own Postgres:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>HCL</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>initialize "setup" {
+  request "kv" {
+    operation = "update"
+    path      = "sys/mounts/secret"
+    data      = { type = "kv", options = { version = "2" } }
+  }
+  request "transit" {
+    operation = "update"
+    path      = "sys/mounts/transit"
+    data      = { type = "transit" }
+  }
+  request "transit-key" {
+    operation = "update"
+    path      = "transit/keys/payments-pii"
+    data      = { type = "aes256-gcm96" }
+  }
+  request "database" {
+    operation = "update"
+    path      = "sys/mounts/database"
+    data      = { type = "database" }
+  }
+  request "database-config" {
+    operation = "update"
+    path      = "database/config/postgres"
+    data = {
+      plugin_name       = "postgresql-database-plugin"
+      allowed_roles     = ["app-rw"]
+      connection_url    = "postgresql://{{username}}:{{password}}@{{.Param.dbHost}}:5432/{{.Param.dbName}}?sslmode=disable"
+      username          = "{{.Param.dbUser}}"
+      password          = "{{.Param.dbPassword}}"
+    }
+  }
+  request "token" {
+    operation = "update"
+    path      = "auth/token/create"
+    data      = { id = "{{.Secret.token}}", policies = ["root"], no_parent = true }
+  }
+}</pre>
+        </div>
+        <p>The database comes from another resource of the preview. Klados creates it first:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>resources:
+  - name: db
+    class: postgres
+  - name: vault
+    class: openbao-payments
+    params:
+      dbHost: "{{.Resource.db.host}}"
+      dbPassword: "{{.Resource.db.password}}"</pre>
+        </div>
+        <p>The configuration file is in a <code>Secret</code> and not in a <code>ConfigMap</code>, because it holds a password and a token. Klados refuses a class that puts a secret value anywhere else.</p>
+      </section>
+
+      <section id="a-namespace-per-preview-on-a-shared-server" class="docs-section">
+        <h2>A namespace per preview on a shared server</h2>
+        <p>OpenBao 2.3 and later and Vault Enterprise have namespaces. A class with only two Jobs creates one for each preview and deletes it again. The Jobs run with a ServiceAccount of yours, which needs rights on the server. Klados needs none.</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: vault-namespace
+spec:
+  create:
+    image: ghcr.io/myorg/bao-namespace-helper:v1
+    serviceAccountName: vault-namespace-admin
+    # Writes VAULT_NAMESPACE=... and VAULT_TOKEN=... to $KLADOS_OUTPUT_FILE
+  delete:
+    image: ghcr.io/myorg/bao-namespace-helper:v1
+    serviceAccountName: vault-namespace-admin
+    args: ["delete"]
+  outputs:
+    url: https://vault.example.com
+    namespace: "{{.JobOutput.VAULT_NAMESPACE}}"
+    token: "{{.JobOutput.VAULT_TOKEN}}"
+  env:
+    VAULT_ADDR: url
+    VAULT_NAMESPACE: namespace
+    VAULT_TOKEN: token</pre>
+        </div>
+      </section>
+
+      <section id="external-secrets-operator" class="docs-section">
+        <h2>External Secrets Operator</h2>
+        <p>Copy the store that your ExternalSecrets use, and point the copy at the Vault of the preview:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
           <pre>apiVersion: klados.io/v1alpha1
 kind: ServiceProfile
 metadata:
-  name: payments-api
+  name: payments
   namespace: staging
 spec:
-  lockOverrides: true
-  postgres:
-    mode: ephemeral-schema
-    clusterRef: staging-pg
-    copyMode: schema
-  ephemeralServices:
-    - name: openbao
-      image: openbao/openbao:2
-      port: 8200
-      readinessPath: /v1/sys/health
-      args: ["server", "-config=/openbao/config/config.hcl"]
-      generatedSecrets: ["root_token"]
-      allowedNamespaces: ["external-secrets"]   # let ESO controller reach this pod
-      configMountPath: /openbao/config
-      configFiles:
-        config.hcl: |
-          storage "inmem" {}
-          listener "tcp" {
-            address     = "0.0.0.0:8200"
-            tls_disable = true
-          }
-          initialize "bootstrap" {
-            request "enable-kv" {
-              operation = "update"
-              path      = "sys/mounts/secret"
-              data      = { type = "kv", options = { version = "2" } }
-            }
-            request "enable-transit" {
-              operation = "update"
-              path      = "sys/mounts/transit"
-              data      = { type = "transit" }
-            }
-            request "create-transit-key" {
-              operation = "update"
-              path      = "transit/keys/payments-pii"
-              data      = { type = "aes256-gcm96" }
-            }
-            request "enable-pki" {
-              operation = "update"
-              path      = "sys/mounts/pki"
-              data      = { type = "pki" }
-            }
-            request "gen-preview-ca" {
-              operation = "update"
-              path      = "pki/root/generate/internal"
-              data      = { common_name = "klados-{{.PreviewName}}.internal", ttl = "72h" }
-            }
-            request "enable-db" {
-              operation = "update"
-              path      = "sys/mounts/database"
-              data      = { type = "database" }
-            }
-            request "config-preview-pg" {
-              operation = "update"
-              path      = "database/config/postgres"
-              data = {
-                plugin_name    = "postgresql-database-plugin"
-                allowed_roles  = ["app-rw"]
-                connection_url = "postgresql://{{username}}:{{password}}@{{.PostgresHost}}:{{.PostgresPort}}/{{.PostgresDatabase}}?sslmode=disable"
-                username       = "{{.PostgresUser}}"
-                password       = "{{.PostgresPassword}}"
-              }
-            }
-            request "create-preview-token" {
-              operation = "update"
-              path      = "auth/token/create"
-              data      = { id = "{{.GeneratedSecret.root_token}}", policies = ["root"], ttl = "24h" }
-            }
-          }
-      injectEnv:
-        VAULT_ADDR: "{{.ServiceURL}}"
-        VAULT_TOKEN: "{{.GeneratedSecret.root_token}}"
-        BAO_ADDR: "{{.ServiceURL}}"
-        BAO_TOKEN: "{{.GeneratedSecret.root_token}}"
-  externalSecrets:
-    autoDiscover: true
-    store:
-      sourceStoreRef: vault-backend
-      sourceStoreKind: ClusterSecretStore       # cloned into a namespaced preview SecretStore
-      vault:
-        server: "{{.EphemeralService.openbao.URL}}"
-        path: secret
-        version: v2
-        tokenSecretName: "{{.EphemeralService.openbao.AuthSecretName}}"
-        tokenSecretKey: root_token</pre>
-        </div>
-      </section>
-
-      <section id="vault-oss" class="docs-section">
-        <h2>Pattern 2: Ephemeral HashiCorp Vault OSS + Seed Hook</h2>
-        <p>
-          HashiCorp Vault OSS does not support namespaces. Rather than faking isolation with brittle path-prefix rewrites, run a dedicated ephemeral Vault pod per preview and optionally seed it via a platform-owned <code>preProvision</code> hook:
-        </p>
-
-        <div class="terminal">
-          <div class="terminal-bar">
-            <span>ServiceProfile — Ephemeral HashiCorp Vault OSS + ESO</span>
-            <button class="copy-btn" type="button">Copy</button>
-          </div>
-          <pre>apiVersion: klados.io/v1alpha1
-kind: ServiceProfile
-metadata:
-  name: billing-api
-  namespace: staging
-spec:
-  lockOverrides: true
-  ephemeralServices:
+  workloads:
+    - targetService: payments
+  resources:
     - name: vault
-      image: hashicorp/vault:1.18
-      port: 8200
-      readinessPath: /v1/sys/health
-      args: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
-      generatedSecrets: ["root_token"]
-      allowedNamespaces: ["external-secrets"]
-      env:
-        - name: VAULT_DEV_ROOT_TOKEN_ID
-          value: "{{.GeneratedSecret.root_token}}"
-      injectEnv:
-        VAULT_ADDR: "{{.ServiceURL}}"
-        VAULT_TOKEN: "{{.GeneratedSecret.root_token}}"
-  hooks:
-    preProvision:
-      # Runs AFTER ephemeral Vault is ready; receives VAULT_ADDR, VAULT_TOKEN, and DATABASE_URL.
-      - name: seed-vault
-        image: ghcr.io/myorg/vault-seeder:v1
-        serviceAccountName: vault-seeder-sa
-  externalSecrets:
-    autoDiscover: true
-    store:
-      vault:
-        server: "{{.EphemeralService.vault.URL}}"
+      class: openbao-payments
+      params:
+        dbHost: "{{.Resource.db.host}}"
+        dbPassword: "{{.Resource.db.password}}"
+    - name: db
+      class: postgres
+    - name: secrets
+      from: {kind: ClusterSecretStore, name: vault-backend}
+      params:
+        server: "{{.Resource.vault.url}}"
         path: secret
         version: v2
-        tokenSecretName: "{{.EphemeralService.vault.AuthSecretName}}"
-        tokenSecretKey: root_token</pre>
+        tokenSecretName: "{{.Resource.vault.secretName}}"
+        tokenSecretKey: token</pre>
         </div>
+        <p>Klados does this:</p>
+        <ol>
+          <li>It creates a <code>SecretStore</code> for the preview from the settings of the original, with your <code>params</code> on top. It is always a namespaced store, even when the original is a <code>ClusterSecretStore</code>, so Klados needs no rights on cluster-wide stores.</li>
+          <li>It finds the ExternalSecrets that use the original store and fill a Secret that the preview's pods read, and copies them. The copies read the same keys (<code>remoteRef</code>) from the new store. To choose them yourself, set <code>externalSecrets: "a,b"</code>.</li>
+          <li>It waits until each copy is <code>Ready</code>, and gives the pods of the preview the new Secrets instead of the old ones.</li>
+        </ol>
+        <p>Without params, the copy uses the same backend as the original, and only the Secrets are separate. The params <code>server</code>, <code>path</code>, <code>version</code>, <code>namespace</code>, <code>tokenSecretName</code>, and <code>tokenSecretKey</code> work with Vault and OpenBao providers. Only a <code>ServiceProfile</code> can set <code>tokenSecretName</code> to an existing Secret. A preview can use the <code>secretName</code> output of its own resources, and must set it to change <code>server</code>, <code>path</code>, or <code>namespace</code>. Only a <code>ServiceProfile</code> can copy a <code>ClusterSecretStore</code> that has <code>conditions</code>.</p>
+        <p>Fill the Vault in its class, not in a <code>preProvision</code> hook: ESO reads it before the hooks run.</p>
+        <p>For the <a href="#a-namespace-per-preview-on-a-shared-server">namespace class</a> above, use <code>namespace: "{{.Resource.vault.namespace}}"</code> and <code>tokenSecretKey: output.VAULT_TOKEN</code>.</p>
       </section>
 
-      <section id="shared-namespace" class="docs-section">
-        <h2>Pattern 3: Shared OpenBao 2.3+ / Vault Enterprise Namespaces</h2>
-        <p>
-          On <strong>OpenBao 2.3+</strong> (open-source namespaces) or <strong>HashiCorp Vault Enterprise</strong>, keep admin credentials out of <code>klados-operator</code> by running a platform-owned hook Job with its own Kubernetes Auth role. Emit <code>VAULT_NAMESPACE</code> and a scoped <code>VAULT_TOKEN</code> to <code>$KLADOS_OUTPUT_FILE</code>, and Klados automatically wires both Direct SDK pods and ESO:
-        </p>
-
+      <section id="change-a-few-keys-secretoverrides" class="docs-section">
+        <h2>Change a few keys: <code>secretOverrides</code></h2>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>ServiceProfile — Shared OpenBao / Vault Enterprise Namespace + ESO</span>
-            <button class="copy-btn" type="button">Copy</button>
-          </div>
-          <pre>apiVersion: klados.io/v1alpha1
-kind: ServiceProfile
-metadata:
-  name: checkout-api
-  namespace: staging
-spec:
-  lockOverrides: true
-  hooks:
-    preProvision:
-      - name: create-vault-namespace
-        image: ghcr.io/myorg/bao-namespace-helper:v1
-        serviceAccountName: vault-namespace-admin
-    postTeardown:
-      - name: delete-vault-namespace
-        image: ghcr.io/myorg/bao-namespace-helper:v1
-        serviceAccountName: vault-namespace-admin
-        args: ["delete"]
-  externalSecrets:
-    autoDiscover: true
-    store:
-      sourceStoreRef: staging-vault
-      vault:
-        namespace: "{{.HookOutput.VAULT_NAMESPACE}}"
-        tokenSecretName: "{{.PreviewSecretName}}"
-        tokenSecretKey: VAULT_TOKEN</pre>
-        </div>
-      </section>
-
-      <section id="eso-and-secret-overrides" class="docs-section">
-        <h2>How ESO cloning and <code>secretOverrides</code> work</h2>
-        <ul>
-          <li><strong>Zero <code>remoteRef</code> string hacks:</strong> Klados auto-detects <code>external-secrets.io/v1</code> (falling back to <code>v1beta1</code>), creates a namespaced preview <code>SecretStore</code>, and clones referenced or <code>autoDiscover</code>ed baseline <code>ExternalSecret</code>s changing only <code>spec.secretStoreRef</code> and <code>spec.target.name</code>. All <code>data</code>, <code>dataFrom</code>, <code>extract</code>, <code>find</code>, <code>rewrite</code>, and <code>template</code> rules remain intact.</li>
-          <li><strong>Automatic pod Secret rewiring:</strong> Once cloned <code>ExternalSecret</code>s report <code>Ready=True</code>, Klados rewires all matching references across <code>volumes[].secret</code>, <code>volumes[].projected.sources[].secret</code>, <code>envFrom[].secretRef</code>, and <code>env[].valueFrom.secretKeyRef</code> on preview containers and init containers.</li>
-          <li><strong>Layering <code>secretOverrides</code>:</strong> If you only need to override a few keys (like <code>DATABASE_URL</code>) in a baseline or ESO-synced Kubernetes <code>Secret</code>, add <code>secretOverrides</code>—it clones the secret, renders placeholders, and rewires pod references cleanly.</li>
-        </ul>
-
-        <div class="terminal">
-          <div class="terminal-bar">
-            <span>Lightweight secretOverrides example</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
           <pre>spec:
   secretOverrides:
     - name: app-secrets
       data:
-        DATABASE_URL: "{{.PostgresURL}}"
-        REDIS_URL: "{{.RedisURL}}"</pre>
+        DATABASE_URL: "{{.Resource.db.url}}"
+        REDIS_URL: "{{.Resource.cache.url}}"</pre>
         </div>
+        <p>Klados copies the Secret <code>app-secrets</code>, changes these keys, and gives the preview's containers and init containers the copy wherever they use the original: in volumes, <code>envFrom</code>, and <code>secretKeyRef</code>. If ESO also fills <code>app-secrets</code> through a copied store, the override applies on top of that Secret.</p>
       </section>
 
-      <section id="guardrails" class="docs-section">
-        <h2>Policy &amp; RBAC guardrails</h2>
+      <section id="policy" class="docs-section">
+        <h2>Policy</h2>
         <ul>
-          <li><strong>Policy enforcement:</strong> Lock blueprints to platform-owned <code>ServiceProfile</code>s with <code>KladosPolicy</code> fields <code>blockCustomEphemeralServices: true</code>, <code>blockCustomExternalSecrets: true</code>, <code>blockCallerSecretRefs: true</code>, and <code>allowedImageRegistries</code>.</li>
-          <li><strong>Protected generated secrets:</strong> Klados automatically blocks untrusted callers from referencing generated ephemeral secrets (<code>eph-prev-*-auth</code> and <code>eph-prev-*-cfg</code>).</li>
-          <li><strong>Namespace-scoped ESO RBAC:</strong> Even when cloning a baseline <code>ClusterSecretStore</code>, Klados only creates namespaced <code>SecretStore</code> objects in <code>baseNamespace</code> (requiring only read-only <code>get/list/watch</code> on <code>clustersecretstores</code>).</li>
+          <li><code>blockCustomResources: true</code> lets only a <code>ServiceProfile</code> add Vaults and copied stores.</li>
+          <li><code>blockCallerSecretRefs: true</code> blocks <code>secretOverrides</code> and references to existing Secrets in previews.</li>
+          <li>Previews can't refer to the Secrets that Klados generates (<code>klados-resource-*</code>), except through the outputs of their own resources.</li>
         </ul>
       </section>
 
@@ -390,12 +349,12 @@ spec:
 
     <aside class="docs-toc" aria-label="On this page">
       <div class="docs-toc-title">On this page</div>
-      <a class="docs-toc-link active" href="#patterns">Choosing a pattern</a>
-      <a class="docs-toc-link" href="#openbao-ephemeral">Ephemeral OpenBao</a>
-      <a class="docs-toc-link" href="#vault-oss">Ephemeral Vault OSS</a>
-      <a class="docs-toc-link" href="#shared-namespace">Shared namespaces</a>
-      <a class="docs-toc-link" href="#eso-and-secret-overrides">ESO &amp; secretOverrides</a>
-      <a class="docs-toc-link" href="#guardrails">Policy &amp; RBAC</a>
+      <a class="docs-toc-link active" href="#overview">Overview</a>
+      <a class="docs-toc-link" href="#a-vault-or-openbao-per-preview">A Vault or OpenBao per preview</a>
+      <a class="docs-toc-link" href="#a-namespace-per-preview-on-a-shared-server">A namespace per preview on a shared server</a>
+      <a class="docs-toc-link" href="#external-secrets-operator">External Secrets Operator</a>
+      <a class="docs-toc-link" href="#change-a-few-keys-secretoverrides">Change a few keys</a>
+      <a class="docs-toc-link" href="#policy">Policy</a>
     </aside>
   </div>
 

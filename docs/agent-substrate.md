@@ -8,7 +8,7 @@ This guide covers routing, isolation, and CI workflows for running previews with
 
 **No.** Keep the **shared Agent Substrate control plane** running and isolate each preview in its own **atespace** (for example, `SUBSTRATE_ATESPACE: "preview-$(PREVIEW_ID)"`).
 
-Because actors and templates live in Substrate's own API and database—not as Kubernetes CRDs—giving each preview a dedicated atespace isolates its actors, templates, shared volumes, and reconciliation loops cleanly without cloning Substrate itself. *(If your app uses fixed, statically named actors in a shared space instead of creating them dynamically per atespace, you can scope actor/template names with `PREVIEW_ID` as an alternative.)*
+Because actors and templates live in Substrate's own API and database—not as Kubernetes CRDs—giving each preview a dedicated atespace isolates its actors, templates, shared volumes, and reconciliation loops cleanly without cloning Substrate itself. Klados needs no special support for this: an atespace is a [resource](resources.md) of the preview, and a small class describes it. *(If your app uses fixed, statically named actors in a shared space instead of creating them dynamically per atespace, you can scope actor/template names with `PREVIEW_ID` as an alternative.)*
 
 ---
 
@@ -86,7 +86,7 @@ When a PR changes **only** the actor runtime image (with zero changes to the cal
 
 ### 1. Hook RBAC and Substrate API authentication
 
-Actors and templates are **not** Kubernetes objects, so hook Jobs do **not** need Kubernetes RBAC for custom Substrate CRDs. Instead, hooks need two things:
+Actors and templates are **not** Kubernetes objects, so Jobs do **not** need Kubernetes RBAC for custom Substrate CRDs. Instead, you need two things:
 
 1. **Kubernetes RBAC to read the preview PVC and its backing PV** (so a `preProvision` hook can resolve the storage `volumeId` behind `KLADOS_PVC_<VOLUME>` for `setup.yaml`):
 
@@ -144,14 +144,38 @@ roleRef:
   name: klados-read-pv-volume-id
 ```
 
-2. **Substrate API authentication for `postTeardown`:**
-   Set `tokenAudience` on the profile hook to the audience Substrate expects. Klados mounts a token for the hook's `serviceAccountName` at `/var/run/secrets/klados/token`. Authorize that ServiceAccount in Substrate.
+2. **A ServiceAccount that can delete atespaces:**
+   The class below deletes the atespace of a preview in a Job. `tokenAudience` is the audience that Substrate expects, and Klados mounts a token for the Job's `serviceAccountName` at `/var/run/secrets/klados/token`. Create that ServiceAccount (`klados-substrate`) in the baseline namespace, and authorize it in Substrate.
 
-   Substrate lets only an owner of an atespace delete what is in it, and the owner is whoever created it: here, the preview's app and not the hook. Make the hook's ServiceAccount an owner too, for example, when the app creates the atespace. Otherwise the cleanup is refused and the preview stays in `Terminating`.
+   Substrate lets only an owner of an atespace delete what is in it, and the owner is whoever created it: here, the preview's app and not the Job. Make the ServiceAccount an owner too, for example, when the app creates the atespace. Otherwise the cleanup is refused and the preview stays in `Terminating`.
 
-### 2. Platform-owned `ServiceProfile`
+### 2. A class for atespaces
 
-Define the isolation blueprint once in `staging`. Setting `lockOverrides: true` prevents preview callers from bypassing atespace isolation, session volume isolation, or teardown hooks:
+[examples/classes/atespace.yaml](../examples/classes/atespace.yaml) gives each preview the name of its atespace in `SUBSTRATE_ATESPACE`, and deletes the atespace with everything in it when the preview is deleted. Replace its image with one that has the client of your Substrate, then apply it once per cluster:
+
+```yaml
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: atespace
+spec:
+  params:
+    image: {default: "registry.example.com/org/substrate-cli:1", locked: true}
+    api: {default: "https://api.ate-system.svc", locked: true}
+  delete:
+    image: "{{.Param.image}}"
+    serviceAccountName: klados-substrate
+    tokenAudience: api.ate-system.svc
+    # env, command, and args: delete the actors, templates, shared volumes, and then the atespace
+  outputs:
+    name: "preview-{{.PreviewName}}"
+  env:
+    SUBSTRATE_ATESPACE: name
+```
+
+### 3. Platform-owned `ServiceProfile`
+
+Define the isolation blueprint once in `staging`. Setting `lockOverrides: true` prevents preview callers from bypassing atespace isolation, session volume isolation, or the cleanup:
 
 > [!IMPORTANT]
 > **`ephemeralPVC` alone is not enough for the session volume:** Mounting an `ephemeralPVC` gives the cloned `api` pod its own PVC, but spawned actors will still mount the baseline storage volume unless `setup.yaml` points `sharedVolumes[].volumeId` at the new PVC's backing volume ID. Klados pre-creates the `ephemeralPVC` before `preProvision` hooks run and passes its name in `KLADOS_PVC_<VOLUME>` so a small lookup hook can output `SESSION_VOLUME_ID` for `configMapOverrides`.
@@ -175,8 +199,6 @@ spec:
       httpRouteRef: staging-route
       meshRouting: true
       envOverrides:
-        - name: SUBSTRATE_ATESPACE
-          value: "preview-$(PREVIEW_ID)"
         # Replace with your app's actual callback URL env var name (placeholder):
         - name: APP_BASE_URL
           value: "http://api-$(PREVIEW_ID).staging.svc.cluster.local:8080"
@@ -214,6 +236,9 @@ spec:
                     external:
                       sharedVolume:
                         name: session-data
+  resources:
+    - name: atespace
+      class: atespace # sets SUBSTRATE_ATESPACE, and deletes the atespace with the preview
   hooks:
     # When api creates its own atespace, shared volumes, and base template at startup from
     # setup.yaml, preProvision does NOT need to create actors or templates—use it to resolve the
@@ -232,32 +257,9 @@ spec:
             VOL_ID=$(kubectl get pv "${PV_NAME}" -o jsonpath='{.spec.csi.volumeHandle}')
             mkdir -p "$(dirname "${KLADOS_OUTPUT_FILE}")"
             echo "SESSION_VOLUME_ID=${VOL_ID}" > "${KLADOS_OUTPUT_FILE}"
-    # Removes preview actors, templates, shared volumes, and the preview atespace via the Substrate API.
-    # Klados persists registered teardown hooks in status.registeredTeardownHooks so this hook still
-    # runs even if api is removed from spec.services before the preview is deleted.
-    postTeardown:
-      - name: substrate-down
-        image: registry.example.com/org/substrate-cli:1
-        serviceAccountName: klados-substrate-hook
-        # Mounts a token with this audience at /var/run/secrets/klados/token:
-        tokenAudience: api.ate-system.svc
-        env:
-          - name: SUBSTRATE_API_URL
-            value: "https://api.ate-system.svc"
-        command: ["sh", "-eu", "-c"]
-        args:
-          - |
-            ATESPACE="preview-${PREVIEW_ID}"
-            TOKEN=$(cat /var/run/secrets/klados/token)
-            # Tear down preview resources inside the atespace in order:
-            #    actors -> templates -> shared volumes -> atespace
-            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-actors --all
-            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-templates --all
-            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-shared-volumes --all
-            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" delete-atespace "${ATESPACE}"
 ```
 
-### 3. Deploy from CI
+### 4. Deploy from CI
 
 **Runtime-only PR** (inherits `api`'s baseline image automatically and pins the PR's actor runtime image by digest):
 
@@ -294,4 +296,4 @@ klados up "pr-${PR_NUMBER}" -n staging \
 - **Services that share the session volume:** If other swapped services mount the same files, set the same `pvc.sharedName` on each service's `ephemeralPVC` override. Otherwise each service gets its own empty volume.
 - **Volume binding mode for `ephemeralPVC`:** If your default `StorageClass` uses `volumeBindingMode: WaitForFirstConsumer`, the pre-created PVC won't bind (and won't have a PV `volumeHandle`) until a pod mounts it. Set `volumeOverrides[].pvc.storageClassName` to an `Immediate`-binding `StorageClass` (or create the storage volume directly in the `preProvision` hook) when reading `volumeId` before workloads start.
 - **Idle scale-to-zero (`idleSleepAfter`):** Only north-south requests through `klados-proxy` wake a sleeping preview. Direct in-cluster ClusterIP callbacks from long-running actor sandboxes bypass `klados-proxy` and fail if `api-<preview>` has scaled to `0`. Set `idleSleepAfter` higher than your longest session, or omit it for previews running async actors.
-- **Teardown safety when services are removed:** Klados records registered `postTeardown` hooks in `status.registeredTeardownHooks`. If `api` is removed from `spec.services` (or the whole preview is deleted), Klados still runs `substrate-down` before deleting the preview's PVCs and secrets.
+- **Cleanup when services are removed:** Klados records the delete Job of the atespace in `status.resources`. If `api` is removed from the preview, or the whole preview is deleted, the Job still runs, even when the class or the profile is gone.

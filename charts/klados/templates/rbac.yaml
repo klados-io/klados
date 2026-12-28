@@ -26,7 +26,7 @@ rules:
     {{- if .Values.watchNamespace }}
     resources: ["serviceprofiles", "kladospolicies"]
     {{- else }}
-    resources: ["serviceprofiles", "kladospolicies", "kladosclusterpolicies"]
+    resources: ["serviceprofiles", "kladospolicies", "kladosclusterpolicies", "resourceclasses"]
     {{- end }}
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
@@ -67,6 +67,9 @@ rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- with .Values.rbac.extraRules }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
 ---
 {{- if .Values.watchNamespace }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -85,7 +88,7 @@ roleRef:
   kind: Role
   name: {{ include "klados.name" . }}-manager
 ---
-# Cluster-scoped read access to KladosClusterPolicy so a watchNamespace-scoped manager can start cleanly (M14).
+# Cluster-scoped read access to KladosClusterPolicy and ResourceClass so a watchNamespace-scoped manager can start cleanly (M14).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -94,7 +97,7 @@ metadata:
     {{- include "klados.labels" . | nindent 4 }}
 rules:
   - apiGroups: ["klados.io"]
-    resources: ["kladosclusterpolicies"]
+    resources: ["kladosclusterpolicies", "resourceclasses"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["external-secrets.io"]
     resources: ["clustersecretstores"]

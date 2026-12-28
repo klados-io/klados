@@ -1,0 +1,1169 @@
+# Klados resource classes. Generated from config/classes/*.yaml
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: kafka
+spec:
+  # Redpanda, which speaks the protocol of Kafka, for one preview. Topics are created on first use.
+  params:
+    image: {default: "redpandadata/redpanda:v24.3.18"}
+    storage: {default: 2Gi}
+    memory: {default: 1Gi, description: Memory limit of the pod.}
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: kafka, port: 9092}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101}
+            containers:
+              - name: kafka
+                image: "{{.Param.image}}"
+                args:
+                  - redpanda
+                  - start
+                  - --mode=dev-container
+                  - --smp=1
+                  - --memory=512M
+                  - --kafka-addr=0.0.0.0:9092
+                  - --advertise-kafka-addr={{.Host}}:9092
+                ports:
+                  - {name: kafka, containerPort: 9092}
+                readinessProbe:
+                  httpGet: {path: /v1/status/ready, port: 9644}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 100m, memory: 512Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /var/lib/redpanda/data}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  outputs:
+    brokers: "{{.Host}}:9092"
+    port: "9092"
+  env:
+    KAFKA_BROKERS: brokers
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: minio
+spec:
+  # S3 storage for one preview. MinIO no longer publishes images, so these come from a maintained fork (pgsty).
+  params:
+    image: {default: "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"}
+    mcImage: {default: "pgsty/mc:RELEASE.2026-12-26T00-00-00Z"}
+    buckets: {default: uploads, description: Comma-separated buckets to create.}
+    storage: {default: 2Gi}
+    memory: {default: 512Mi, description: Memory limit of the pod.}
+  secrets:
+    - name: password
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: s3, port: 9000}
+          - {name: console, port: 9001}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+            containers:
+              - name: minio
+                image: "{{.Param.image}}"
+                args: ["server", "/data", "--console-address", ":9001"]
+                env:
+                  - {name: MINIO_ROOT_USER, value: klados}
+                  - name: MINIO_ROOT_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: s3, containerPort: 9000}
+                  - {name: console, containerPort: 9001}
+                readinessProbe:
+                  httpGet: {path: /minio/health/ready, port: 9000}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 50m, memory: 128Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /data}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  create:
+    image: "{{.Param.mcImage}}"
+    env:
+      - {name: MC_CONFIG_DIR, value: /tmp/mc}
+      - {name: URL, value: "http://{{.Host}}:9000"}
+      - {name: BUCKETS, value: "{{.Param.buckets}}"}
+      - name: PASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+        mc alias set preview "$URL" klados "$PASSWORD"
+        IFS=,
+        for bucket in $BUCKETS; do mc mb --ignore-existing "preview/$bucket"; done
+  outputs:
+    url: "http://{{.Host}}:9000"
+    accessKey: klados
+    secretKey: "{{.Secret.password}}"
+  env:
+    S3_ENDPOINT: url
+    AWS_ACCESS_KEY_ID: accessKey
+    AWS_SECRET_ACCESS_KEY: secretKey
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: mongodb
+spec:
+  # An empty MongoDB for one preview.
+  params:
+    image: {default: "mongo:8.0"}
+    database: {default: app}
+    storage: {default: 2Gi}
+    memory: {default: 1Gi, description: Memory limit of the pod.}
+  secrets:
+    - name: password
+  database: Own
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: mongodb, port: 27017}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999}
+            containers:
+              - name: mongodb
+                image: "{{.Param.image}}"
+                env:
+                  - {name: MONGO_INITDB_ROOT_USERNAME, value: klados}
+                  - name: MONGO_INITDB_ROOT_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: mongodb, containerPort: 27017}
+                readinessProbe:
+                  tcpSocket: {port: 27017}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 100m, memory: 256Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /data/db}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  outputs:
+    url: "mongodb://klados:{{.Secret.password}}@{{.Host}}:27017/{{.Param.database}}?authSource=admin"
+    port: "27017"
+    user: klados
+    password: "{{.Secret.password}}"
+    database: "{{.Param.database}}"
+  env:
+    MONGODB_URL: url
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: mysql
+spec:
+  # An empty MySQL for one preview.
+  params:
+    image: {default: "mysql:8.4"}
+    database: {default: app}
+    storage: {default: 2Gi}
+    memory: {default: 1Gi, description: Memory limit of the pod.}
+  secrets:
+    - name: password
+    - name: rootPassword
+  database: Own
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: mysql, port: 3306}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999}
+            containers:
+              - name: mysql
+                image: "{{.Param.image}}"
+                env:
+                  - {name: MYSQL_DATABASE, value: "{{.Param.database}}"}
+                  - {name: MYSQL_USER, value: klados}
+                  - name: MYSQL_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                  - name: MYSQL_ROOT_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: rootPassword}}
+                ports:
+                  - {name: mysql, containerPort: 3306}
+                readinessProbe:
+                  tcpSocket: {port: 3306}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 100m, memory: 512Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /var/lib/mysql}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  outputs:
+    url: "mysql://klados:{{.Secret.password}}@{{.Host}}:3306/{{.Param.database}}"
+    port: "3306"
+    user: klados
+    password: "{{.Secret.password}}"
+    database: "{{.Param.database}}"
+  env:
+    DATABASE_URL: url
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: openbao
+spec:
+  # OpenBao in dev mode for one preview, unsealed and with a KV store at secret/. It keeps its data in memory
+  # only, so it does not stop while the preview sleeps. To fill it, copy this class and add a create Job.
+  params:
+    image: {default: "openbao/openbao:2.2.0"}
+    memory: {default: 256Mi, description: Memory limit of the pod.}
+  secrets:
+    - name: token
+  allowedNamespaces: [external-secrets] # so that the External Secrets Operator can read from it
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: http, port: 8200}
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 100, runAsGroup: 100, fsGroup: 100}
+            containers:
+              - name: openbao
+                image: "{{.Param.image}}"
+                command: ["bao", "server", "-dev", "-dev-no-store-token", "-dev-listen-address=0.0.0.0:8200"]
+                env:
+                  - name: BAO_DEV_ROOT_TOKEN_ID
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: token}}
+                ports:
+                  - {name: http, containerPort: 8200}
+                readinessProbe:
+                  httpGet: {path: /v1/sys/health, port: 8200}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 50m, memory: 64Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+  outputs:
+    url: "http://{{.Host}}:8200"
+    token: "{{.Secret.token}}"
+  env:
+    BAO_ADDR: url
+    BAO_TOKEN: token
+    VAULT_ADDR: url
+    VAULT_TOKEN: token
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: opensearch
+spec:
+  # OpenSearch with one node and without a password for one preview.
+  params:
+    image: {default: "opensearchproject/opensearch:2.19.1"}
+    heap: {default: 512m, description: Heap of the Java process.}
+    storage: {default: 2Gi}
+    memory: {default: 1536Mi, description: Memory limit of the pod.}
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: http, port: 9200}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+            containers:
+              - name: opensearch
+                image: "{{.Param.image}}"
+                env:
+                  - {name: discovery.type, value: single-node}
+                  - {name: DISABLE_SECURITY_PLUGIN, value: "true"}
+                  - {name: DISABLE_INSTALL_DEMO_CONFIG, value: "true"}
+                  - {name: OPENSEARCH_JAVA_OPTS, value: "-Xms{{.Param.heap}} -Xmx{{.Param.heap}}"}
+                ports:
+                  - {name: http, containerPort: 9200}
+                readinessProbe:
+                  httpGet: {path: "/_cluster/health?local=true", port: 9200}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 200m, memory: 1Gi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /usr/share/opensearch/data}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  outputs:
+    url: "http://{{.Host}}:9200"
+    port: "9200"
+  env:
+    OPENSEARCH_URL: url
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: postgres-branch
+spec:
+  # A copy of a template database on a Postgres that is already there, with a user of its own. On Postgres 18
+  # with file_copy_method = clone and a file system that can share blocks (XFS, ZFS, Btrfs), a copy of any size
+  # takes about a second and no space. It is slower elsewhere, and needs Postgres 15 or later.
+  params:
+    image: {default: "postgres:18-alpine"}
+    host: {locked: true, description: "Host of the Postgres server, for example staging-pg-rw."}
+    adminSecret: {locked: true, description: Secret with the keys username and password of a user that can create databases and users.}
+    template: {default: app, locked: true, description: Database to copy. Nothing may be connected to it.}
+    terminateConnections: {default: "false", locked: true, description: Set to true to disconnect the users of the template first.}
+  secrets:
+    - name: password
+  database: Own
+  create:
+    image: "{{.Param.image}}"
+    env: &env
+      - {name: PGHOST, value: "{{.Param.host}}"}
+      - name: PGUSER
+        valueFrom: {secretKeyRef: {name: "{{.Param.adminSecret}}", key: username}}
+      - name: PGPASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.Param.adminSecret}}", key: password}}
+      - {name: DB_NAME, value: "{{.Name}}"}
+      - {name: ROLE_NAME, value: "{{.Name}}"}
+      - name: ROLE_PASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+      - {name: TEMPLATE_DB, value: "{{.Param.template}}"}
+      - {name: TERMINATE_CONNECTIONS, value: "{{.Param.terminateConnections}}"}
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+
+        COPY_METHOD=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tAc "SHOW file_copy_method;" 2>/dev/null || echo "unknown")
+        echo "file_copy_method=${COPY_METHOD}"
+        if [ "$COPY_METHOD" != "clone" ]; then
+          echo "WARNING: file_copy_method is '${COPY_METHOD}' (not 'clone'); CREATE DATABASE will perform a full file copy instead of CoW reflink." >&2
+        fi
+
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+          -v role_name="$ROLE_NAME" \
+          -v role_pass="$ROLE_PASSWORD" <<'EOSQL'
+        SELECT set_config('klados.role_name', :'role_name', false);
+        DO $body$
+        DECLARE
+          r text := current_setting('klados.role_name');
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+            EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT', r);
+          END IF;
+        END
+        $body$;
+        ALTER ROLE :"role_name" WITH LOGIN PASSWORD :'role_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+        EOSQL
+
+        EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v db_name="$DB_NAME" <<'EOSQL'
+        SELECT 1 FROM pg_database WHERE datname = :'db_name';
+        EOSQL
+        )
+
+        if [ "$EXISTS" != "1" ]; then
+          TPL_EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v template_db="$TEMPLATE_DB" <<'EOSQL'
+        SELECT 1 FROM pg_database WHERE datname = :'template_db';
+        EOSQL
+          )
+          if [ "$TPL_EXISTS" != "1" ]; then
+            echo "ERROR: template database '${TEMPLATE_DB}' does not exist on ${PGHOST}." >&2
+            exit 1
+          fi
+
+          if [ "${TERMINATE_CONNECTIONS:-false}" = "true" ]; then
+            psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -v template_db="$TEMPLATE_DB" <<'EOSQL'
+        SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'template_db' AND pid <> pg_backend_pid();
+        EOSQL
+          else
+            ACTIVE=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v template_db="$TEMPLATE_DB" <<'EOSQL'
+        SELECT count(*) FROM pg_stat_activity WHERE datname = :'template_db' AND pid <> pg_backend_pid();
+        EOSQL
+            )
+            if [ "${ACTIVE:-0}" != "0" ]; then
+              echo "ERROR: template database '${TEMPLATE_DB}' has ${ACTIVE} active connection(s). Use a dedicated idle template database or set the param terminateConnections to true." >&2
+              exit 1
+            fi
+          fi
+
+          psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+            -v db_name="$DB_NAME" \
+            -v template_db="$TEMPLATE_DB" \
+            -v role_name="$ROLE_NAME" <<'EOSQL'
+        CREATE DATABASE :"db_name" WITH TEMPLATE :"template_db" OWNER :"role_name" STRATEGY = FILE_COPY;
+        EOSQL
+        fi
+
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+          -v db_name="$DB_NAME" \
+          -v role_name="$ROLE_NAME" <<'EOSQL'
+        REVOKE ALL ON DATABASE :"db_name" FROM PUBLIC;
+        GRANT ALL PRIVILEGES ON DATABASE :"db_name" TO :"role_name";
+        EOSQL
+
+        psql -h "$PGHOST" -U "$PGUSER" -d "$DB_NAME" -v ON_ERROR_STOP=1 \
+          -v role_name="$ROLE_NAME" <<'EOSQL'
+        SELECT set_config('klados.role_name', :'role_name', false);
+        DO $reassign$
+        DECLARE
+          target_role text := current_setting('klados.role_name');
+          rec record;
+        BEGIN
+          FOR rec IN
+            SELECT nspname FROM pg_namespace
+            WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
+          LOOP
+            EXECUTE format('ALTER SCHEMA %I OWNER TO %I', rec.nspname, target_role);
+            EXECUTE format('GRANT ALL ON SCHEMA %I TO %I', rec.nspname, target_role);
+          END LOOP;
+
+          FOR rec IN
+            SELECT n.nspname, c.relname, c.relkind
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+              AND c.relkind IN ('r','p','v','m','S','f')
+              AND NOT (
+                c.relkind = 'S' AND EXISTS (
+                  SELECT 1
+                  FROM pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass
+                    AND d.objid = c.oid
+                    AND d.refclassid = 'pg_class'::regclass
+                    AND d.deptype IN ('a', 'i')
+                )
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_class'::regclass
+                  AND d.objid = c.oid
+                  AND d.deptype = 'e'
+              )
+          LOOP
+            IF rec.relkind IN ('r','p','f') THEN
+              EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+            ELSIF rec.relkind = 'S' THEN
+              EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+            ELSIF rec.relkind = 'v' THEN
+              EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+            ELSIF rec.relkind = 'm' THEN
+              EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+            END IF;
+          END LOOP;
+
+          FOR rec IN
+            SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid) AS args, p.prokind
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_proc'::regclass
+                  AND d.objid = p.oid
+                  AND d.deptype = 'e'
+              )
+          LOOP
+            IF rec.prokind = 'p' THEN
+              EXECUTE format('ALTER PROCEDURE %I.%I(%s) OWNER TO %I', rec.nspname, rec.proname, rec.args, target_role);
+            ELSE
+              EXECUTE format('ALTER FUNCTION %I.%I(%s) OWNER TO %I', rec.nspname, rec.proname, rec.args, target_role);
+            END IF;
+          END LOOP;
+
+          FOR rec IN
+            SELECT n.nspname, t.typname
+            FROM pg_type t
+            JOIN pg_namespace n ON n.oid = t.typnamespace
+            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+              AND t.typtype IN ('e','d')
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_type'::regclass
+                  AND d.objid = t.oid
+                  AND d.deptype = 'e'
+              )
+          LOOP
+            EXECUTE format('ALTER TYPE %I.%I OWNER TO %I', rec.nspname, rec.typname, target_role);
+          END LOOP;
+        END
+        $reassign$;
+        EOSQL
+  delete:
+    image: "{{.Param.image}}"
+    env: *env
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+          -v db_name="$DB_NAME" \
+          -v role_name="$ROLE_NAME" <<'EOSQL'
+        DROP DATABASE IF EXISTS :"db_name" WITH (FORCE);
+        DROP ROLE IF EXISTS :"role_name";
+        EOSQL
+  outputs:
+    url: "postgresql://{{.Name}}:{{.Secret.password}}@{{.Param.host}}:5432/{{.Name}}"
+    host: "{{.Param.host}}"
+    port: "5432"
+    user: "{{.Name}}"
+    password: "{{.Secret.password}}"
+    database: "{{.Name}}"
+  env:
+    DATABASE_URL: url
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: postgres-copy
+spec:
+  # A Postgres for one preview, filled with pg_dump from another one. It works with any Postgres.
+  params:
+    image: {default: "postgres:18-alpine"}
+    uid: {default: "70", description: "User ID of postgres in the image: 70 for Alpine, 999 for Debian, 26 for CloudNativePG."}
+    database: {default: app}
+    storage: {default: 1Gi}
+    memory: {default: 512Mi, description: Memory limit of the pod.}
+    sslmode: {default: disable, description: "The sslmode in the URL. The server accepts TLS with a self-signed certificate, so require works and verify-full does not."}
+    copy: {default: schema, description: "schema copies the tables and the history of migrations. data copies the rows too."}
+    tables: {default: "", description: "Comma-separated tables to copy, for copy=data. Empty copies all."}
+    migrationTables: {default: "", description: Comma-separated tables with the history of migrations that Klados does not know.}
+    sourceHost: {locked: true, description: Host of the database to copy.}
+    sourceDatabase: {default: app, locked: true}
+    sourceSecret: {locked: true, description: "Secret with the keys username and password for the source. A user that can only read is enough."}
+  secrets:
+    - name: password
+    - name: tls
+      certificate: true
+  database: Own
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: postgres, port: 5432}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: "{{int .Param.uid}}"
+              runAsGroup: "{{int .Param.uid}}"
+              fsGroup: "{{int .Param.uid}}"
+            containers:
+              - name: postgres
+                image: "{{.Param.image}}"
+                args: ["-c", "ssl=on", "-c", "ssl_cert_file=/tls/tls.crt", "-c", "ssl_key_file=/tls/tls.key"]
+                env:
+                  - {name: POSTGRES_USER, value: klados}
+                  - {name: POSTGRES_DB, value: "postgres"}
+                  - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+                  - name: POSTGRES_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: postgres, containerPort: 5432}
+                readinessProbe:
+                  tcpSocket: {port: 5432}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 100m, memory: 128Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /var/lib/postgresql/data}
+                  - {name: tls, mountPath: /tls, readOnly: true}
+            volumes:
+              - name: tls
+                secret:
+                  secretName: "{{.SecretName}}"
+                  defaultMode: 416 # Postgres refuses a key that others can read
+                  items:
+                    - {key: tls.crt, path: tls.crt}
+                    - {key: tls.key, path: tls.key}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  create:
+    image: "{{.Param.image}}"
+    timeoutSeconds: 1800
+    env:
+      - {name: PGHOST, value: "{{.Host}}"}
+      - {name: PGUSER, value: klados}
+      - name: PGPASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+      - {name: DB_NAME, value: "{{.Param.database}}"}
+      - {name: SRC_PGHOST, value: "{{.Param.sourceHost}}"}
+      - {name: SRC_DB_NAME, value: "{{.Param.sourceDatabase}}"}
+      - name: SRC_PGUSER
+        valueFrom: {secretKeyRef: {name: "{{.Param.sourceSecret}}", key: username}}
+      - name: SRC_PGPASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.Param.sourceSecret}}", key: password}}
+      - {name: COPY, value: "{{.Param.copy}}"}
+      - {name: TABLES, value: "{{.Param.tables}}"}
+      - {name: MIGRATION_TABLES, value: "{{.Param.migrationTables}}"}
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+
+        EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v db_name="$DB_NAME" <<'EOSQL'
+        SELECT 1 FROM pg_database WHERE datname = :'db_name';
+        EOSQL
+        )
+        if [ "$EXISTS" = "1" ]; then
+          exit 0
+        fi
+
+        INIT_DB="${DB_NAME}__init"
+        cleanup_init_db() {
+          psql -h "$PGHOST" -U "$PGUSER" -d postgres -v init_db="$INIT_DB" <<'EOSQL' >/dev/null 2>&1 || true
+        DROP DATABASE IF EXISTS :"init_db" WITH (FORCE);
+        EOSQL
+        }
+        trap cleanup_init_db EXIT
+
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -v init_db="$INIT_DB" <<'EOSQL'
+        DROP DATABASE IF EXISTS :"init_db" WITH (FORCE);
+        CREATE DATABASE :"init_db";
+        EOSQL
+
+        if [ "$COPY" = "schema" ]; then
+          PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" \
+            --schema-only --no-owner --no-privileges -f /tmp/schema.sql
+          psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/schema.sql
+
+          # Copy rows of any existing migration history tables so migration tools do not re-run old migrations (P16).
+          MIG_LIST=$(PGPASSWORD="${SRC_PGPASSWORD:-}" psql -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" -tA \
+            -v extra_tables="${MIGRATION_TABLES:-}" <<'EOSQL'
+        SELECT schemaname || '.' || tablename
+        FROM pg_tables
+        WHERE schemaname NOT LIKE 'pg_%' AND schemaname <> 'information_schema'
+          AND (
+            tablename IN (
+              'schema_migrations', 'pgmigrations', '_prisma_migrations', 'knex_migrations', 'knex_migrations_lock',
+              'typeorm_migrations', 'flyway_schema_history', 'alembic_version', 'goose_db_version',
+              '__drizzle_migrations', 'mikro_orm_migrations', 'SequelizeMeta', 'sequelize_meta',
+              'ar_internal_metadata', 'django_migrations', 'databasechangelog', 'databasechangeloglock'
+            )
+            OR (:'extra_tables' <> '' AND (tablename = ANY(string_to_array(:'extra_tables', ',')) OR (schemaname || '.' || tablename) = ANY(string_to_array(:'extra_tables', ','))))
+          );
+        EOSQL
+          )
+          printf '%s\n' "$MIG_LIST" | while IFS= read -r tbl; do
+            [ -n "$tbl" ] || continue
+            PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" \
+              --data-only --no-owner --no-privileges -t "$tbl" -f /tmp/mig.sql
+            psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/mig.sql
+          done
+        elif [ "$COPY" = "data" ]; then
+          if [ -n "${TABLES:-}" ]; then
+            set --
+            OLD_IFS="$IFS"
+            IFS=','
+            for t in $TABLES; do
+              [ -n "$t" ] && set -- "$@" -t "$t"
+            done
+            IFS="$OLD_IFS"
+            PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" \
+              --no-owner --no-privileges "$@" -f /tmp/data.sql
+          else
+            PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" \
+              --no-owner --no-privileges -f /tmp/data.sql
+          fi
+          psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/data.sql
+        fi
+
+        psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+          -v init_db="$INIT_DB" \
+          -v db_name="$DB_NAME" <<'EOSQL'
+        ALTER DATABASE :"init_db" RENAME TO :"db_name";
+        EOSQL
+        trap - EXIT
+  outputs:
+    url: "postgresql://klados:{{.Secret.password}}@{{.Host}}:5432/{{.Param.database}}?sslmode={{.Param.sslmode}}"
+    port: "5432"
+    user: klados
+    password: "{{.Secret.password}}"
+    database: "{{.Param.database}}"
+  env:
+    DATABASE_URL: url
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: postgres-shared
+spec:
+  # The database that the baseline uses too. Previews can see and change its data.
+  params:
+    host: {locked: true}
+    name: {default: app, locked: true, description: Name of the database.}
+    secret: {locked: true, description: Secret with the keys username and password.}
+  secrets:
+    - name: user
+      from: {name: "{{.Param.secret}}", key: username}
+    - name: password
+      from: {name: "{{.Param.secret}}", key: password}
+  database: Shared
+  outputs:
+    url: "postgresql://{{urlquery .Secret.user}}:{{urlquery .Secret.password}}@{{.Param.host}}:5432/{{.Param.name}}"
+    host: "{{.Param.host}}"
+    port: "5432"
+    user: "{{.Secret.user}}"
+    password: "{{.Secret.password}}"
+    database: "{{.Param.name}}"
+  env:
+    DATABASE_URL: url
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: postgres
+spec:
+  # An empty Postgres for one preview. Let a migration fill it, or use postgres-copy.
+  params:
+    image: {default: "postgres:18-alpine"}
+    uid: {default: "70", description: "User ID of postgres in the image: 70 for Alpine, 999 for Debian, 26 for CloudNativePG."}
+    database: {default: app}
+    storage: {default: 1Gi}
+    memory: {default: 512Mi, description: Memory limit of the pod.}
+    sslmode: {default: disable, description: "The sslmode in the URL. The server accepts TLS with a self-signed certificate, so require works and verify-full does not."}
+  secrets:
+    - name: password
+    - name: tls
+      certificate: true
+  database: Own
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: postgres, port: 5432}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: "{{int .Param.uid}}"
+              runAsGroup: "{{int .Param.uid}}"
+              fsGroup: "{{int .Param.uid}}"
+            containers:
+              - name: postgres
+                image: "{{.Param.image}}"
+                args: ["-c", "ssl=on", "-c", "ssl_cert_file=/tls/tls.crt", "-c", "ssl_key_file=/tls/tls.key"]
+                env:
+                  - {name: POSTGRES_USER, value: klados}
+                  - {name: POSTGRES_DB, value: "{{.Param.database}}"}
+                  - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+                  - name: POSTGRES_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: postgres, containerPort: 5432}
+                readinessProbe:
+                  tcpSocket: {port: 5432}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 100m, memory: 128Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /var/lib/postgresql/data}
+                  - {name: tls, mountPath: /tls, readOnly: true}
+            volumes:
+              - name: tls
+                secret:
+                  secretName: "{{.SecretName}}"
+                  defaultMode: 416 # Postgres refuses a key that others can read
+                  items:
+                    - {key: tls.crt, path: tls.crt}
+                    - {key: tls.key, path: tls.key}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  outputs:
+    url: "postgresql://klados:{{.Secret.password}}@{{.Host}}:5432/{{.Param.database}}?sslmode={{.Param.sslmode}}"
+    port: "5432"
+    user: klados
+    password: "{{.Secret.password}}"
+    database: "{{.Param.database}}"
+  env:
+    DATABASE_URL: url
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: redis-shared-db
+spec:
+  # A database (1 to 15) of a Redis that is already there. Redis itself keeps the list of databases in use,
+  # in the key klados:databases of database 0. A Redis that loses its data on restart loses that list too, and
+  # could then give one database to two previews: use the class redis instead.
+  params:
+    image: {default: "redis:7-alpine"}
+    host: {locked: true, description: Host of the shared Redis.}
+    port: {default: "6379", locked: true}
+    secret: {default: none, locked: true, description: Secret with the password of the shared Redis. Leave it out when there is none.}
+    secretKey: {default: password, locked: true}
+  networkPolicy: false
+  create:
+    image: "{{.Param.image}}"
+    env: &env
+      - {name: REDIS_HOST, value: "{{.Param.host}}"}
+      - {name: REDIS_PORT, value: "{{.Param.port}}"}
+      - {name: OWNER, value: "{{.BaseNamespace}}/{{.Name}}"}
+      - name: REDISCLI_AUTH
+        valueFrom: {secretKeyRef: {name: "{{.Param.secret}}", key: "{{.Param.secretKey}}", optional: true}}
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+        redis() { redis-cli -e -h "$REDIS_HOST" -p "$REDIS_PORT" "$@"; }
+        db=$(redis EVAL '
+          local owners = redis.call("HGETALL", KEYS[1])
+          for i = 1, #owners, 2 do if owners[i + 1] == ARGV[1] then return owners[i] end end
+          for db = 1, 15 do if redis.call("HSETNX", KEYS[1], db, ARGV[1]) == 1 then return db end end
+          return redis.error_reply("all 15 databases are in use")
+        ' 1 klados:databases "$OWNER")
+        redis -n "$db" FLUSHDB
+        password=$(printf %s "${REDISCLI_AUTH:-}" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g')
+        printf 'DB=%s\nURL=redis://%s%s:%s/%s\n' "$db" "${password:+:$password@}" "$REDIS_HOST" "$REDIS_PORT" "$db" > "$KLADOS_OUTPUT_FILE"
+  delete:
+    image: "{{.Param.image}}"
+    env: *env
+    continueOnFailure: true # do not block the deletion of previews when Redis is gone
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+        redis() { redis-cli -e -h "$REDIS_HOST" -p "$REDIS_PORT" "$@"; }
+        db=$(redis EVAL '
+          local owners = redis.call("HGETALL", KEYS[1])
+          for i = 1, #owners, 2 do if owners[i + 1] == ARGV[1] then return owners[i] end end
+          return ""
+        ' 1 klados:databases "$OWNER")
+        [ -n "$db" ] || exit 0
+        redis -n "$db" FLUSHDB
+        redis HDEL klados:databases "$db"
+  outputs:
+    url: "{{.JobOutput.URL}}"
+    host: "{{.Param.host}}"
+    port: "{{.Param.port}}"
+    db: "{{.JobOutput.DB}}"
+  env:
+    REDIS_URL: url
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: redis
+spec:
+  # Redis for one preview. It keeps its data in memory only, so it does not stop while the preview sleeps.
+  params:
+    image: {default: "redis:7-alpine"}
+    maxmemory: {default: 192mb}
+    maxmemoryPolicy: {default: noeviction, description: "The default never drops the jobs of a queue."}
+    memory: {default: 256Mi, description: Memory limit of the pod.}
+  secrets:
+    - name: password
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: redis, port: 6379}
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999}
+            containers:
+              - name: redis
+                image: "{{.Param.image}}"
+                command: ["sh", "-c", 'exec redis-server "$@" --requirepass "$REDIS_PASSWORD"', "--"]
+                args: ["--save", "", "--appendonly", "no", "--maxmemory", "{{.Param.maxmemory}}", "--maxmemory-policy", "{{.Param.maxmemoryPolicy}}"]
+                env:
+                  - name: REDIS_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: redis, containerPort: 6379}
+                readinessProbe:
+                  tcpSocket: {port: 6379}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 50m, memory: 64Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+  outputs:
+    url: "redis://:{{.Secret.password}}@{{.Host}}:6379/0"
+    port: "6379"
+    password: "{{.Secret.password}}"
+  env:
+    REDIS_URL: url
+---
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: vault
+spec:
+  # HashiCorp Vault in dev mode for one preview, unsealed and with a KV store at secret/. It keeps its data in memory
+  # only, so it does not stop while the preview sleeps. To fill it, copy this class and add a create Job.
+  params:
+    image: {default: "hashicorp/vault:1.18"}
+    memory: {default: 256Mi, description: Memory limit of the pod.}
+  secrets:
+    - name: token
+  allowedNamespaces: [external-secrets] # so that the External Secrets Operator can read from it
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: http, port: 8200}
+    - apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 100, runAsGroup: 100, fsGroup: 100}
+            containers:
+              - name: vault
+                image: "{{.Param.image}}"
+                command: ["vault", "server", "-dev", "-dev-no-store-token", "-dev-listen-address=0.0.0.0:8200"]
+                env:
+                  - name: VAULT_DEV_ROOT_TOKEN_ID
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: token}}
+                ports:
+                  - {name: http, containerPort: 8200}
+                readinessProbe:
+                  httpGet: {path: /v1/sys/health, port: 8200}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 50m, memory: 64Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+  outputs:
+    url: "http://{{.Host}}:8200"
+    token: "{{.Secret.token}}"
+  env:
+    VAULT_ADDR: url
+    VAULT_TOKEN: token

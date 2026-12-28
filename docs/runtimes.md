@@ -1,6 +1,6 @@
 # Custom runtimes & CRD-driven control planes
 
-Klados natively clones Kubernetes `Deployment` and `StatefulSet` workloads and isolates PostgreSQL and Redis state. Many modern platforms also rely on **in-cluster control planes and CRD-driven runtimes**—such as agent runtimes (Agent Substrate), actor frameworks, workflow engines, or custom Kubernetes operators running in a dedicated namespace.
+Klados natively clones Kubernetes `Deployment` and `StatefulSet` workloads and gives each preview its own [resources](resources.md), such as databases. Many modern platforms also rely on **in-cluster control planes and CRD-driven runtimes**—such as agent runtimes (Agent Substrate), actor frameworks, workflow engines, or custom Kubernetes operators running in a dedicated namespace.
 
 This guide explains the architectural pattern for integrating those runtimes with Klados preview environments safely, without cloning the control plane itself.
 
@@ -8,7 +8,14 @@ This guide explains the architectural pattern for integrating those runtimes wit
 
 ## Guides
 
-- **[Agent Substrate](agent-substrate.md):** In-cluster shared Substrate control plane, per-preview `Actor` / `ActorTemplate` isolation via hooks, baseline-image caller cloning, and cross-namespace FQDN callbacks.
+- **[Agent Substrate](agent-substrate.md):** In-cluster shared Substrate control plane, an atespace per preview from a `ResourceClass`, baseline-image caller cloning, and cross-namespace FQDN callbacks.
+
+---
+
+## Two tools: a class or hooks
+
+- **A [`ResourceClass`](resources.md#write-a-class)** fits when each preview needs one thing in the runtime, such as a tenant, a namespace, a topic, or a custom resource. It says how to create and delete it, and gives its name to your services. Every profile can use it.
+- **Hooks** fit steps that belong to one service.
 
 ---
 
@@ -23,13 +30,13 @@ Instead, leave the shared runtime control plane running in its own namespace and
 
 ---
 
-## The four Klados primitives for custom runtimes
+## Features for custom runtimes
 
-Combine a platform-owned `ServiceProfile` (`lockOverrides: true`) with four built-in Klados capabilities:
+Combine a platform-owned `ServiceProfile` (`lockOverrides: true`) with these features:
 
 1. **Lifecycle hooks (`hooks.preProvision` & `hooks.postTeardown`):**
    - Run a short-lived Job with a profile-defined `serviceAccountName` granted RBAC on the target runtime's CRDs (caller hooks cannot set `serviceAccountName` under admission policy).
-   - Hooks automatically receive `PREVIEW_ID`, `PREVIEW_NAMESPACE`, `BASE_NAMESPACE`, pre-created `KLADOS_PVC_<VOL>` names for `ephemeralPVC` volume overrides, and preview DB/Redis secrets. (For security, platform-owned `ServiceProfile` hooks ignore caller `spec.envOverrides` and reserved built-in variables—derive per-PR tags or manifests deterministically from `PREVIEW_ID`.)
+   - Hooks automatically receive `PREVIEW_ID`, `PREVIEW_NAMESPACE`, `BASE_NAMESPACE`, pre-created `KLADOS_PVC_<VOL>` names for `ephemeralPVC` volume overrides, and the variables of resources that profiles define. (For security, platform-owned `ServiceProfile` hooks ignore caller `spec.envOverrides` and reserved built-in variables—derive per-PR tags or manifests deterministically from `PREVIEW_ID`.)
    - Write dynamic names, tokens, or endpoints as `KEY=VALUE` or JSON to `$KLADOS_OUTPUT_FILE` (`/klados/outputs`, zero RBAC required) or `$KLADOS_OUTPUT_SECRET`. Klados persists those outputs in `prev-<preview>-secrets` and records completed `Once` hooks in `status.completedHooks`.
 2. **Templated `configMapOverrides` & `routing.rewriteServiceUrls`:**
    - Clone and rewrite mounted setup/config files (such as `setup.yaml`) using `{{.PreviewName}}`, `{{.WorkloadName}}`, `{{.BaseNamespace}}`, `{{.TargetService}}`, and `{{.HookOutput.<KEY>}}`.

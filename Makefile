@@ -55,14 +55,18 @@ docker-build:
 
 install-crd:
 	kubectl apply -f config/crd/
+	kubectl wait --for=condition=Established crd/resourceclasses.klados.io --timeout=60s
 
 deploy: install-crd
+	kubectl apply -f config/classes/
 	kubectl apply -f config/rbac/rbac.yaml
 	kubectl apply -f config/manager/manager.yaml
 
 generate-install:
 	./scripts/generate-install-manifest.sh site/install.yaml
-	cp config/crd/*.yaml charts/klados/crds/
+	rm -rf charts/klados/crds charts/klados/classes
+	cp -R config/crd charts/klados/crds
+	cp -R config/classes charts/klados/classes
 
 kind-up:
 	./deploy/kind/setup.sh $(KIND_CLUSTER)

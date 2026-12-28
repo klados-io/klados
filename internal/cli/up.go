@@ -265,23 +265,7 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 		unifiedSubdomain   bool
 		subdomainPrefix    string
 		rewriteServiceURLs bool
-		pgCluster          string
-		pgMode             string
-		pgCopyMode         string
-		pgImage            string
-		pgSnapshot         string
-		pgAutoSnapshot     bool
-		pgTemplateDB       string
-		pgEnvVar           string
-		noPG               bool
-		redisMode          string
-		redisImage         string
-		redisService       string
-		redisPort          int32
-		redisMaxDB         int32
-		redisEnvVar        string
-		redisExtraEnvs     []string
-		noRedis            bool
+		resources          resourceFlags
 		ttl                string
 		idleSleepAfter     string
 		envOverrides       []string
@@ -413,39 +397,8 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				spec.Routing = rs
 			}
 
-			if !noPG && (pgCluster != "" || previewv1alpha1.PostgresMode(pgMode) == previewv1alpha1.PostgresModeEphemeralSchema) {
-				enabled := true
-				spec.Postgres = &previewv1alpha1.PostgresSpec{
-					Enabled:            &enabled,
-					Mode:               previewv1alpha1.PostgresMode(pgMode),
-					CopyMode:           previewv1alpha1.PostgresCopyMode(pgCopyMode),
-					Image:              pgImage,
-					ClusterRef:         pgCluster,
-					SourceSnapshotRef:  pgSnapshot,
-					AutoLatestSnapshot: pgAutoSnapshot,
-					TemplateDatabase:   pgTemplateDB,
-					EnvVarName:         pgEnvVar,
-				}
-			} else if noPG {
-				disabled := false
-				spec.Postgres = &previewv1alpha1.PostgresSpec{Enabled: &disabled}
-			}
-
-			if !noRedis && (previewv1alpha1.RedisMode(redisMode) == previewv1alpha1.RedisModeEphemeral || redisService != "") {
-				enabled := true
-				spec.Redis = &previewv1alpha1.RedisSpec{
-					Enabled:     &enabled,
-					Mode:        previewv1alpha1.RedisMode(redisMode),
-					Image:       redisImage,
-					ServiceRef:  redisService,
-					Port:        redisPort,
-					MaxDbIndex:  redisMaxDB,
-					EnvVarName:  redisEnvVar,
-					EnvVarNames: redisExtraEnvs,
-				}
-			} else if noRedis {
-				disabled := false
-				spec.Redis = &previewv1alpha1.RedisSpec{Enabled: &disabled}
+			if spec.Resources, err = resources.apply(nil); err != nil {
+				return err
 			}
 
 			if diffRes != nil {
@@ -497,23 +450,7 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().StringVar(&subdomainPrefix, "subdomain-prefix", "", "Hostname prefix for unified/proxy subdomain routing (defaults to preview name)")
 	cmd.Flags().BoolVar(&rewriteServiceURLs, "rewrite-service-urls", false, "Rewrite plain env vars referencing swapped baseline services to preview Services")
 	cmd.Flags().StringVar(&httpRouteRef, "http-route", "", "Existing Gateway API HTTPRoute name to clone rules from (single-service shorthand)")
-	cmd.Flags().StringVar(&pgCluster, "pg-cluster", "", "CloudNativePG Cluster name for Postgres branching")
-	cmd.Flags().StringVar(&pgMode, "pg-mode", "pg18-reflink", "Postgres mode: pg18-reflink, snapshot-clone, ephemeral-schema, or shared")
-	cmd.Flags().StringVar(&pgCopyMode, "pg-copy-mode", "", "Copy mode for ephemeral-schema Postgres: empty, schema, or data")
-	cmd.Flags().StringVar(&pgImage, "pg-image", "", "Container image for ephemeral-schema Postgres pod (default: postgres:18-alpine)")
-	cmd.Flags().StringVar(&pgSnapshot, "pg-snapshot", "", "Optional pre-existing VolumeSnapshot name for snapshot-clone mode")
-	cmd.Flags().BoolVar(&pgAutoSnapshot, "pg-auto-snapshot", false, "Auto-select latest ready CNPG VolumeSnapshot in snapshot-clone mode")
-	cmd.Flags().StringVar(&pgTemplateDB, "pg-template-db", "staging", "Template database name for pg18-reflink / ephemeral-schema mode")
-	cmd.Flags().StringVar(&pgEnvVar, "pg-env", "DATABASE_URL", "Env var name for Postgres connection URL")
-	cmd.Flags().BoolVar(&noPG, "no-pg", false, "Disable Postgres provisioning")
-	cmd.Flags().StringVar(&redisMode, "redis-mode", "", "Redis mode: ephemeral (dedicated pod, recommended) or logical-db (shared Redis lease)")
-	cmd.Flags().StringVar(&redisImage, "redis-image", "", "Container image for ephemeral Redis pods (default: redis:7-alpine)")
-	cmd.Flags().StringVar(&redisService, "redis-service", "", "Standalone Redis Service name (logical-db mode)")
-	cmd.Flags().Int32Var(&redisPort, "redis-port", 6379, "Redis service port")
-	cmd.Flags().Int32Var(&redisMaxDB, "redis-max-db", 63, "Highest Redis logical DB index to lease")
-	cmd.Flags().StringVar(&redisEnvVar, "redis-env", "REDIS_URL", "Primary env var name for Redis connection URL")
-	cmd.Flags().StringArrayVar(&redisExtraEnvs, "redis-env-extra", nil, "Additional env var names to receive the Redis URL (repeatable)")
-	cmd.Flags().BoolVar(&noRedis, "no-redis", false, "Disable Redis allocation")
+	resources.addFlags(cmd)
 	cmd.Flags().StringVar(&ttl, "ttl", "24h", "TTL duration before automatic cleanup (e.g. 2h, 24h)")
 	cmd.Flags().StringVar(&idleSleepAfter, "idle-sleep-after", "", "Idle duration before scaling preview workloads to 0 replicas (e.g. 30m)")
 	cmd.Flags().StringArrayVar(&envOverrides, "env", nil, "Additional environment variable override (KEY=VALUE, repeatable)")

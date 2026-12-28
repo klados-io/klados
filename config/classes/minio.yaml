@@ -1,0 +1,92 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: minio
+spec:
+  # S3 storage for one preview. MinIO no longer publishes images, so these come from a maintained fork (pgsty).
+  params:
+    image: {default: "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"}
+    mcImage: {default: "pgsty/mc:RELEASE.2026-12-26T00-00-00Z"}
+    buckets: {default: uploads, description: Comma-separated buckets to create.}
+    storage: {default: 2Gi}
+    memory: {default: 512Mi, description: Memory limit of the pod.}
+  secrets:
+    - name: password
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: s3, port: 9000}
+          - {name: console, port: 9001}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+            containers:
+              - name: minio
+                image: "{{.Param.image}}"
+                args: ["server", "/data", "--console-address", ":9001"]
+                env:
+                  - {name: MINIO_ROOT_USER, value: klados}
+                  - name: MINIO_ROOT_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                ports:
+                  - {name: s3, containerPort: 9000}
+                  - {name: console, containerPort: 9001}
+                readinessProbe:
+                  httpGet: {path: /minio/health/ready, port: 9000}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 50m, memory: 128Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /data}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  create:
+    image: "{{.Param.mcImage}}"
+    env:
+      - {name: MC_CONFIG_DIR, value: /tmp/mc}
+      - {name: URL, value: "http://{{.Host}}:9000"}
+      - {name: BUCKETS, value: "{{.Param.buckets}}"}
+      - name: PASSWORD
+        valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+    command: ["sh", "-c"]
+    args:
+      - |
+        set -eu
+        mc alias set preview "$URL" klados "$PASSWORD"
+        IFS=,
+        for bucket in $BUCKETS; do mc mb --ignore-existing "preview/$bucket"; done
+  outputs:
+    url: "http://{{.Host}}:9000"
+    accessKey: klados
+    secretKey: "{{.Secret.password}}"
+  env:
+    S3_ENDPOINT: url
+    AWS_ACCESS_KEY_ID: accessKey
+    AWS_SECRET_ACCESS_KEY: secretKey

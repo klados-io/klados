@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -235,9 +235,9 @@ spec:
   blockCustomVolumeOverrides: true
   deniedServices:
     - iam
-  allowedPostgresModes:
-    - ephemeral-schema
-    - pg18-reflink
+  allowedResources:
+    - postgres
+    - redis
   maxPreviewsPerNamespace: 15
   maxTtl: 72h</pre>
         </div>
@@ -292,9 +292,10 @@ curl -fsSL https://klados.io/install.sh | sh -s -- --dir /usr/local/bin</pre>
   "previewUrl": "https://pr-42.preview.example.com",
   "routingHeader": "baggage: klados-preview=a9f3c2e1",
   "curlExample": "curl -H 'baggage: klados-preview=a9f3c2e1' https://pr-42.preview.example.com",
-  "postgresDatabase": "prev_pr_42",
-  "postgresCopyMethod": "schema",
-  "redisService": "redis-prev-pr-42",
+  "resources": [
+    {"name": "db", "type": "postgres", "ready": true},
+    {"name": "cache", "type": "redis", "ready": true}
+  ],
   "expiresAt": "2026-12-26T14:00:00Z"
 }</pre>
         </div>
@@ -303,7 +304,7 @@ curl -fsSL https://klados.io/install.sh | sh -s -- --dir /usr/local/bin</pre>
       <nav class="doc-pager" aria-label="Pagination">
         <a class="doc-pager-link" href="statefulsets.html">
           <span class="doc-pager-label">← Previous</span>
-          <span class="doc-pager-title">StatefulSets &amp; Ephemeral</span>
+          <span class="doc-pager-title">StatefulSets</span>
         </a>
         <a class="doc-pager-link doc-pager-next" href="ci-github.html">
           <span class="doc-pager-label">Next →</span>

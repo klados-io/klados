@@ -14,16 +14,13 @@ spec:
       meshRouting: true                        # East-west GAMMA HTTPRoute (parentRef: Service/billing-service)
     - targetService: worker-service
       image: registry.gitlab.com/org/monorepo/worker-service:mr-42-a1b2c3d
-      # No HTTP routing needed; connects to shared preview Postgres + ephemeral Redis
+      # No HTTP routing needed; uses the Postgres and Redis of the preview
   routing:
     mode: both
     baseDomain: staging.example.com
-  postgres:
-    mode: pg18-reflink                         # or snapshot-clone with autoLatestSnapshot: true
-    clusterRef: staging-pg
-    templateDatabase: staging_template
-    envVarName: DATABASE_URL
-  redis:
-    mode: ephemeral                            # Dedicated redis:7-alpine pod (BullMQ + Streams + Pub/Sub)
-    envVarName: REDIS_URL
+  resources:
+    - name: db
+      class: postgres                          # A Postgres of its own; hooks or migrations fill it
+    - name: cache
+      class: redis                             # Dedicated Redis pod (BullMQ + Streams + Pub/Sub)
   ttl: 24h

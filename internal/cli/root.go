@@ -24,26 +24,20 @@ import (
 
 // PreviewSummary is the structured output designed for both humans and AI coding agents.
 type PreviewSummary struct {
-	Name               string                                   `json:"name"`
-	Namespace          string                                   `json:"namespace"`
-	ObservedGeneration int64                                    `json:"observedGeneration,omitempty"`
-	TargetService      string                                   `json:"targetService,omitempty"`
-	Image              string                                   `json:"image,omitempty"`
-	Services           []previewv1alpha1.ServiceStatus          `json:"services,omitempty"`
-	SkippedServices    []previewv1alpha1.SkippedService         `json:"skippedServices,omitempty"`
-	Phase              previewv1alpha1.PreviewPhase             `json:"phase"`
-	PreviewURL         string                                   `json:"previewUrl,omitempty"`
-	RoutingHeader      string                                   `json:"routingHeader,omitempty"`
-	CurlExample        string                                   `json:"curlExample,omitempty"`
-	PostgresDatabase   string                                   `json:"postgresDatabase,omitempty"`
-	PostgresCopyMethod string                                   `json:"postgresCopyMethod,omitempty"`
-	PostgresDatabases  []previewv1alpha1.PostgresDatabaseStatus `json:"postgresDatabases,omitempty"`
-	RedisDbIndex       *int32                                   `json:"redisDbIndex,omitempty"`
-	RedisService       string                                   `json:"redisService,omitempty"`
-	EphemeralServices  []previewv1alpha1.EphemeralServiceStatus `json:"ephemeralServices,omitempty"`
-	ExternalSecrets    *previewv1alpha1.ExternalSecretsStatus   `json:"externalSecrets,omitempty"`
-	ExpiresAt          string                                   `json:"expiresAt,omitempty"`
-	Conditions         []previewv1alpha1.PreviewCondition       `json:"conditions,omitempty"`
+	Name               string                             `json:"name"`
+	Namespace          string                             `json:"namespace"`
+	ObservedGeneration int64                              `json:"observedGeneration,omitempty"`
+	TargetService      string                             `json:"targetService,omitempty"`
+	Image              string                             `json:"image,omitempty"`
+	Services           []previewv1alpha1.ServiceStatus    `json:"services,omitempty"`
+	SkippedServices    []previewv1alpha1.SkippedService   `json:"skippedServices,omitempty"`
+	Phase              previewv1alpha1.PreviewPhase       `json:"phase"`
+	PreviewURL         string                             `json:"previewUrl,omitempty"`
+	RoutingHeader      string                             `json:"routingHeader,omitempty"`
+	CurlExample        string                             `json:"curlExample,omitempty"`
+	Resources          []previewv1alpha1.ResourceStatus   `json:"resources,omitempty"`
+	ExpiresAt          string                             `json:"expiresAt,omitempty"`
+	Conditions         []previewv1alpha1.PreviewCondition `json:"conditions,omitempty"`
 }
 
 func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
@@ -83,13 +77,7 @@ func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
 		Phase:              p.Status.Phase,
 		PreviewURL:         p.Status.PreviewURL,
 		RoutingHeader:      p.Status.RoutingHeader,
-		PostgresDatabase:   p.Status.PostgresDatabase,
-		PostgresCopyMethod: p.Status.PostgresCopyMethod,
-		PostgresDatabases:  p.Status.PostgresDatabases,
-		RedisDbIndex:       p.Status.RedisDbIndex,
-		RedisService:       p.Status.RedisService,
-		EphemeralServices:  p.Status.EphemeralServices,
-		ExternalSecrets:    p.Status.ExternalSecrets,
+		Resources:          p.Status.Resources,
 		ExpiresAt:          p.Status.ExpiresAt,
 		Conditions:         p.Status.Conditions,
 	}
@@ -178,31 +166,15 @@ func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
 	if s.CurlExample != "" {
 		fmt.Fprintf(w, "Curl:      %s\n", s.CurlExample)
 	}
-	if len(s.PostgresDatabases) > 1 {
-		fmt.Fprintln(w, "Postgres:")
-		for _, db := range s.PostgresDatabases {
-			fmt.Fprintf(w, "  - %s (%s/%s) role=%s copy=%s ready=%v\n", db.Name, db.ClusterRef, db.Database, db.Role, db.CopyMethod, db.Ready)
+	if len(s.Resources) > 0 {
+		fmt.Fprintln(w, "Resources:")
+		for _, r := range s.Resources {
+			msgPart := ""
+			if r.Message != "" {
+				msgPart = " (" + r.Message + ")"
+			}
+			fmt.Fprintf(w, "  - %s (%s) ready=%v%s\n", r.Name, r.Type, r.Ready, msgPart)
 		}
-	} else if s.PostgresDatabase != "" {
-		if s.PostgresCopyMethod != "" {
-			fmt.Fprintf(w, "Postgres:  %s (%s)\n", s.PostgresDatabase, s.PostgresCopyMethod)
-		} else {
-			fmt.Fprintf(w, "Postgres:  %s\n", s.PostgresDatabase)
-		}
-	}
-	if s.RedisService != "" {
-		fmt.Fprintf(w, "Redis:     %s (ephemeral)\n", s.RedisService)
-	} else if s.RedisDbIndex != nil {
-		fmt.Fprintf(w, "Redis DB:  %d\n", *s.RedisDbIndex)
-	}
-	if len(s.EphemeralServices) > 0 {
-		fmt.Fprintln(w, "Ephemeral:")
-		for _, es := range s.EphemeralServices {
-			fmt.Fprintf(w, "  - %s (%s) ready=%v\n", es.Name, es.Address, es.Ready)
-		}
-	}
-	if s.ExternalSecrets != nil && s.ExternalSecrets.StoreName != "" {
-		fmt.Fprintf(w, "ESO Store: %s (secrets=%d ready=%v)\n", s.ExternalSecrets.StoreName, len(s.ExternalSecrets.ClonedSecrets), s.ExternalSecrets.Ready)
 	}
 	if s.ExpiresAt != "" {
 		fmt.Fprintf(w, "Expires:   %s\n", s.ExpiresAt)

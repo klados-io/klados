@@ -120,7 +120,7 @@ func TestPolicy_ProfileAndTTL_EdgeBranches(t *testing.T) {
 		t.Fatal("expected negative IdleSleepAfter error")
 	}
 
-	// Policy helpers: ParseCSVList, isServiceAllowed, containsPGMode, Validate wrapper, ClusterPolicy
+	// Policy helpers: ParseCSVList, isServiceAllowed, Validate wrapper, ClusterPolicy
 	if len(ParseCSVList(" a , , b ")) != 2 {
 		t.Fatal("ParseCSVList failed")
 	}
@@ -133,18 +133,11 @@ func TestPolicy_ProfileAndTTL_EdgeBranches(t *testing.T) {
 	if (&PolicyConfig{DeniedServices: []string{"iam"}}).isServiceAllowed("staging", "iam") {
 		t.Fatal("global denylist failed")
 	}
-	if !containsPGMode([]previewv1alpha1.PostgresMode{previewv1alpha1.PostgresModeReflink}, previewv1alpha1.PostgresModeReflink) {
-		t.Fatal("containsPGMode true failed")
-	}
-	if containsPGMode([]previewv1alpha1.PostgresMode{previewv1alpha1.PostgresModeReflink}, previewv1alpha1.PostgresModeShared) {
-		t.Fatal("containsPGMode false failed")
-	}
 
 	cpol := &previewv1alpha1.KladosClusterPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster-guard"},
 		Spec: previewv1alpha1.KladosPolicySpec{
 			AllowedImageRegistries: []string{"ghcr.io/org/"},
-			AllowedPostgresModes:   []previewv1alpha1.PostgresMode{previewv1alpha1.PostgresModeReflink},
 			DeniedServices:         []string{"staging/secret-svc"},
 		},
 	}
@@ -168,7 +161,7 @@ func TestPolicy_ProfileAndTTL_EdgeBranches(t *testing.T) {
 		t.Fatal("expected RequireImageAllowlist error")
 	}
 
-	// Profile merges: mergeContainerOverrides, mergePostgresSpecs, mergeRedisSpecs
+	// Profile merges
 	r1 := &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}}
 	mergedCO := mergeContainerOverrides(
 		[]previewv1alpha1.ContainerOverride{{Name: "app", Image: "img:1", EnvOverrides: []previewv1alpha1.EnvVarOverride{{Name: "A", Value: "1"}}}},
@@ -179,46 +172,6 @@ func TestPolicy_ProfileAndTTL_EdgeBranches(t *testing.T) {
 	)
 	if len(mergedCO) != 2 || mergedCO[0].Image != "img:2" || len(mergedCO[0].EnvOverrides) != 2 || mergedCO[0].Resources == nil {
 		t.Fatalf("unexpected mergeContainerOverrides: %+v", mergedCO)
-	}
-
-	// mergePostgresSpecs: nil existing, disabled caller (unlocked), locked profile overriding caller mode=shared
-	profPG := &previewv1alpha1.PostgresSpec{
-		Enabled: boolP(true),
-		Databases: []previewv1alpha1.PostgresDatabaseSpec{
-			{Name: "main", Mode: previewv1alpha1.PostgresModeReflink, ClusterRef: "pg1"},
-			{Name: "analytics", Mode: previewv1alpha1.PostgresModeReflink, ClusterRef: "pg2"},
-		},
-	}
-	if got := mergePostgresSpecs(nil, profPG, []string{"api"}, true); got == nil || len(got.Databases) != 2 {
-		t.Fatalf("mergePostgresSpecs nil existing: %+v", got)
-	}
-	disabledPG := &previewv1alpha1.PostgresSpec{Enabled: boolP(false)}
-	if got := mergePostgresSpecs(disabledPG, profPG, []string{"api"}, false); got.IsEnabled() {
-		t.Fatal("disabled caller postgres should stay disabled when unlocked")
-	}
-	callerPG := &previewv1alpha1.PostgresSpec{Enabled: boolP(true), Mode: previewv1alpha1.PostgresModeShared, ClusterRef: "pg1", TemplateDatabase: "main"}
-	mergedPG := mergePostgresSpecs(callerPG, profPG, []string{"api"}, true)
-	if len(mergedPG.Databases) != 2 {
-		t.Fatalf("expected 2 deduplicated postgres databases (main@pg1 + analytics@pg2), got %+v", mergedPG.Databases)
-	}
-	if mergedPG.Databases[0].Mode != previewv1alpha1.PostgresModeReflink {
-		t.Fatalf("locked profile must override caller mode=shared back to reflink, got %+v", mergedPG.Databases[0])
-	}
-	if mergedPG.Databases[1].Name != "analytics" || len(mergedPG.Databases[1].Services) != 1 || mergedPG.Databases[1].Services[0] != "api" {
-		t.Fatalf("expected profile DB analytics to inherit services=[api], got %+v", mergedPG.Databases[1])
-	}
-
-	// mergeRedisSpecs: nil existing, disabled caller (unlocked), locked profile winning while preserving extra env vars
-	profRedis := &previewv1alpha1.RedisSpec{Enabled: boolP(true), Mode: previewv1alpha1.RedisModeEphemeral, EnvVarName: "REDIS_URL", EnvVarNames: []string{"EXTRA_REDIS", "DUP_REDIS"}}
-	if got := mergeRedisSpecs(nil, profRedis, true); got == nil || got.EnvVarName != "REDIS_URL" {
-		t.Fatalf("mergeRedisSpecs nil existing: %+v", got)
-	}
-	if got := mergeRedisSpecs(&previewv1alpha1.RedisSpec{Enabled: boolP(false)}, profRedis, false); got.IsEnabled() {
-		t.Fatal("disabled caller redis should stay disabled when unlocked")
-	}
-	mergedR := mergeRedisSpecs(&previewv1alpha1.RedisSpec{Enabled: boolP(true), Mode: previewv1alpha1.RedisModeLogicalDB, EnvVarName: "CALLER_REDIS"}, profRedis, true)
-	if mergedR.Mode != previewv1alpha1.RedisModeEphemeral || len(mergedR.EnvVarNames) != 3 {
-		t.Fatalf("locked profile redis must keep ephemeral mode and preserve caller env var, got mode=%s envs=%v", mergedR.Mode, mergedR.EnvVarNames)
 	}
 }
 

@@ -31,7 +31,6 @@ env:
   PREVIEW_NAMESPACE: staging
   TARGET_SERVICE: api-service
   PROXY_DOMAIN: preview.example.com
-  PG_CLUSTER: staging-pg
 
 jobs:
   deploy-preview:
@@ -81,10 +80,8 @@ jobs:
             --proxy-domain "${PROXY_DOMAIN}" \
             --baggage \
             --random-header \
-            --pg-cluster "${PG_CLUSTER}" \
-            --pg-mode ephemeral-schema \
-            --pg-copy-mode schema \
-            --redis-mode ephemeral \
+            --resource db=postgres \
+            --resource cache=redis \
             --idle-sleep-after 30m \
             --ttl 24h \
             --wait \
@@ -93,8 +90,7 @@ jobs:
           {
             echo "url=$(echo "${OUT}" | jq -r '.previewUrl')"
             echo "header=$(echo "${OUT}" | jq -r '.routingHeader')"
-            echo "pg=$(echo "${OUT}" | jq -r '.postgresDatabase // "-"')"
-            echo "redis=$(echo "${OUT}" | jq -r '.redisService // .redisDbIndex // "-"')"
+            echo "resources=$(echo "${OUT}" | jq -r '[.resources[]? | "\(.name) (\(.type))"] | join(", ")')"
             echo "expires=$(echo "${OUT}" | jq -r '.expiresAt // "-"')"
           } >> "$GITHUB_OUTPUT"
 
@@ -111,8 +107,7 @@ jobs:
               `| --- | --- |`,
               `| **URL** | ${{ steps.preview.outputs.url }} |`,
               `| **Routing header** | \`${{ steps.preview.outputs.header }}\` |`,
-              `| **PostgreSQL** | \`${{ steps.preview.outputs.pg }}\` |`,
-              `| **Redis** | \`${{ steps.preview.outputs.redis }}\` |`,
+              `| **Resources** | ${{ steps.preview.outputs.resources }} |`,
               `| **Expires** | \`${{ steps.preview.outputs.expires }}\` |`,
             ].join('\n');
 

@@ -31,13 +31,11 @@ spec:
       envOverrides:
         - name: SWEEP_ENABLED
           value: "false"
-  postgres:
-    enabled: true
-    mode: ephemeral-schema
-    copyMode: empty
-  redis:
-    enabled: true
-    mode: ephemeral
+  resources:
+    - name: db
+      class: postgres
+    - name: cache
+      class: redis
   hooks:
     preProvision:
       - name: seed-nx

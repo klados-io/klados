@@ -1,6 +1,6 @@
 apiVersion: v2
 name: klados
-description: Ephemeral Kubernetes Preview Environment Operator (Gateway API + GAMMA, CloudNativePG, Ephemeral Redis)
+description: Ephemeral Kubernetes Preview Environment Operator (Gateway API + GAMMA, isolated databases and other resources)
 type: application
 version: 0.3.0
 appVersion: "v0.3.0"

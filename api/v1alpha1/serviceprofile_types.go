@@ -88,7 +88,7 @@ type ServiceProfileSpec struct {
 	Cloneable *bool `json:"cloneable,omitempty"`
 
 	// LockOverrides prevents PreviewEnvironment callers from overriding or bypassing this profile's
-	// volumeOverrides, configMapOverrides, envOverrides, and hooks. Defaults to true.
+	// volumeOverrides, configMapOverrides, envOverrides, resources, and hooks. Defaults to true.
 	// +optional
 	LockOverrides *bool `json:"lockOverrides,omitempty"`
 
@@ -101,23 +101,9 @@ type ServiceProfileSpec struct {
 	// +optional
 	Workloads []ServiceProfileWorkload `json:"workloads,omitempty"`
 
-	// Postgres defines default Postgres database entries automatically attached when this service is previewed.
+	// Resources are the databases, caches and other dependencies that previews of this service get.
 	// +optional
-	Postgres *PostgresSpec `json:"postgres,omitempty"`
-
-	// Redis defines default Redis settings (such as extra envVarNames like JOBS_REDIS_URL)
-	// automatically merged when this service is previewed.
-	// +optional
-	Redis *RedisSpec `json:"redis,omitempty"`
-
-	// EphemeralServices defines reusable per-preview ephemeral dependencies (e.g. OpenBao, Vault, MinIO)
-	// automatically provisioned whenever this service is previewed.
-	// +optional
-	EphemeralServices []EphemeralServiceSpec `json:"ephemeralServices,omitempty"`
-
-	// ExternalSecrets defines ESO SecretStore & ExternalSecret branching attached whenever this service is previewed.
-	// +optional
-	ExternalSecrets *ExternalSecretsSpec `json:"externalSecrets,omitempty"`
+	Resources []ResourceSpec `json:"resources,omitempty"`
 
 	// Hooks defines mandatory preProvision and postTeardown Jobs (e.g. external resource teardown)
 	// automatically attached whenever this service is included in a PreviewEnvironment.

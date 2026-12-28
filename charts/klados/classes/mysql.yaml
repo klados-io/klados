@@ -1,0 +1,78 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: mysql
+spec:
+  # An empty MySQL for one preview.
+  params:
+    image: {default: "mysql:8.4"}
+    database: {default: app}
+    storage: {default: 2Gi}
+    memory: {default: 1Gi, description: Memory limit of the pod.}
+  secrets:
+    - name: password
+    - name: rootPassword
+  database: Own
+  sleep: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        selector:
+          app: "{{.Name}}"
+        ports:
+          - {name: mysql, port: 3306}
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: "{{.Name}}"
+      spec:
+        serviceName: "{{.Name}}"
+        replicas: 1
+        selector:
+          matchLabels:
+            app: "{{.Name}}"
+        template:
+          metadata:
+            labels:
+              app: "{{.Name}}"
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999}
+            containers:
+              - name: mysql
+                image: "{{.Param.image}}"
+                env:
+                  - {name: MYSQL_DATABASE, value: "{{.Param.database}}"}
+                  - {name: MYSQL_USER, value: klados}
+                  - name: MYSQL_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: password}}
+                  - name: MYSQL_ROOT_PASSWORD
+                    valueFrom: {secretKeyRef: {name: "{{.SecretName}}", key: rootPassword}}
+                ports:
+                  - {name: mysql, containerPort: 3306}
+                readinessProbe:
+                  tcpSocket: {port: 3306}
+                  periodSeconds: 2
+                resources:
+                  requests: {cpu: 100m, memory: 512Mi}
+                  limits: {memory: "{{.Param.memory}}"}
+                volumeMounts:
+                  - {name: data, mountPath: /var/lib/mysql}
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: [ReadWriteOnce]
+              resources:
+                requests:
+                  storage: "{{.Param.storage}}"
+  outputs:
+    url: "mysql://klados:{{.Secret.password}}@{{.Host}}:3306/{{.Param.database}}"
+    port: "3306"
+    user: klados
+    password: "{{.Secret.password}}"
+    database: "{{.Param.database}}"
+  env:
+    DATABASE_URL: url

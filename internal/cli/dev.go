@@ -75,12 +75,7 @@ func newDevCmd(gf *globalFlags) *cobra.Command {
 		httpRouteRef   string
 		useBaggage     bool
 		rewriteSvcURLs bool
-		pgCluster      string
-		pgMode         string
-		pgCopyMode     string
-		noPG           bool
-		redisMode      string
-		noRedis        bool
+		resources      resourceFlags
 		ttl            string
 		idleSleep      string
 	)
@@ -193,15 +188,12 @@ hot-reload file sync) modes.`,
 				httpRouteRef:   httpRouteRef,
 				useBaggage:     useBaggage,
 				rewriteSvcURLs: rewriteSvcURLs,
-				pgCluster:      pgCluster,
-				pgMode:         pgMode,
-				pgCopyMode:     pgCopyMode,
-				noPG:           noPG,
-				redisMode:      redisMode,
-				noRedis:        noRedis,
 				ttl:            ttl,
 				idleSleep:      idleSleep,
 			})
+			if desiredSpec.Resources, err = resources.apply(desiredSpec.Resources); err != nil {
+				return err
+			}
 
 			key := types.NamespacedName{Namespace: ns, Name: previewName}
 			out := cmd.OutOrStdout()
@@ -290,12 +282,7 @@ hot-reload file sync) modes.`,
 	cmd.Flags().StringVar(&httpRouteRef, "http-route", "", "Baseline Gateway API HTTPRoute name")
 	cmd.Flags().BoolVar(&useBaggage, "baggage", false, "Use W3C baggage header matching")
 	cmd.Flags().BoolVar(&rewriteSvcURLs, "rewrite-service-urls", false, "Rewrite service URLs in preview pods (mesh-free east-west routing)")
-	cmd.Flags().StringVar(&pgCluster, "pg-cluster", "", "Source CloudNativePG Cluster name")
-	cmd.Flags().StringVar(&pgMode, "pg-mode", "", "Postgres isolation mode (ephemeral-schema, pg18-reflink, snapshot-clone, shared)")
-	cmd.Flags().StringVar(&pgCopyMode, "pg-copy-mode", "", "Postgres ephemeral-schema copy mode (empty, schema, data)")
-	cmd.Flags().BoolVar(&noPG, "no-postgres", false, "Disable Postgres provisioning")
-	cmd.Flags().StringVar(&redisMode, "redis-mode", "", "Redis isolation mode (ephemeral or logical-db)")
-	cmd.Flags().BoolVar(&noRedis, "no-redis", false, "Disable Redis provisioning")
+	resources.addFlags(cmd)
 	cmd.Flags().StringVar(&ttl, "ttl", "", "Preview TTL duration (e.g. 24h)")
 	cmd.Flags().StringVar(&idleSleep, "idle-sleep-after", "", "Idle sleep duration (e.g. 30m)")
 
@@ -532,7 +519,7 @@ func devAttachable(cur *previewv1alpha1.PreviewEnvironment, plans []devServicePl
 			if !runsPostReady {
 				return false
 			}
-		case "PostgresReady", "RedisReady", "EphemeralServicesReady", "ExternalSecretsReady", "RoutingReady":
+		case "ResourcesReady", "RoutingReady":
 			return false
 		}
 	}
@@ -569,12 +556,6 @@ type devSpecInputs struct {
 	httpRouteRef   string
 	useBaggage     bool
 	rewriteSvcURLs bool
-	pgCluster      string
-	pgMode         string
-	pgCopyMode     string
-	noPG           bool
-	redisMode      string
-	noRedis        bool
 	ttl            string
 	idleSleep      string
 }
@@ -611,26 +592,7 @@ func buildDevPreviewSpec(in devSpecInputs) previewv1alpha1.PreviewEnvironmentSpe
 				UnifiedSubdomain:   r.UnifiedSubdomain,
 			}
 		}
-		if pg := in.devCfg.Postgres; pg != nil {
-			spec.Postgres = &previewv1alpha1.PostgresSpec{
-				Enabled:          pg.Enabled,
-				ClusterRef:       pg.Cluster,
-				Mode:             previewv1alpha1.PostgresMode(pg.Mode),
-				CopyMode:         previewv1alpha1.PostgresCopyMode(pg.CopyMode),
-				TemplateDatabase: pg.TemplateDB,
-				EnvVarName:       pg.EnvVar,
-			}
-		}
-		if rd := in.devCfg.Redis; rd != nil {
-			spec.Redis = &previewv1alpha1.RedisSpec{
-				Enabled:     rd.Enabled,
-				Mode:        previewv1alpha1.RedisMode(rd.Mode),
-				ServiceRef:  rd.Service,
-				Port:        rd.Port,
-				EnvVarName:  rd.EnvVar,
-				EnvVarNames: append([]string(nil), rd.ExtraEnvVars...),
-			}
-		}
+		spec.Resources = resourcesOfSession(in.devCfg.Resources, svcs)
 	}
 
 	if in.ttl != "" {
@@ -662,33 +624,6 @@ func buildDevPreviewSpec(in devSpecInputs) previewv1alpha1.PreviewEnvironmentSpe
 			spec.Routing.RewriteServiceURLs = true
 		}
 	}
-	if in.noPG {
-		f := false
-		spec.Postgres = &previewv1alpha1.PostgresSpec{Enabled: &f}
-	} else if in.pgCluster != "" || in.pgMode != "" || in.pgCopyMode != "" {
-		if spec.Postgres == nil {
-			spec.Postgres = &previewv1alpha1.PostgresSpec{}
-		}
-		if in.pgCluster != "" {
-			spec.Postgres.ClusterRef = in.pgCluster
-		}
-		if in.pgMode != "" {
-			spec.Postgres.Mode = previewv1alpha1.PostgresMode(in.pgMode)
-		}
-		if in.pgCopyMode != "" {
-			spec.Postgres.CopyMode = previewv1alpha1.PostgresCopyMode(in.pgCopyMode)
-		}
-	}
-	if in.noRedis {
-		f := false
-		spec.Redis = &previewv1alpha1.RedisSpec{Enabled: &f}
-	} else if in.redisMode != "" {
-		if spec.Redis == nil {
-			spec.Redis = &previewv1alpha1.RedisSpec{}
-		}
-		spec.Redis.Mode = previewv1alpha1.RedisMode(in.redisMode)
-	}
-
 	return spec
 }
 
@@ -729,12 +664,7 @@ func upsertDevPreview(
 		if desired.Routing != nil && latest.Spec.Routing == nil {
 			latest.Spec.Routing = desired.Routing
 		}
-		if desired.Postgres != nil && latest.Spec.Postgres == nil {
-			latest.Spec.Postgres = desired.Postgres
-		}
-		if desired.Redis != nil && latest.Spec.Redis == nil {
-			latest.Spec.Redis = desired.Redis
-		}
+		latest.Spec.Resources = mergeDevResources(latest.Spec.Resources, desired.Resources)
 		if desired.TTL != "" {
 			latest.Spec.TTL = desired.TTL
 		}
@@ -808,11 +738,8 @@ func printDevBanner(w io.Writer, p *previewv1alpha1.PreviewEnvironment) {
 	if s.RoutingHeader != "" {
 		fmt.Fprintf(w, "  Routing Header: %s\n", s.RoutingHeader)
 	}
-	if s.PostgresDatabase != "" {
-		fmt.Fprintf(w, "  Postgres DB:    %s (%s)\n", s.PostgresDatabase, s.PostgresCopyMethod)
-	}
-	if s.RedisService != "" {
-		fmt.Fprintf(w, "  Redis:          %s\n", s.RedisService)
+	for _, r := range s.Resources {
+		fmt.Fprintf(w, "  Resource:       %s (%s)\n", r.Name, r.Type)
 	}
 	fmt.Fprintln(w)
 }
@@ -1095,7 +1022,7 @@ func runSingleDevService(
 		}
 	}
 
-	// Log active ingress port mappings and outbound DB/Redis/service forwards.
+	// Log active ingress port mappings and outbound resource/service forwards.
 	ports := info.Ports
 	if len(ports) == 0 {
 		ports = status.DevPorts
@@ -1199,7 +1126,7 @@ func mergeHostAndPreviewEnv(hostEnv []string, previewEnv map[string]string) []st
 		}
 	}
 	// Preserve host runtime essentials (PATH, HOME, USER, SHELL, GOPATH, NVM_DIR, etc.) while
-	// overriding app config, DB/Redis credentials, and preview env vars from the cluster pod.
+	// overriding app config, resource credentials, and preview env vars from the cluster pod.
 	preserveHost := map[string]struct{}{
 		"PATH": {}, "HOME": {}, "USER": {}, "LOGNAME": {}, "SHELL": {}, "TERM": {},
 		"PWD": {}, "TMPDIR": {}, "LANG": {}, "LC_ALL": {}, "HOSTNAME": {},

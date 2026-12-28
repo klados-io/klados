@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -389,7 +390,7 @@ func buildPreviewPodTemplateWithContext(
 	swappedSvcHosts map[string]string,
 	lockedEnvs []previewv1alpha1.EnvVarOverride,
 	hookOutputs map[string]string,
-	extraTemplateVars map[string]string, // additional {{...}} placeholders (Postgres, Redis, EphemeralServices)
+	extraTemplateVars map[string]string, // additional {{...}} placeholders (outputs of resources)
 	esoSecretRenameMap map[string]string, // baseline K8s Secret -> ESO-synced preview K8s Secret
 	artifacts *workloadReconcileArtifacts,
 ) (corev1.PodTemplateSpec, error) {
@@ -549,8 +550,8 @@ func buildPreviewPodTemplateFull(
 		if i == targetIdx && (!hasOverride || co.Resources == nil) {
 			if svc.Resources != nil {
 				ctr.Resources = *svc.Resources.DeepCopy()
-			} else if preview.Spec.Resources != nil {
-				ctr.Resources = *preview.Spec.Resources.DeepCopy()
+			} else if preview.Spec.ContainerResources != nil {
+				ctr.Resources = *preview.Spec.ContainerResources.DeepCopy()
 			}
 		}
 	}
@@ -1189,10 +1190,17 @@ func upsertNetworkPolicy(ctx context.Context, c client.Client, scheme *runtime.S
 	})
 }
 
+// serviceObjects selects the objects of a preview's services. The resource engine takes care of the rest.
+func serviceObjects(previewName string) client.MatchingLabelsSelector {
+	selector := labels.SelectorFromSet(previewEnvLabels(previewName))
+	notResource, _ := labels.NewRequirement(LabelResource, selection.DoesNotExist, nil)
+	return client.MatchingLabelsSelector{Selector: selector.Add(*notResource)}
+}
+
 // cleanupStaleWorkloads deletes any preview-labeled Deployments, StatefulSets, Services,
 // ConfigMaps, NetworkPolicies, and (when deletePVCs is true) PVCs that are no longer in the desired set.
 func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName string, artifacts *workloadReconcileArtifacts, deletePVCs bool) error {
-	matchLabels := client.MatchingLabels(previewEnvLabels(previewName))
+	matchLabels := serviceObjects(previewName)
 	preview := &previewv1alpha1.PreviewEnvironment{ObjectMeta: metav1.ObjectMeta{Name: previewName}}
 
 	deploys := &appsv1.DeploymentList{}
@@ -1201,9 +1209,6 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	}
 	for i := range deploys.Items {
 		d := &deploys.Items[i]
-		if d.Labels["klados.io/component"] == "redis" || d.Labels["klados.io/component"] == "postgres-ephemeral" || d.Labels["klados.io/component"] == "ephemeral-service" {
-			continue
-		}
 		if _, keep := artifacts.Deployments[d.Name]; !keep {
 			if err := c.Delete(ctx, d); err != nil && !apierrors.IsNotFound(err) {
 				return err
@@ -1230,9 +1235,6 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	}
 	for i := range svcs.Items {
 		s := &svcs.Items[i]
-		if s.Labels["klados.io/component"] == "redis" || s.Labels["klados.io/component"] == "postgres-ephemeral" || s.Labels["klados.io/component"] == "ephemeral-service" {
-			continue
-		}
 		if _, keep := artifacts.Services[s.Name]; !keep {
 			if err := c.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
 				return err
@@ -1246,9 +1248,6 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	}
 	for i := range cms.Items {
 		cm := &cms.Items[i]
-		if cm.Labels["klados.io/component"] == "ephemeral-service" {
-			continue
-		}
 		if _, keep := artifacts.ConfigMaps[cm.Name]; !keep {
 			if err := c.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
 				return err
@@ -1279,10 +1278,6 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 		}
 		for i := range pvcs.Items {
 			pvc := &pvcs.Items[i]
-			// The Postgres provisioner owns the volume of the ephemeral Postgres pod.
-			if pvc.Labels["klados.io/component"] == "postgres-ephemeral" {
-				continue
-			}
 			// Keep live PVCs created by active preview StatefulSet VolumeClaimTemplates.
 			if pvc.Labels["klados.io/component"] == "statefulset-pvc" {
 				if svcName := pvc.Labels["klados.io/service"]; svcName != "" {
@@ -1303,9 +1298,6 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	if err := c.List(ctx, nps, client.InNamespace(ns), matchLabels); err == nil {
 		for i := range nps.Items {
 			np := &nps.Items[i]
-			if np.Labels["klados.io/component"] == "redis" || np.Labels["klados.io/component"] == "postgres-ephemeral" || np.Labels["klados.io/component"] == "ephemeral-service" {
-				continue
-			}
 			if _, keep := artifacts.NetworkPolicies[np.Name]; !keep {
 				if err := c.Delete(ctx, np); err != nil && !apierrors.IsNotFound(err) {
 					return err
@@ -1324,16 +1316,13 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 // the shared preview Secret so postTeardown hooks can still read hook outputs and detach/unregister PVCs.
 func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, deletePersistent bool) error {
 	ns := preview.Spec.BaseNamespace
-	matchLabels := client.MatchingLabels(previewEnvLabels(preview.Name))
+	matchLabels := serviceObjects(preview.Name)
 
 	deploys := &appsv1.DeploymentList{}
 	if err := c.List(ctx, deploys, client.InNamespace(ns), matchLabels); err != nil {
 		return fmt.Errorf("list preview Deployments for teardown: %w", err)
 	}
 	for i := range deploys.Items {
-		if deploys.Items[i].Labels["klados.io/component"] == "redis" || deploys.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" || deploys.Items[i].Labels["klados.io/component"] == "ephemeral-service" {
-			continue
-		}
 		if delErr := c.Delete(ctx, &deploys.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
 			return delErr
 		}
@@ -1354,9 +1343,6 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 		return fmt.Errorf("list preview Services for teardown: %w", err)
 	}
 	for i := range svcs.Items {
-		if svcs.Items[i].Labels["klados.io/component"] == "redis" || svcs.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" || svcs.Items[i].Labels["klados.io/component"] == "ephemeral-service" {
-			continue
-		}
 		if delErr := c.Delete(ctx, &svcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
 			return delErr
 		}
@@ -1367,9 +1353,6 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 		return fmt.Errorf("list preview ConfigMaps for teardown: %w", err)
 	}
 	for i := range cms.Items {
-		if cms.Items[i].Labels["klados.io/component"] == "ephemeral-service" {
-			continue
-		}
 		if delErr := c.Delete(ctx, &cms.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
 			return delErr
 		}
@@ -1403,9 +1386,6 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 	nps := &networkingv1.NetworkPolicyList{}
 	if err := c.List(ctx, nps, client.InNamespace(ns), matchLabels); err == nil {
 		for i := range nps.Items {
-			if nps.Items[i].Labels["klados.io/component"] == "redis" || nps.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" || nps.Items[i].Labels["klados.io/component"] == "ephemeral-service" {
-				continue
-			}
 			if delErr := c.Delete(ctx, &nps.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
 				return delErr
 			}
@@ -1528,13 +1508,17 @@ func inspectPodIssue(ctx context.Context, c client.Client, ns, previewName, targ
 	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(previewSelectorLabels(previewName, targetService))); err != nil {
 		return podIssue{}
 	}
+	return worstPodIssue(newestRevisionPods(pods.Items), maxRestarts, imagePullTimeout, now)
+}
+
+func worstPodIssue(pods []*corev1.Pod, maxRestarts int32, imagePullTimeout time.Duration, now time.Time) podIssue {
 	var best podIssue
 	consider := func(candidate podIssue) {
 		if candidate.severity() > best.severity() {
 			best = candidate
 		}
 	}
-	for _, pod := range newestRevisionPods(pods.Items) {
+	for _, pod := range pods {
 		startedAt := pod.CreationTimestamp.Time
 		unschedulable := false
 		for _, cond := range pod.Status.Conditions {

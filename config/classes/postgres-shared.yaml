@@ -1,0 +1,25 @@
+apiVersion: klados.io/v1alpha1
+kind: ResourceClass
+metadata:
+  name: postgres-shared
+spec:
+  # The database that the baseline uses too. Previews can see and change its data.
+  params:
+    host: {locked: true}
+    name: {default: app, locked: true, description: Name of the database.}
+    secret: {locked: true, description: Secret with the keys username and password.}
+  secrets:
+    - name: user
+      from: {name: "{{.Param.secret}}", key: username}
+    - name: password
+      from: {name: "{{.Param.secret}}", key: password}
+  database: Shared
+  outputs:
+    url: "postgresql://{{urlquery .Secret.user}}:{{urlquery .Secret.password}}@{{.Param.host}}:5432/{{.Param.name}}"
+    host: "{{.Param.host}}"
+    port: "5432"
+    user: "{{.Secret.user}}"
+    password: "{{.Secret.password}}"
+    database: "{{.Param.name}}"
+  env:
+    DATABASE_URL: url

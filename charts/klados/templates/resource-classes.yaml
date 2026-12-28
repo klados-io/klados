@@ -1,0 +1,6 @@
+{{- if .Values.resourceClasses.install }}
+{{- range $path, $class := .Files.Glob "classes/*.yaml" }}
+---
+{{ $class | toString }}
+{{- end }}
+{{- end }}

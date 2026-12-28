@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -129,11 +129,6 @@
                 <td><span class="pill pill-purple">Required</span></td>
                 <td>Wildcard domain for <code>klados-proxy</code> (<code>preview.example.com</code>) or Gateway API subdomain routes (<code>staging.example.com</code>).</td>
               </tr>
-              <tr>
-                <td><code>PG_CLUSTER</code></td>
-                <td><span class="pill pill-green">Optional</span></td>
-                <td>CloudNativePG <code>Cluster</code> name in <code>PREVIEW_NAMESPACE</code> (for example, <code>staging-pg</code>).</td>
-              </tr>
             </tbody>
           </table>
         </div>
@@ -169,7 +164,6 @@ variables:
   PREVIEW_NAMESPACE: "staging"
   TARGET_SERVICE: "api-service"
   PROXY_DOMAIN: "preview.example.com"
-  PG_CLUSTER: "staging-pg"
   PREVIEW_IMAGE: "${CI_REGISTRY_IMAGE}:${PREVIEW_NAME}-${CI_COMMIT_SHORT_SHA}"
 
 build_preview_image:
@@ -209,10 +203,8 @@ deploy_preview:
         --proxy-domain "${PROXY_DOMAIN}" \
         --baggage \
         --random-header \
-        --pg-cluster "${PG_CLUSTER}" \
-        --pg-mode ephemeral-schema \
-        --pg-copy-mode schema \
-        --redis-mode ephemeral \
+        --resource db=postgres \
+        --resource cache=redis \
         --idle-sleep-after 30m \
         --ttl 24h \
         --wait \
@@ -250,10 +242,8 @@ stop_preview:
         --namespace "${PREVIEW_NAMESPACE}" \
         --swap "${TARGET_SERVICE}=${PREVIEW_IMAGE},route=${TARGET_SERVICE}-route" \
         --base-domain "staging.example.com" \
-        --pg-cluster "${PG_CLUSTER}" \
-        --pg-mode pg18-reflink \
-        --pg-template-db staging_template \
-        --redis-mode ephemeral \
+        --resource db=postgres \
+        --resource cache=redis \
         --ttl 24h \
         --wait \
         --json)

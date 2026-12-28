@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Redis — Klados Documentation</title>
-  <meta name="description" content="Isolate Redis caches, BullMQ queues, Redis Streams, and Pub/Sub per preview environment with ephemeral Redis pods or logical-db leases." />
+  <meta name="description" content="A Redis per preview for caches, BullMQ, Streams, and Pub/Sub, or a numbered database on a Redis that you run." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -56,13 +56,13 @@
         </div>
 
         <div class="sidebar-group">
-          <div class="sidebar-title">Stateful services</div>
+          <div class="sidebar-title">Resources</div>
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link active" href="redis.html">Redis</a>
           <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
           <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
-          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
         </div>
 
         <div class="sidebar-group">
@@ -95,119 +95,86 @@
       <nav class="docs-breadcrumb" aria-label="Breadcrumb">
         <a href="index.html">Docs</a>
         <span aria-hidden="true">/</span>
-        <a href="stateful-services.html">Stateful services</a>
+        <a href="stateful-services.html">Resources</a>
         <span aria-hidden="true">/</span>
         <span>Redis</span>
       </nav>
 
       <h1>Redis</h1>
       <p class="docs-lead">
-        Give every preview environment an isolated Redis sandbox for caching, BullMQ background jobs, Redis Streams, and Pub/Sub—with zero cross-preview key or channel leakage.
+        Each preview can have a Redis of its own, which all its services share. Redis is a <a href="stateful-services.html">resource</a> like any other. There are two classes:
       </p>
 
-      <!-- Mode comparison -->
-      <section id="modes" class="docs-section">
-        <h2>Choosing a Redis mode</h2>
+      <section id="overview" class="docs-section">
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Mode</th>
-                <th>Isolation level</th>
-                <th>BullMQ / Streams / Pub/Sub</th>
-                <th>Overhead</th>
+                <th>Class</th>
+                <th>What a preview gets</th>
+                <th>BullMQ, Streams, Pub/Sub</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><code>ephemeral</code> <span class="pill pill-amber">Default</span></td>
-                <td>Dedicated pod, random password, <code>NetworkPolicy</code></td>
-                <td><span class="pill pill-green">Full</span></td>
-                <td>~32 MiB RAM request, starts in &lt; 1s</td>
+                <td><code>redis</code> (recommended)</td>
+                <td>A Redis pod</td>
+                <td>All work</td>
               </tr>
               <tr>
-                <td><code>logical-db</code></td>
-                <td>Exclusive numbered DB (<code>1..maxDbIndex</code>) on shared standalone Redis</td>
-                <td><span class="pill pill-purple">Pub/Sub is server-global</span></td>
-                <td>Zero extra pods</td>
+                <td><code>redis-shared-db</code></td>
+                <td>A numbered database on a Redis that you run</td>
+                <td>Pub/Sub reaches all databases of the server, so previews can receive each other's messages</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <p>Both set <code>REDIS_URL</code> and work with clients for a single Redis. If your baseline runs Redis Cluster, previews don't exercise its commands and hash slots.</p>
       </section>
 
-      <!-- ephemeral mode -->
-      <section id="ephemeral" class="docs-section">
-        <h2><code>ephemeral</code> mode (default &amp; recommended)</h2>
-        <p>
-          Because Redis Pub/Sub is server-global across logical database indexes (<code>SELECT N</code>), <code>ephemeral</code> is the default and recommended mode whenever your services use BullMQ, Redis Streams, or Pub/Sub.
-        </p>
-
+      <section id="a-redis-per-preview-redis" class="docs-section">
+        <h2>A Redis per preview: <code>redis</code></h2>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>Ephemeral Redis configuration</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre>spec:
-  redis:
-    mode: ephemeral
-    image: redis:7-alpine        # optional
-    port: 6379                   # optional
-    envVarName: REDIS_URL        # primary environment variable
-    envVarNames:                 # optional additional environment variables
-      - BULLMQ_REDIS_URL
-      - JOBS_REDIS_URL
-    auth: true                   # default true: random per-preview --requirepass
-    networkPolicy: true          # default true: restrict ingress to this preview's pods
-    maxMemory: "192mb"           # optional
-    maxMemoryPolicy: noeviction  # default noeviction (safe for queues; set allkeys-lru for pure caches)
-    sleepWhenIdle: false         # default false: set true to stop Redis while the preview sleeps</pre>
+          <pre>resources:
+  - name: cache
+    class: redis
+    env:                           # optional; default REDIS_URL: url
+      REDIS_URL: url
+      JOBS_REDIS_URL: url
+    params:
+      maxmemory: 64mb              # default 192mb
+      maxmemoryPolicy: allkeys-lru # default noeviction, which never drops the jobs of a queue</pre>
         </div>
-
-        <p>In <code>ephemeral</code> mode, Klados automatically:</p>
-        <ul>
-          <li>Reconciles a lightweight single-replica <code>Deployment</code> with persistence turned off, a <code>ClusterIP</code> <code>Service</code> (<code>redis-prev-&lt;name&gt;</code>, 256 MiB default memory limit), a per-preview password <code>Secret</code> (<code>redis-prev-&lt;name&gt;-auth</code>), and an isolating <code>NetworkPolicy</code>.</li>
-          <li>Injects <code>redis://:&lt;password&gt;@redis-prev-&lt;name&gt;:6379/0</code> into all configured Redis environment variables across preview workloads and init containers.</li>
-          <li>Deletes all ephemeral Redis resources on teardown—avoiding Pub/Sub leakage, the numbered-database limit, and <code>FLUSHDB</code> calls.</li>
-        </ul>
-        <p>Redis keeps running while the preview sleeps. With <code>sleepWhenIdle: true</code> it stops too, and everything in it is lost, such as sessions and queued jobs.</p>
+        <p>Klados runs one pod with a random password and a <code>NetworkPolicy</code> that lets only the preview connect. Other params are <code>image</code> (default <code>redis:7-alpine</code>) and <code>memory</code>, the memory limit of the pod (default <code>256Mi</code>). Keep <code>memory</code> above <code>maxmemory</code>.</p>
+        <p>Redis keeps its data in memory only. It therefore keeps running while the preview sleeps.</p>
+        <p>The outputs are <code>url</code>, <code>host</code>, <code>port</code>, and <code>password</code>.</p>
       </section>
 
-      <!-- logical-db mode -->
-      <section id="logical-db" class="docs-section">
-        <h2><code>logical-db</code> mode (shared standalone Redis)</h2>
-        <p>
-          Allocates an exclusive logical database index (<code>1</code> through <code>maxDbIndex</code>, reserving <code>0</code> for baseline) on a shared standalone Redis instance using optimistic locking on <code>ConfigMap/klados-redis-leases</code>.
-        </p>
+      <section id="a-database-on-a-shared-redis-redis-shared-db" class="docs-section">
+        <h2>A database on a shared Redis: <code>redis-shared-db</code></h2>
+        <p>This class needs no pod per preview. Each preview gets one of the databases 1 to 15 of a Redis that you run. The params that name the server are locked, so they belong in a <code>ServiceProfile</code>:</p>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>Authenticated TLS shared Redis (logical-db)</span>
+            <span>YAML</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre>spec:
-  redis:
-    mode: logical-db
-    serviceRef: staging-redis
-    port: 6379
-    maxDbIndex: 63
-    tls: true                    # injects rediss:// URL
-    authSecretRef:
-      name: staging-redis-auth
-      passwordKey: password
-      # usernameKey: username    # optional for Redis ACL users
-    envVarName: REDIS_URL</pre>
+          <pre>resources: # in a ServiceProfile
+  - name: cache
+    class: redis-shared-db
+    params:
+      host: staging-redis
+      secret: staging-redis-auth   # leave it out when Redis has no password
+      secretKey: password          # default</pre>
         </div>
-        <p>
-          On teardown, Klados connects over TCP or TLS RESP, runs <code>AUTH</code> (when configured), <code>SELECT &lt;idx&gt;</code>, and <code>FLUSHDB</code>, and releases the lease. If the shared Redis instance remains unreachable past the teardown timeout (default <code>2m</code>), Klados emits a <code>RedisFlushSkipped</code> warning event recording the unflushed index and releases the lease so deletion completes cleanly.
-        </p>
-      </section>
-
-      <!-- Limitations -->
-      <section id="limitations" class="docs-section">
-        <h2>Redis Cluster note</h2>
-        <div class="callout callout-cyan">
-          <strong>Redis Cluster topology:</strong> Redis Cluster doesn't support numbered logical databases (<code>SELECT N</code>), so <code>logical-db</code> can't be used with Redis Cluster. If your baseline runs Redis Cluster, keep <code>mode: ephemeral</code> (the default) for an isolated standalone Redis instance per preview; cluster-specific commands and hash-slot behavior aren't exercised in previews.
+        <p>Redis itself keeps the list of databases in use, in the key <code>klados:databases</code> of database 0. Klados empties a database before a preview gets it and when the preview is deleted. If Redis can't be reached then, the preview is deleted anyway, and its database stays reserved until you remove it from the list with <code>HDEL klados:databases &lt;number&gt;</code>.</p>
+        <div class="callout callout-amber">
+          <p>A Redis that loses its data on restart loses the list too, and could then give one database to two previews. Use the class <code>redis</code> for such a server.</p>
         </div>
+        <p>For more than 15 databases, TLS, or a Redis user name, copy the class under another name and change its two Jobs.</p>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">
@@ -224,10 +191,9 @@
 
     <aside class="docs-toc" aria-label="On this page">
       <div class="docs-toc-title">On this page</div>
-      <a class="docs-toc-link active" href="#modes">Choosing a mode</a>
-      <a class="docs-toc-link" href="#ephemeral">ephemeral mode</a>
-      <a class="docs-toc-link" href="#logical-db">logical-db mode</a>
-      <a class="docs-toc-link" href="#limitations">Redis Cluster note</a>
+      <a class="docs-toc-link active" href="#overview">Overview</a>
+      <a class="docs-toc-link" href="#a-redis-per-preview-redis">A Redis per preview</a>
+      <a class="docs-toc-link" href="#a-database-on-a-shared-redis-redis-shared-db">A database on a shared Redis</a>
     </aside>
   </div>
 

@@ -12,10 +12,11 @@ fi
 echo "==> Installing Gateway API CRDs (v1.2.1)"
 kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml
 
-echo "==> Installing PreviewEnvironment CRD"
-kubectl apply -f config/crd/klados.io_previewenvironments.yaml
+echo "==> Installing Klados CRDs and resource classes"
+make install-crd
+kubectl apply -f config/classes/
 
-echo "==> Creating staging namespace and demo workloads (api-service, redis, HTTPRoute)"
+echo "==> Creating staging namespace and demo workloads (api-service, HTTPRoute)"
 kubectl apply -f deploy/kind/staging-demo.yaml
 
 echo "==> Building and loading operator image (${IMG})"
@@ -33,4 +34,4 @@ echo "Local kind environment is ready! Try:"
 echo "  make build-cli"
 echo "  ./bin/klados up pr-42 -n staging -s api-service -i hashicorp/http-echo:0.2.3 \\"
 echo "    --http-route api-service-route --base-domain staging.local \\"
-echo "    --redis-service staging-redis --wait --json"
+echo "    --resource cache=redis --resource db=postgres --wait --json"

@@ -110,17 +110,9 @@ func TestIntegration_NxMonorepoManifestsAndServiceProfileExpansion(t *testing.T)
 		t.Fatalf("klados up nx-pr-42 failed: %v", err)
 	}
 
-	// Mark ephemeral Postgres -> init Job -> ephemeral Redis -> preProvision hook Job -> 3 expanded Deployments Ready!
-	markDeploymentReady(t, ns, "pg-ephem-nx-pr-42", 1)
-	eventually(t, 15*time.Second, func() error {
-		j := &batchv1.Job{}
-		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "prev-pg-init-nx-pr-42"}, j); err != nil {
-			return err
-		}
-		j.Status.Succeeded = 1
-		return k8sClient.Status().Update(ctx, j)
-	})
-	markDeploymentReady(t, ns, "redis-prev-nx-pr-42", 1)
+	// Mark Postgres -> Redis -> preProvision hook Job -> 3 expanded Deployments Ready!
+	markStatefulSetReady(t, ns, "db-nx-pr-42", 1)
+	markDeploymentReady(t, ns, "cache-nx-pr-42", 1)
 
 	// Simulate preProvision hook writing SEED_TAG into hook output secret & succeeding.
 	if err := k8sClient.Create(ctx, &corev1.Secret{

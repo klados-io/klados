@@ -15,7 +15,7 @@ When a pull request modifies both application code and Kubernetes manifests (Hel
    - **Modified or new `Service`:** Stored in `services[].manifest.service` (`ports`, `headless`, `publishNotReadyAddresses`, `createIfMissing`), applied to `<svc>-<preview>` while leaving the baseline `Service` untouched.
    - **Modified or new `HTTPRoute`:** Stored in `routing.httpRouteOverrides`, applied to preview header and subdomain `HTTPRoute`s with `BackendRefs` automatically rewritten to `<svc>-<preview>` (baseline `HTTPRoute`s are never modified).
 3. **Isolation & locked `ServiceProfile` guardrails applied last:**
-   The operator applies PR manifest patches to the cloned baseline *before* injecting preview `DATABASE_URL` / `REDIS_URL` / ESO secrets, `PREVIEW_ID`, preview selector labels, and locked `ServiceProfile` overrides (`envOverrides`, `volumeOverrides`, `configMapOverrides`). A PR chart can never disable platform guardrails or hijack baseline traffic.
+   The operator applies PR manifest patches to the cloned baseline *before* setting the variables of the preview's resources, such as `DATABASE_URL`, and `PREVIEW_ID`, preview selector labels, and locked `ServiceProfile` overrides (`envOverrides`, `volumeOverrides`, `configMapOverrides`). A PR chart can never disable platform guardrails or hijack baseline traffic.
 
 ---
 
@@ -93,7 +93,7 @@ With `--jobs-as-hooks`, Helm `post-install` and `post-upgrade` `Job`s become `po
 | Resource / change | Supported | Behavior in branched preview |
 | --- | --- | --- |
 | `Deployment` / `StatefulSet` `PodSpec` (args, command, probes, ports, env, envFrom, volumes, volumeMounts, resources, sidecars, initContainers, safe `securityContext`, pod annotations) | **Yes** | Applied via Strategic Merge Patch (`podSpecPatch`) before Klados isolation and locked `ServiceProfile` overrides |
-| Brand-new `Deployment` / `StatefulSet` + `Service` in PR | **Yes** | Created as `<svc>-<preview>` with `createIfMissing: true`, wired to preview Postgres/Redis and `rewriteServiceUrls`, deleted on teardown |
+| Brand-new `Deployment` / `StatefulSet` + `Service` in PR | **Yes** | Created as `<svc>-<preview>` with `createIfMissing: true`, wired to the preview's resources and `rewriteServiceUrls`, deleted on teardown |
 | Modified or new `ConfigMap` (added/changed/removed keys) | **Yes** | Cloned/created as preview-scoped ConfigMap and rewired into preview pods; referencing workloads are auto-included |
 | Modified `Service` ports / headless setting | **Yes** | Applied to preview `Service` `<svc>-<preview>`; baseline `Service` untouched |
 | Modified or new Gateway API `HTTPRoute` rules | **Yes** | Applied to preview header/subdomain `HTTPRoute`s with preview header/baggage match and rewritten `BackendRefs`; baseline `HTTPRoute` untouched |

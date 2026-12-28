@@ -5,8 +5,9 @@ metadata:
   namespace: staging
 ---
 # Operator Role scoped to a single namespace.
-# Note on Secrets (S4): the operator reads CNPG credentials (<cluster>-superuser / <cluster>-app)
-# and optional Redis auth secrets, and manages per-preview secrets (prev-*-secrets, prev-pg-role-*, redis-prev-*-auth).
+# Note on Secrets (S4): the operator reads the Secrets that resource classes and copies name, and manages the
+# Secrets of previews (prev-*-secrets, klados-resource-*). A class that makes objects of other kinds, such as
+# those of another operator, needs one more Role for this ServiceAccount.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -70,14 +71,14 @@ roleRef:
   kind: Role
   name: klados-manager
 ---
-# Cluster-scoped read access to KladosClusterPolicy so the namespaced controller cache can watch cluster policies (M14).
+# Cluster-scoped read access to KladosClusterPolicy and ResourceClass, which the namespaced controller watches (M14).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: klados-cluster-policy-reader
 rules:
   - apiGroups: ["klados.io"]
-    resources: ["kladosclusterpolicies"]
+    resources: ["kladosclusterpolicies", "resourceclasses"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["external-secrets.io"]
     resources: ["clustersecretstores"]

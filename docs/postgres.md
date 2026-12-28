@@ -1,79 +1,80 @@
 # PostgreSQL isolation
 
-Klados provisions an isolated PostgreSQL branch for each `PreviewEnvironment` custom resource so all swapped services in a multi-service preview share the same database branch without affecting the baseline environment or other previews.
+Each preview can have a PostgreSQL database of its own, which all its services share. PostgreSQL is a [resource](resources.md) like any other, and there are five ways to get one:
 
-Configure PostgreSQL isolation in `spec.postgres`.
+| Way | Data | Works with | Time to create |
+| --- | --- | --- | --- |
+| [`postgres`](#an-empty-database-postgres) | Empty, for your migrations to fill | Any application | A few seconds |
+| [`postgres-copy`](#a-copy-with-pg_dump-postgres-copy) | The schema of a baseline database, or its rows too | Any PostgreSQL, including RDS | Depends on the size |
+| [`postgres-branch`](#a-branch-of-a-template-database-postgres-branch) | All data of a template database | PostgreSQL 15 or later that you run | About a second on PostgreSQL 18 with copy-on-write storage |
+| [Copy of a `Cluster`](#copy-a-cloudnativepg-cluster) | All data, from a volume snapshot | CloudNativePG and a CSI driver with snapshots | 15 to 30 seconds with a snapshot that exists |
+| [`postgres-shared`](#the-baseline-database-postgres-shared) | The live baseline database | Previews that only read | None |
 
----
-
-## `ephemeral-schema` mode
-
-Use `ephemeral-schema` mode when your baseline database uses Barman object-store backups (without CSI `VolumeSnapshot` support), runs on a managed service such as RDS, or doesn't use PostgreSQL 18 `file_copy_method=clone`. This mode leaves the baseline PostgreSQL cluster untouched.
-
-Klados creates one lightweight, password-protected, `NetworkPolicy`-isolated ephemeral PostgreSQL pod per preview (`pg-ephem-<name>`) and initializes every database in `spec.postgres.databases` according to `copyMode`:
-
-- **`empty`:** Creates empty databases so your services' init-container migrations build the schema from scratch.
-- **`schema` (default when `clusterRef` is set):** Atomically initializes a staging database (`<db>__init`), runs `pg_dump --schema-only --no-owner --no-privileges` against the baseline cluster using `<cluster>-app` read credentials, automatically copies rows from detected migration history tables (`pgmigrations`, `_prisma_migrations`, `drizzle.__drizzle_migrations`, `knex_migrations`, `typeorm_migrations`, `schema_migrations`, `flyway_schema_history`, `alembic_version`, `goose_db_version`, plus any custom `migrationTables`) so preview migration runners don't re-apply historical DDL, and renames `<db>__init` to the final database name only after all steps succeed.
-- **`data`:** Runs `pg_dump` with data into `<db>__init` before renaming, optionally restricted to specific tables with `seedTables` (for example, `["tenants", "plans"]`).
-
-```yaml
-spec:
-  postgres:
-    mode: ephemeral-schema
-    copyMode: schema
-    databases:
-      - name: app
-        clusterRef: main-pg
-        templateDatabase: app
-        migrationTables: ["public.custom_migrations"] # optional extra migration tables
-        services: ["api-service"]
-      - name: insights
-        templateDatabase: insights
-        copyMode: empty
-        services: ["insights"]
-```
-
-### Keep the data in a volume
-
-By default, the data lives in the pod, and Klados creates the databases again when the pod restarts. Set `storage` to keep it in a volume that lives as long as the preview:
-
-```yaml
-spec:
-  idleSleepAfter: 30m
-  postgres:
-    mode: ephemeral-schema
-    storage:
-      size: 5Gi
-      storageClassName: standard # optional: the cluster's default when omitted
-```
-
-With `storage`, the pod also stops while the preview sleeps, and the data is there when it wakes. Without it, the pod keeps running, because stopping it would lose the data. Adding `storage` to a running preview starts with an empty volume, so Klados creates the databases again. For a new major version of PostgreSQL, create a new preview.
-
-### TLS
-
-Some services refuse a database connection without TLS. Turn it on with `tls`:
-
-```yaml
-spec:
-  postgres:
-    mode: ephemeral-schema
-    tls:
-      enabled: true
-      sslMode: require # default
-```
-
-Klados creates a self-signed certificate and adds `?sslmode=<sslMode>` to the connection URLs. Some clients verify the certificate even with `require`. For node-postgres, use `sslMode: no-verify`. With `splitEnv` there is no URL, so set the mode with your client's own variable, such as `PGSSLMODE`.
+Every way gives the outputs `url`, `host`, `port`, `user`, `password`, and `database`, and sets `DATABASE_URL`. To use other variables, split connection settings, or several databases, see [Choose the variables](resources.md#choose-the-variables).
 
 ---
 
-## `pg18-reflink` mode
+## An empty database: `postgres`
 
-Use `pg18-reflink` mode for sub-second copy-on-write (CoW) branching with full baseline data—well suited for high-frequency AI coding agent loops and pull request previews.
+```yaml
+resources:
+  - name: db
+    class: postgres
+    params:
+      storage: 5Gi           # default 1Gi
+      sslmode: require       # default disable
+```
 
-Prerequisites on your baseline CloudNativePG `Cluster`:
+Klados runs one pod with a volume, a random password, and a `NetworkPolicy` that lets only the preview connect. The pod stops while the preview sleeps, and the data is there when it wakes.
 
-- PostgreSQL 18 or later on a copy-on-write filesystem (XFS with `reflink=1`, Btrfs, or OpenEBS ZFS).
-- `file_copy_method: "clone"` enabled in the CloudNativePG `Cluster`:
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `image` | `postgres:18-alpine` | Any image with the variables of the official one, for example `pgvector/pgvector:pg18` with `uid: "999"` |
+| `uid` | `70` | The user ID of `postgres` in the image: `70` for Alpine, `999` for Debian |
+| `database` | `app` | Name of the database |
+| `storage`, `memory` | `1Gi`, `512Mi` | Size of the volume, and the memory limit |
+| `sslmode` | `disable` | Added to the URL. The server accepts TLS with a self-signed certificate, so `require` works and `verify-full` doesn't. For node-postgres, use `no-verify`. |
+
+For a new major version of PostgreSQL, create a new preview: a server can't open the volume of an older version.
+
+---
+
+## A copy with `pg_dump`: `postgres-copy`
+
+The same pod, filled from a database of the baseline. It works with any PostgreSQL that the cluster can reach. The params that name the source are locked, so they belong in a `ServiceProfile`:
+
+```yaml
+apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: api
+  namespace: staging
+spec:
+  resources:
+    - name: db
+      class: postgres-copy
+      params:
+        sourceHost: main-pg-ro
+        sourceDatabase: app
+        sourceSecret: main-pg-app      # keys username and password; a user that can only read is enough
+        copy: schema                   # schema (default) or data
+```
+
+- **`copy: schema`** copies the tables without their rows. It keeps the rows of the tables where migration tools remember what they did (Prisma, Drizzle, Knex, TypeORM, Flyway, Alembic, Goose, Django, Rails, Sequelize, and others), so your migrations continue from there. Name others in `migrationTables`, separated by commas.
+- **`copy: data`** copies the rows too. Limit it with `tables: tenants,plans`.
+
+It also has the params of `postgres`. Klados loads the data under a temporary name and renames the database at the end, so your services never see half of it.
+
+---
+
+## A branch of a template database: `postgres-branch`
+
+Use this for full data in about a second. Each preview gets a copy of a template database on a server that you already run, with a user of its own.
+
+It's fast when PostgreSQL can share blocks between the copies. That needs:
+
+- PostgreSQL 18 or later on a copy-on-write file system (XFS with `reflink=1`, Btrfs, or OpenEBS ZFS).
+- `file_copy_method: "clone"`. For CloudNativePG:
 
 ```yaml
 apiVersion: postgresql.cnpg.io/v1
@@ -83,14 +84,29 @@ metadata:
   namespace: app
 spec:
   instances: 2
+  enableSuperuserAccess: true # creates the Secret main-pg-superuser
   imageName: ghcr.io/cloudnative-pg/postgresql:18
   postgresql:
     parameters:
       file_copy_method: "clone"
 ```
 
+Without these, the class works from PostgreSQL 15 on, but it copies every block. The log of the create Job then has a warning.
+
+All params that name the server are locked:
+
+```yaml
+resources: # in a ServiceProfile
+  - name: db
+    class: postgres-branch
+    params:
+      host: main-pg-rw
+      adminSecret: main-pg-superuser   # keys username and password; may create databases and users
+      template: app_template
+```
+
 > [!TIP]
-> **Lock-free template database (and automatic refresh):** Maintain a quiet `app_template` database and set `spec.postgres.templateDatabase: app_template`. Because `CREATE DATABASE ... WITH TEMPLATE` requires zero active connections on the template database, a dedicated template prevents lock contention with live baseline traffic. Refresh `app_template` from `app` on a schedule (or in your `main` CD pipeline) with a Kubernetes `CronJob`:
+> **Lock-free template database (and automatic refresh):** Maintain a quiet `app_template` database and set `template: app_template`. Because `CREATE DATABASE ... WITH TEMPLATE` requires zero active connections on the template database, a dedicated template prevents lock contention with live baseline traffic. Refresh `app_template` from `app` on a schedule (or in your `main` CD pipeline) with a Kubernetes `CronJob`:
 >
 > ```yaml
 > apiVersion: batch/v1
@@ -129,72 +145,52 @@ spec:
 >                   psql -d postgres -v ON_ERROR_STOP=1 -c 'ALTER DATABASE app_template_next RENAME TO app_template;'
 > ```
 
-When provisioning in `pg18-reflink` mode, Klados runs a short-lived `Job` (`RestartPolicy: Never`) that performs three steps:
+When a preview starts, a Job does three things:
 
-1. Verifies that `templateDatabase` exists and has no active connections (or ends them if `terminateTemplateConnections: true`), and inspects `SHOW file_copy_method` (reporting `status.postgresCopyMethod` and warning if the value isn't `clone`).
-2. Creates a dedicated least-privilege PostgreSQL role (`prev_role_<hash>`, with `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`) and a random password so CloudNativePG superuser credentials aren't exposed to preview pods.
-3. Clones the database owned by that role, then reassigns ownership of all non-system schemas (`public`, `events`, etc.), tables, partitioned tables, sequences, views, materialized views, functions, procedures, and custom types inside the cloned database to the preview role so preview migrations (`ALTER TABLE`, `DROP TABLE`, etc.) succeed without superuser privileges:
+1. It checks that the template exists and that nothing is connected to it. With `terminateConnections: "true"` it disconnects the others first.
+2. It creates a user with a random password and without special rights, so the preview never sees the admin password.
+3. It copies the database and makes the user the owner of everything in it, so migrations such as `ALTER TABLE` work.
 
-```sql
-CREATE DATABASE "prev_pr_42" WITH TEMPLATE "app_template" OWNER "prev_role_pr_42" STRATEGY = FILE_COPY;
-```
-
-On teardown, Klados drops `"prev_pr_42"` (`WITH (FORCE)`) and drops the preview role.
-
-### Multi-database, multi-cluster, and split connection environment variables
-
-Use `spec.postgres.databases` to branch multiple logical databases—even across different CloudNativePG clusters—and map each database to specific services. You can configure separate connection environment variables (`hostEnv`, `portEnv`, `userEnv`, `passwordEnv`, and `databaseEnv`) and multiple URL environment variables (`envVarNames`):
-
-```yaml
-spec:
-  postgres:
-    mode: pg18-reflink
-    databases:
-      - name: app
-        clusterRef: main-pg
-        templateDatabase: app_template
-        services: ["api-service"]
-        envVarName: DATABASE_URL
-        splitEnv:
-          hostEnv: DB_HOST
-          portEnv: DB_PORT
-          userEnv: DB_USER
-          passwordEnv: DB_PASSWORD
-          databaseEnv: DB_NAME
-      - name: analytics
-        clusterRef: analytics-pg
-        templateDatabase: analytics_template
-        services: ["insights"]
-```
+Another Job drops the database and the user when the preview is deleted.
 
 ---
 
-## `snapshot-clone` mode
+## Copy a CloudNativePG cluster
 
-Use `snapshot-clone` mode when you need full PostgreSQL instance isolation, custom extensions or settings, or a PostgreSQL version earlier than 18.
-
-**Prerequisites:** A CSI driver that supports `VolumeSnapshot` (such as AWS EBS, Google Cloud Persistent Disk, Azure Disk, Longhorn, Ceph/Rook, or OpenEBS ZFS). Barman object-store backups don't produce CSI `VolumeSnapshot` objects, so `autoLatestSnapshot` fails cleanly after `snapshotWaitTimeout` (default `2m`) if no ready snapshot exists.
-
-**Cluster fidelity:** Klados reads the source CloudNativePG `Cluster` and preserves `storage.size`, `storageClass`, `walStorage` (snapshotting and restoring both data and WAL volumes when configured), `imageName`, `postgresql` parameters and extensions, `resources`, UIDs and GIDs, and scheduling placement. It discovers the active primary PVC from `status.currentPrimary` and strips baseline `backup` configuration. Preview pods receive `<cluster>-app` credentials rather than superuser credentials.
-
-### Pre-warmed snapshots with `autoLatestSnapshot: true`
-
-Instead of waiting for a live snapshot on every preview creation, configure a CloudNativePG `ScheduledBackup` (`method: volumeSnapshot`) to take periodic snapshots, then enable `autoLatestSnapshot`:
+Use this when a preview needs a whole PostgreSQL server like the one in the baseline, with its extensions and settings.
 
 ```yaml
-spec:
-  postgres:
-    mode: snapshot-clone
-    clusterRef: main-pg
-    autoLatestSnapshot: true
+resources:
+  - name: db
+    from: {kind: Cluster, name: main-pg}
+    data: snapshot
+    params:
+      latestSnapshot: "true"
 ```
 
-Klados selects the newest `readyToUse: true` `VolumeSnapshot` labeled `cnpg.io/cluster: main-pg` (ignoring Klados-owned snapshots), bootstraps a single-instance ephemeral CloudNativePG `Cluster` (`pg-prev-<name>`) directly into recovery in 15–30 seconds, and preserves the shared CloudNativePG snapshot on teardown.
+Klados makes a `Cluster` with one instance. It keeps the image, the PostgreSQL settings, the storage (including a volume for the WAL), resources, and scheduling of the original, but not its backups. With `data: empty` (the default), it starts with an empty database.
 
-You can also pin an explicit snapshot with `sourceSnapshotRef: <snapshot-name>`, or omit both fields so Klados creates and cleans up an ephemeral live snapshot (`snap-prev-<name>`).
+With `data: snapshot`, you need a CSI driver that supports `VolumeSnapshot`, such as AWS EBS, Google Persistent Disk, Azure Disk, Longhorn, Ceph, or OpenEBS ZFS. The params say which snapshot:
+
+| Params | Snapshot |
+| --- | --- |
+| None | Klados takes one of the current primary, and deletes it with the preview |
+| `latestSnapshot: "true"` | The newest ready one with the label `cnpg.io/cluster: <name>`. A CloudNativePG `ScheduledBackup` with `method: volumeSnapshot` makes these. Backups to object storage don't. |
+| `snapshot`, `walSnapshot` | The ones you name |
+
+`database` (default `app`) sets the database name in the URL, and `snapshotClass` the class of a new snapshot. The preview logs in with the application user of the original, not as superuser.
 
 ---
 
-## `shared` mode
+## The baseline database: `postgres-shared`
 
-Connects preview pods directly to the baseline database without branching. Use this mode for read-only previews.
+Connects the preview to the database of the baseline, without a copy. The preview can see and change live data, so use it for services that only read. The params `host`, `name`, and `secret` are locked:
+
+```yaml
+resources: # in a ServiceProfile
+  - name: db
+    class: postgres-shared
+    params: {host: main-pg-ro, name: app, secret: main-pg-readonly}
+```
+
+Klados doesn't run migration Jobs from a Helm chart in a preview with such a database.
