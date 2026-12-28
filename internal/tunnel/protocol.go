@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/hashicorp/yamux"
 )
 
 const (
@@ -165,6 +167,9 @@ func pipeConns(a, b net.Conn) {
 		_, _ = io.Copy(dst, src)
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
+		} else if s, ok := dst.(*yamux.Stream); ok {
+			// yamux Close sends FIN but still allows reads, so it is the stream's CloseWrite.
+			_ = s.Close()
 		}
 	}
 	go copyHalf(a, b)

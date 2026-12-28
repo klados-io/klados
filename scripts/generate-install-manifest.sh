@@ -5,6 +5,21 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRD_DIR="${ROOT_DIR}/config/crd"
 OUT_FILE="${1:-${ROOT_DIR}/site/install.yaml}"
 IMAGE="${KLADOS_IMAGE:-ghcr.io/klados-io/klados:latest}"
+if [[ -z "${KLADOS_TUNNEL_IMAGE:-}" ]]; then
+  IMAGE_NO_DIGEST="${IMAGE%%@*}"
+  IMAGE_LAST_SEGMENT="${IMAGE_NO_DIGEST##*/}"
+  if [[ "${IMAGE_LAST_SEGMENT}" == *:* ]]; then
+    IMAGE_REPO="${IMAGE_NO_DIGEST%:*}"
+    IMAGE_TAG="${IMAGE_LAST_SEGMENT##*:}"
+    [[ -n "${IMAGE_TAG}" ]] || IMAGE_TAG="latest"
+  else
+    IMAGE_REPO="${IMAGE_NO_DIGEST}"
+    IMAGE_TAG="latest"
+  fi
+  TUNNEL_IMAGE="${IMAGE_REPO}-tunnel:${IMAGE_TAG}"
+else
+  TUNNEL_IMAGE="${KLADOS_TUNNEL_IMAGE}"
+fi
 
 cat > "${OUT_FILE}" <<EOF
 # Klados Kubernetes Operator — Single-File Cluster Installer
@@ -156,6 +171,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - --leader-elect
+            - --tunnel-image=${TUNNEL_IMAGE}
             - --health-probe-bind-address=:8081
           ports:
             - containerPort: 8080

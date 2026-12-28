@@ -64,9 +64,11 @@ rules:
     resources: ["clustersecretstores"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if or (not .Values.watchNamespace) (eq .Values.watchNamespace .Release.Namespace) }}
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- end }}
   {{- with .Values.rbac.extraRules }}
   {{- toYaml . | nindent 2 }}
   {{- end }}
@@ -87,6 +89,40 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ include "klados.name" . }}-manager
+{{- if ne .Values.watchNamespace .Release.Namespace }}
+---
+# The leader election Lease lives in the operator's own namespace, not in watchNamespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "klados.name" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "klados.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "klados.name" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "klados.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "klados.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "klados.name" . }}-leader-election
+{{- end }}
 ---
 # Cluster-scoped read access to KladosClusterPolicy and ResourceClass so a watchNamespace-scoped manager can start cleanly (M14).
 apiVersion: rbac.authorization.k8s.io/v1

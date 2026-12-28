@@ -45,6 +45,7 @@ helperPodDefaults:
   nodeSelector: {}
   tolerations: []
   # Operator-controlled klados-tunnel image for klados dev stub pods and sync sidecars.
+  # Defaults to ghcr.io/klados-io/klados-tunnel at the chart appVersion.
   tunnelImage: ""
 
 # The classes of resources that previews can use (redis, postgres, mysql, ...). To change one, copy it under
