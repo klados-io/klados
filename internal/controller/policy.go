@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -285,6 +286,9 @@ func (p *PolicyConfig) ValidateResolved(
 		if pol.BlockCustomVolumeOverrides && resolved != nil && resolved.CallerHadCustomVolumes {
 			return "CustomVolumeOverridesDenied", fmt.Errorf("KladosPolicy forbids custom volumeOverrides in PreviewEnvironment (define volumeOverrides in ServiceProfile instead)")
 		}
+		if pol.BlockCustomVolumeOverrides && hasCallerManifestVolumes(preview) {
+			return "CustomVolumeOverridesDenied", fmt.Errorf("KladosPolicy forbids custom volumes in manifest overrides")
+		}
 		if resolved != nil {
 			if reason, err := checkResourcePolicy(pol, preview.Spec.BaseNamespace, resolved.Resources); err != nil {
 				return reason, err
@@ -300,6 +304,17 @@ func (p *PolicyConfig) ValidateResolved(
 		}
 		if pol.BlockNewWorkloads && hasNewWorkloads {
 			return "NewWorkloadsDenied", fmt.Errorf("KladosPolicy forbids creating new workloads or HTTPRoutes via manifest createIfMissing")
+		}
+
+		// Validate redactDevEnvKeys glob patterns (fail CLOSED on malformed globs).
+		for _, pat := range pol.RedactDevEnvKeys {
+			pat = strings.TrimSpace(pat)
+			if pat == "" {
+				continue
+			}
+			if _, err := path.Match(pat, ""); err != nil {
+				return "PolicyError", fmt.Errorf("invalid KladosPolicy redactDevEnvKeys pattern %q: %w", pat, err)
+			}
 		}
 
 		// MaxTTL check (fail CLOSED on malformed policy maxTtl).
@@ -364,7 +379,13 @@ func (p *PolicyConfig) ValidateResolved(
 							return "ImageNotAllowed", fmt.Errorf("dev.sync.image %q for service %q is not in allowed registries %v", svc.Dev.Sync.Image, svc.TargetService, pol.AllowedImageRegistries)
 						}
 						if wd := strings.TrimSpace(svc.Dev.Sync.WorkDir); wd != "" {
-							if !strings.HasPrefix(wd, "/") || wd == "/" || strings.HasPrefix(wd, "/proc") || strings.HasPrefix(wd, "/sys") || strings.HasPrefix(wd, "/dev") {
+							cleanWD := path.Clean(wd)
+							if !strings.HasPrefix(wd, "/") || cleanWD == "/" ||
+								cleanWD == "/proc" || strings.HasPrefix(cleanWD, "/proc/") ||
+								cleanWD == "/sys" || strings.HasPrefix(cleanWD, "/sys/") ||
+								cleanWD == "/dev" || strings.HasPrefix(cleanWD, "/dev/") ||
+								cleanWD == "/run/secrets" || strings.HasPrefix(cleanWD, "/run/secrets/") ||
+								cleanWD == "/var/run/secrets" || strings.HasPrefix(cleanWD, "/var/run/secrets/") {
 								return "InvalidDevSyncWorkDir", fmt.Errorf("dev.sync.workDir %q for service %q must be a non-root, non-system absolute path", wd, svc.TargetService)
 							}
 						}
@@ -438,9 +459,22 @@ func (p *PolicyConfig) ValidateResolved(
 func validateCallerVolumeSafety(preview *previewv1alpha1.PreviewEnvironment) (string, error) {
 	checkVols := func(vols []previewv1alpha1.VolumeOverride) (string, error) {
 		for _, v := range vols {
-			if v.Mode == previewv1alpha1.VolumeOverrideReplace && v.VolumeSource != nil {
+			if v.VolumeSource != nil {
 				if !isSafeCallerVolumeSource(v.VolumeSource) {
-					return "UnsafeVolumeOverride", fmt.Errorf("volumeOverride %q uses a disallowed node/infrastructure volumeSource (only emptyDir, configMap, secret, persistentVolumeClaim, downwardAPI, or projected are allowed)", v.Name)
+					return "UnsafeVolumeOverride", fmt.Errorf("volumeOverride %q uses a disallowed node/infrastructure volumeSource (only emptyDir, configMap, secret, downwardAPI, or projected without serviceAccountToken are allowed)", v.Name)
+				}
+				if v.VolumeSource.PersistentVolumeClaim != nil {
+					return "UnsafeVolumeOverride", fmt.Errorf("volumeOverride %q cannot mount arbitrary persistentVolumeClaim %q via mode=replace (use mode=ephemeralPVC instead)", v.Name, v.VolumeSource.PersistentVolumeClaim.ClaimName)
+				}
+				if v.VolumeSource.Projected != nil {
+					for _, ps := range v.VolumeSource.Projected.Sources {
+						if ps.ServiceAccountToken != nil {
+							return "UnsafeVolumeOverride", fmt.Errorf("volumeOverride %q cannot mount projected serviceAccountToken", v.Name)
+						}
+						if ps.ClusterTrustBundle != nil {
+							return "UnsafeVolumeOverride", fmt.Errorf("volumeOverride %q cannot mount projected clusterTrustBundle", v.Name)
+						}
+					}
 				}
 			}
 		}
@@ -457,21 +491,20 @@ func validateCallerVolumeSafety(preview *previewv1alpha1.PreviewEnvironment) (st
 	return "", nil
 }
 
-// isSafeCallerVolumeSource permits only pod-scoped Kubernetes volume sources and rejects hostPath/node mounts.
+// isSafeCallerVolumeSource permits ONLY a strict allowlist of pod-scoped Kubernetes volume sources
+// (EmptyDir, ConfigMap, Secret, DownwardAPI, Projected) and rejects hostPath, CSI, Ephemeral, Image,
+// PersistentVolumeClaim, and all other node/infrastructure volume sources.
 func isSafeCallerVolumeSource(src *corev1.VolumeSource) bool {
 	if src == nil {
 		return false
 	}
-	if src.HostPath != nil || src.CSI != nil || src.ISCSI != nil || src.NFS != nil ||
-		src.RBD != nil || src.FC != nil || src.FlexVolume != nil || src.Cinder != nil ||
-		src.CephFS != nil || src.Glusterfs != nil || src.VsphereVolume != nil ||
-		src.PhotonPersistentDisk != nil || src.PortworxVolume != nil || src.ScaleIO != nil ||
-		src.StorageOS != nil || src.AWSElasticBlockStore != nil || src.GCEPersistentDisk != nil ||
-		src.AzureDisk != nil || src.AzureFile != nil || src.Quobyte != nil || src.Flocker != nil ||
-		src.GitRepo != nil {
-		return false
-	}
-	return true
+	cp := *src
+	cp.EmptyDir = nil
+	cp.ConfigMap = nil
+	cp.Secret = nil
+	cp.DownwardAPI = nil
+	cp.Projected = nil
+	return isEmptyVolumeSource(&cp)
 }
 
 func isProtectedSecretName(name string) bool {
@@ -479,7 +512,34 @@ func isProtectedSecretName(name string) bool {
 	if lower == "" {
 		return false
 	}
-	return strings.HasSuffix(lower, "-superuser") || strings.HasPrefix(lower, resourceSecretPrefix)
+	return strings.HasSuffix(lower, "-superuser") ||
+		strings.HasPrefix(lower, resourceSecretPrefix) ||
+		strings.HasPrefix(lower, "prev-") ||
+		strings.HasPrefix(lower, "sec-")
+}
+
+func hasCallerManifestVolumes(preview *previewv1alpha1.PreviewEnvironment) bool {
+	if preview == nil {
+		return false
+	}
+	for _, svc := range preview.Spec.Services {
+		m := svc.Manifest
+		if m == nil {
+			continue
+		}
+		if len(m.VolumeClaimTemplates) > 0 {
+			return true
+		}
+		if m.PodTemplate != nil && len(m.PodTemplate.Spec.Volumes) > 0 {
+			return true
+		}
+		if m.PodSpecPatch != nil && len(strings.TrimSpace(string(m.PodSpecPatch.Raw))) > 0 {
+			if spec, _, err := parsePodSpecPatch(m.PodSpecPatch); err == nil && spec != nil && len(spec.Volumes) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validateCallerProtectedSecrets(preview *previewv1alpha1.PreviewEnvironment) (string, error) {

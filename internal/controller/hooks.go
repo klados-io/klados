@@ -691,7 +691,8 @@ func isHookJobFailed(job *batchv1.Job) bool {
 			return true
 		}
 	}
-	if job.Status.Failed > 0 && job.Spec.BackoffLimit != nil && job.Status.Failed >= *job.Spec.BackoffLimit {
+	// Kubernetes backoffLimit=N allows N+1 total attempts (Job fails when Failed > N).
+	if job.Status.Failed > 0 && job.Spec.BackoffLimit != nil && job.Status.Failed > *job.Spec.BackoffLimit {
 		return true
 	}
 	return false

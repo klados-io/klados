@@ -516,6 +516,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	svcReadyMap := make(map[string]bool, len(services))
 	svcDiagMap := make(map[string]string, len(services))
 	svcDevPortsMap := make(map[string][]int32, len(services))
+	svcResolvedImgMap := make(map[string]string, len(services))
 
 	anyDev := false
 	for _, svc := range services {
@@ -555,8 +556,9 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if resolved.LockedEnvOverrides != nil {
 			lockedEnvs = resolved.LockedEnvOverrides[svc.TargetService]
 		}
+		_, lockedSvc := resolved.LockedServices[svc.TargetService]
 
-		ready, devPorts, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, baselineSvcs[svc.TargetService], svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, resourceEnvs.references, resourceRes.replaces, desiredReplicas, devPolicy, tunnelImage, devAuthSecret, artifacts)
+		ready, devPorts, resolvedImg, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, baselineSvcs[svc.TargetService], svcSecretEnvs, swappedSvcHosts, lockedEnvs, lockedSvc, allHookOutputs, resourceEnvs.references, resourceRes.replaces, desiredReplicas, devPolicy, tunnelImage, devAuthSecret, artifacts)
 		if wErr != nil {
 			if apierrors.IsConflict(wErr) {
 				return ctrl.Result{}, wErr
@@ -573,12 +575,15 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			return r.failPreview(ctx, preview, "ServiceError", err.Error())
 		}
 
-		if err := reconcileNetworkPolicies(ctx, r.Client, r.Scheme, preview, svc, bw.Template.Labels, artifacts); err != nil {
-			if apierrors.IsConflict(err) {
-				return ctrl.Result{}, err
+		// Never clone NetworkPolicy peer rules for brand-new manifest workloads (prevents label spoofing).
+		if !bw.FromManifest {
+			if err := reconcileNetworkPolicies(ctx, r.Client, r.Scheme, preview, svc, bw.Template.Labels, artifacts); err != nil {
+				if apierrors.IsConflict(err) {
+					return ctrl.Result{}, err
+				}
+				setCondition(preview, "WorkloadReady", "False", "NetworkPolicyFailed", err.Error())
+				return r.failPreview(ctx, preview, "NetworkPolicyError", err.Error())
 			}
-			setCondition(preview, "WorkloadReady", "False", "NetworkPolicyFailed", err.Error())
-			return r.failPreview(ctx, preview, "NetworkPolicyError", err.Error())
 		}
 
 		var issue podIssue
@@ -590,6 +595,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		svcReadyMap[svc.TargetService] = ready
 		svcDiagMap[svc.TargetService] = issue.Message
 		svcDevPortsMap[svc.TargetService] = devPorts
+		svcResolvedImgMap[svc.TargetService] = resolvedImg
 		if !ready {
 			allReady = false
 			if issue.Message != "" {
@@ -686,7 +692,11 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		bw := baselineWorkloads[svc.TargetService]
 		statusImage := svc.Image
 		if statusImage == "" {
-			statusImage = bw.primaryImage(svc.ContainerName)
+			if img := svcResolvedImgMap[svc.TargetService]; img != "" {
+				statusImage = img
+			} else {
+				statusImage = bw.primaryImage(svc.ContainerName)
+			}
 		}
 		var devMode previewv1alpha1.DevMode
 		var svcDevSecret string

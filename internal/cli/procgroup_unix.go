@@ -21,6 +21,9 @@ func terminateChildProcess(cmd *exec.Cmd, waitCh <-chan error) {
 	case <-waitCh:
 	case <-time.After(5 * time.Second):
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-waitCh
+		select {
+		case <-waitCh:
+		case <-time.After(2 * time.Second):
+		}
 	}
 }

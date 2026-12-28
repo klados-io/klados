@@ -179,6 +179,11 @@ func pipeConns(a, b net.Conn) {
 	_ = b.Close()
 }
 
+// IsEnvRedacted returns true when an environment variable should never be exported to developer laptops.
+func IsEnvRedacted(key string, patterns []string) bool {
+	return isEnvRedacted(key, patterns)
+}
+
 // isEnvRedacted returns true when an environment variable should never be exported to developer laptops.
 func isEnvRedacted(key string, patterns []string) bool {
 	if strings.HasPrefix(key, "KLADOS_TUNNEL_") {
@@ -201,7 +206,8 @@ func isEnvRedacted(key string, patterns []string) bool {
 
 // blockedSystemMountPrefixes are never exported to laptops even if listed in container mounts.
 var blockedSystemMountPrefixes = []string{
-	"/var/run/secrets/kubernetes.io",
+	"/var/run/secrets",
+	"/run/secrets",
 	"/proc",
 	"/sys",
 	"/dev",

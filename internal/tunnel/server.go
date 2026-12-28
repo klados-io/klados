@@ -360,6 +360,11 @@ func (s *Server) handleControlConn(ctx context.Context, conn net.Conn) {
 
 	// Replace any previous active session cleanly so rapid reconnects succeed immediately.
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = sess.Close()
+		return
+	}
 	prev := s.activeSession
 	s.activeSession = sess
 	s.mu.Unlock()
@@ -388,6 +393,7 @@ func (s *Server) handleControlConn(ctx context.Context, conn net.Conn) {
 }
 
 func (s *Server) handleClientStream(ctx context.Context, stream *yamux.Stream) {
+	_ = stream.SetReadDeadline(time.Now().Add(15 * time.Second))
 	var typ [1]byte
 	if _, err := io.ReadFull(stream, typ[:]); err != nil {
 		_ = stream.Close()
@@ -538,6 +544,7 @@ func (s *Server) handleEgressStream(ctx context.Context, stream *yamux.Stream) {
 		_ = stream.Close()
 		return
 	}
+	_ = stream.SetReadDeadline(time.Time{})
 	network := hdr.Network
 	if network == "" {
 		network = "tcp"
@@ -578,11 +585,13 @@ func (s *Server) handleSyncStream(stream *yamux.Stream) {
 		}, MaxControlFrameBytes)
 		return
 	}
+	_ = stream.SetReadDeadline(time.Now().Add(60 * time.Second))
 	var batch SyncBatch
 	if err := readJSONFrame(stream, &batch, MaxSyncFrameBytes); err != nil {
 		_ = writeJSONFrame(stream, SyncResult{OK: false, Error: err.Error()}, MaxControlFrameBytes)
 		return
 	}
+	_ = stream.SetReadDeadline(time.Time{})
 
 	applied := 0
 	for _, op := range batch.Ops {
@@ -593,7 +602,7 @@ func (s *Server) handleSyncStream(stream *yamux.Stream) {
 		}
 		switch op.Op {
 		case SyncOpMkdir:
-			mode := os.FileMode(op.Mode)
+			mode := os.FileMode(op.Mode) & os.ModePerm
 			if mode == 0 {
 				mode = 0o755
 			}
@@ -611,7 +620,7 @@ func (s *Server) handleSyncStream(stream *yamux.Stream) {
 				_ = writeJSONFrame(stream, SyncResult{OK: false, Applied: applied, Error: err.Error()}, MaxControlFrameBytes)
 				return
 			}
-			mode := os.FileMode(op.Mode)
+			mode := os.FileMode(op.Mode) & os.ModePerm
 			if mode == 0 {
 				mode = 0o644
 			}
@@ -713,6 +722,11 @@ func (s *Server) respondDetached(conn net.Conn) {
 			len(body), body,
 		)
 		_, _ = io.WriteString(conn, resp)
+		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		_, _ = io.CopyN(io.Discard, br, 8192)
 	}
 }
 

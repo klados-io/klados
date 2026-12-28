@@ -160,10 +160,14 @@ func buildWorkloadFromManifest(ns string, svc previewv1alpha1.ServiceOverride) *
 	if kind == "" {
 		kind = previewv1alpha1.WorkloadKindDeployment
 	}
+	tpl := *svc.Manifest.PodTemplate.DeepCopy()
+	// Strip caller-supplied PodTemplate labels on CreateIfMissing workloads so callers
+	// cannot impersonate baseline workloads to gain NetworkPolicy peer access.
+	tpl.Labels = nil
 	bw := &baselineWorkload{
 		Kind:         kind,
 		Name:         svc.TargetService,
-		Template:     *svc.Manifest.PodTemplate.DeepCopy(),
+		Template:     tpl,
 		FromManifest: true,
 	}
 	if kind == previewv1alpha1.WorkloadKindStatefulSet {
@@ -394,7 +398,7 @@ func buildPreviewPodTemplateWithContext(
 	esoSecretRenameMap map[string]string, // baseline K8s Secret -> ESO-synced preview K8s Secret
 	artifacts *workloadReconcileArtifacts,
 ) (corev1.PodTemplateSpec, error) {
-	return buildPreviewPodTemplateFull(ctx, c, scheme, preview, svc, baselineTemplate, false, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
+	return buildPreviewPodTemplateFull(ctx, c, scheme, preview, svc, baselineTemplate, false, secretEnvMap, swappedSvcHosts, lockedEnvs, len(lockedEnvs) > 0, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
 }
 
 func buildPreviewPodTemplateFull(
@@ -408,6 +412,7 @@ func buildPreviewPodTemplateFull(
 	secretEnvMap map[string]string,
 	swappedSvcHosts map[string]string,
 	lockedEnvs []previewv1alpha1.EnvVarOverride,
+	lockedService bool,
 	hookOutputs map[string]string,
 	extraTemplateVars map[string]string,
 	esoSecretRenameMap map[string]string,
@@ -420,6 +425,7 @@ func buildPreviewPodTemplateFull(
 	// Capture pre-patch primary container image so initContainers matching the baseline image still receive
 	// the preview image even when podSpecPatch already updated the main container image.
 	var prePatchBaselineImage string
+	primaryContainerName := svc.ContainerName
 	if len(podSpec.Containers) > 0 {
 		if svc.ContainerName != "" {
 			for _, ctr := range podSpec.Containers {
@@ -429,6 +435,7 @@ func buildPreviewPodTemplateFull(
 				}
 			}
 		} else {
+			primaryContainerName = podSpec.Containers[0].Name
 			prePatchBaselineImage = podSpec.Containers[0].Image
 		}
 	}
@@ -446,18 +453,21 @@ func buildPreviewPodTemplateFull(
 		return corev1.PodTemplateSpec{}, fmt.Errorf("baseline workload %s/%s has no containers", ns, svc.TargetService)
 	}
 
-	// Find primary target container.
+	// Find primary target container by pre-patch name so $setElementOrder/containers cannot redirect targetIdx.
 	targetIdx := 0
-	if svc.ContainerName != "" {
+	if primaryContainerName != "" {
 		targetIdx = -1
 		for i := range podSpec.Containers {
-			if podSpec.Containers[i].Name == svc.ContainerName {
+			if podSpec.Containers[i].Name == primaryContainerName {
 				targetIdx = i
 				break
 			}
 		}
 		if targetIdx < 0 {
-			return corev1.PodTemplateSpec{}, fmt.Errorf("container %q not found in baseline workload %s/%s", svc.ContainerName, ns, svc.TargetService)
+			if svc.ContainerName != "" {
+				return corev1.PodTemplateSpec{}, fmt.Errorf("container %q not found in baseline workload %s/%s", svc.ContainerName, ns, svc.TargetService)
+			}
+			targetIdx = 0
 		}
 	}
 
@@ -481,8 +491,23 @@ func buildPreviewPodTemplateFull(
 	}
 	sort.Strings(secretEnvNames)
 
+	applyCallerOverride := func(envs []corev1.EnvVar, ov previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+		// Never allow callers to overwrite or remove PREVIEW_ID (breaks $(PREVIEW_ID) isolation).
+		if ov.Name == "PREVIEW_ID" {
+			return envs
+		}
+		// Under a locked ServiceProfile, never allow callers to remove or redirect Klados-injected
+		// DB/Redis/resource credentials back to baseline staging.
+		if lockedService {
+			if _, isManaged := secretEnvMap[ov.Name]; isManaged {
+				return envs
+			}
+		}
+		return applyEnvOverride(envs, ov)
+	}
+
 	var hostEnvErr error
-	applyPreviewEnvs := func(envs []corev1.EnvVar, envFrom []corev1.EnvFromSource, extraOverrides []previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+	applyIsolationEnvs := func(envs []corev1.EnvVar, envFrom []corev1.EnvFromSource) []corev1.EnvVar {
 		if preview.Spec.Routing != nil && preview.Spec.Routing.RewriteServiceURLs && len(swappedSvcHosts) > 0 {
 			envs = rewriteEnvServiceURLs(envs, ns, swappedSvcHosts)
 			resolver := hostEnvResolver{
@@ -513,14 +538,19 @@ func buildPreviewPodTemplateFull(
 			Name:  "PREVIEW_ID",
 			Value: preview.Name,
 		})
+		return envs
+	}
+
+	applyPreviewEnvs := func(envs []corev1.EnvVar, envFrom []corev1.EnvFromSource, extraOverrides []previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+		envs = applyIsolationEnvs(envs, envFrom)
 		for _, ov := range preview.Spec.EnvOverrides {
-			envs = applyEnvOverride(envs, ov)
+			envs = applyCallerOverride(envs, ov)
 		}
 		for _, ov := range svc.EnvOverrides {
-			envs = applyEnvOverride(envs, ov)
+			envs = applyCallerOverride(envs, ov)
 		}
 		for _, ov := range extraOverrides {
-			envs = applyEnvOverride(envs, ov)
+			envs = applyCallerOverride(envs, ov)
 		}
 		// Locked ServiceProfile env overrides ALWAYS win last so callers cannot bypass them
 		// via services[].containers[].envOverrides (S7).
@@ -530,7 +560,9 @@ func buildPreviewPodTemplateFull(
 		return envs
 	}
 
-	// Apply env, image, and resources to primary container and any containers listed in svc.Containers (W8, W9).
+	// Apply env, image, and resources to primary container, explicit svc.Containers overrides, and
+	// apply Klados isolation envs + lockedEnvs to any remaining sidecar containers so they cannot
+	// escape preview isolation or talk to live staging DB/Redis.
 	for i := range podSpec.Containers {
 		ctr := &podSpec.Containers[i]
 		co, hasOverride := containerOverrides[ctr.Name]
@@ -544,6 +576,11 @@ func buildPreviewPodTemplateFull(
 			}
 		} else if i == targetIdx {
 			ctr.Env = applyPreviewEnvs(ctr.Env, ctr.EnvFrom, nil)
+		} else {
+			ctr.Env = applyIsolationEnvs(ctr.Env, ctr.EnvFrom)
+			for _, ov := range lockedEnvs {
+				ctr.Env = applyEnvOverride(ctr.Env, ov)
+			}
 		}
 
 		// Apply service-level or spec-level resource overrides on primary container if not set per-container (W9).
@@ -586,18 +623,32 @@ func buildPreviewPodTemplateFull(
 		return corev1.PodTemplateSpec{}, hostEnvErr
 	}
 
+	// Apply Volume overrides BEFORE ConfigMap/ESO/Secret rewiring so volumeOverrides referencing
+	// a branched baseline Secret or ConfigMap are cleanly rewired to their preview copies.
+	volOverrides := mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides)
+	for _, ov := range volOverrides {
+		if err := applyVolumeOverride(ctx, c, scheme, preview, svc.TargetService, podSpec, ov, artifacts); err != nil {
+			return corev1.PodTemplateSpec{}, err
+		}
+	}
+
+	overrideHasher := sha256.New()
+	hasOverrideContentHash := false
+
 	// Apply ConfigMap overrides: clone baseline ConfigMaps with modified keys, hook outputs (X4),
 	// optional service URL rewrites (R5), and rewire references (W2).
 	cmOverrides := mergeConfigMapOverrides(preview.Spec.ConfigMapOverrides, svc.ConfigMapOverrides)
 	if len(cmOverrides) > 0 {
 		cmRenameMap := make(map[string]string, len(cmOverrides))
 		for _, ov := range cmOverrides {
-			clonedName, err := reconcileClonedConfigMap(ctx, c, scheme, preview, svc.TargetService, ov, hookOutputs, extraTemplateVars, swappedSvcHosts)
+			clonedName, contentDigest, err := reconcileClonedConfigMap(ctx, c, scheme, preview, svc.TargetService, ov, hookOutputs, extraTemplateVars, swappedSvcHosts)
 			if err != nil {
 				return corev1.PodTemplateSpec{}, err
 			}
 			cmRenameMap[ov.Name] = clonedName
 			artifacts.ConfigMaps[clonedName] = struct{}{}
+			overrideHasher.Write([]byte("cm:" + clonedName + ":" + contentDigest + "\n"))
+			hasOverrideContentHash = true
 		}
 		rewireConfigMapReferences(podSpec, cmRenameMap)
 	}
@@ -617,7 +668,7 @@ func buildPreviewPodTemplateFull(
 			if esoName, ok := esoSecretRenameMap[ov.Name]; ok && esoName != "" {
 				sourceName = esoName
 			}
-			clonedName, err := reconcileClonedSecret(ctx, c, scheme, preview, svc.TargetService, sourceName, ov, hookOutputs, extraTemplateVars, swappedSvcHosts)
+			clonedName, contentDigest, err := reconcileClonedSecret(ctx, c, scheme, preview, svc.TargetService, sourceName, ov, hookOutputs, extraTemplateVars, swappedSvcHosts)
 			if err != nil {
 				return corev1.PodTemplateSpec{}, err
 			}
@@ -626,16 +677,10 @@ func buildPreviewPodTemplateFull(
 				secRenameMap[sourceName] = clonedName
 			}
 			artifacts.Secrets[clonedName] = struct{}{}
+			overrideHasher.Write([]byte("sec:" + clonedName + ":" + contentDigest + "\n"))
+			hasOverrideContentHash = true
 		}
 		rewireSecretReferences(podSpec, secRenameMap)
-	}
-
-	// Apply Volume overrides (emptyDir, ephemeralPVC, subPath, configMap, secret, replace) (W2).
-	volOverrides := mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides)
-	for _, ov := range volOverrides {
-		if err := applyVolumeOverride(ctx, c, scheme, preview, svc.TargetService, podSpec, ov, artifacts); err != nil {
-			return corev1.PodTemplateSpec{}, err
-		}
 	}
 
 	// Copy baseline pod template annotations, apply manifest annotation diffs, and filter excluded annotations (W6).
@@ -652,6 +697,12 @@ func buildPreviewPodTemplateFull(
 		}
 	}
 	copiedAnnotations := filterPodAnnotations(mergedAnn, preview.Spec.ExcludePodAnnotations)
+	if hasOverrideContentHash {
+		if copiedAnnotations == nil {
+			copiedAnnotations = map[string]string{}
+		}
+		copiedAnnotations["klados.io/override-hash"] = hex.EncodeToString(overrideHasher.Sum(nil)[:8])
+	}
 
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
@@ -676,6 +727,7 @@ func reconcileWorkload(
 	secretEnvMap map[string]string,
 	swappedSvcHosts map[string]string,
 	lockedEnvs []previewv1alpha1.EnvVarOverride,
+	lockedService bool,
 	hookOutputs map[string]string,
 	extraTemplateVars map[string]string,
 	esoSecretRenameMap map[string]string,
@@ -684,17 +736,30 @@ func reconcileWorkload(
 	tunnelImage string,
 	devAuthSecret string,
 	artifacts *workloadReconcileArtifacts,
-) (bool, []int32, error) {
-	template, err := buildPreviewPodTemplateFull(ctx, c, scheme, preview, svc, baseline.Template, baseline.FromManifest, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
+) (bool, []int32, string, error) {
+	template, err := buildPreviewPodTemplateFull(ctx, c, scheme, preview, svc, baseline.Template, baseline.FromManifest, secretEnvMap, swappedSvcHosts, lockedEnvs, lockedService, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
 	if err != nil {
-		return false, nil, err
+		return false, nil, "", err
+	}
+
+	resolvedImage := ""
+	if len(template.Spec.Containers) > 0 {
+		resolvedImage = template.Spec.Containers[0].Image
+		if svc.ContainerName != "" {
+			for _, ctr := range template.Spec.Containers {
+				if ctr.Name == svc.ContainerName {
+					resolvedImage = ctr.Image
+					break
+				}
+			}
+		}
 	}
 
 	var devPorts []int32
 	if svc.Dev.IsEnabled() {
 		devPorts, err = applyDevModeToPodTemplate(ctx, c, scheme, preview, svc, baselineSvc, &template, devPolicy, tunnelImage, devAuthSecret, artifacts)
 		if err != nil {
-			return false, nil, err
+			return false, nil, "", err
 		}
 	}
 
@@ -705,10 +770,10 @@ func reconcileWorkload(
 		ready, err = reconcileDeployment(ctx, c, scheme, preview, svc, template, desiredReplicas, artifacts)
 	}
 	if err != nil {
-		return false, nil, err
+		return false, nil, "", err
 	}
 
-	return ready, devPorts, nil
+	return ready, devPorts, resolvedImage, nil
 }
 
 func reconcileDeployment(
@@ -1695,6 +1760,38 @@ func mergeConfigMapOverrides(global, perSvc []previewv1alpha1.ConfigMapOverride)
 	return out
 }
 
+func hashStringMap(m map[string]string) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		h.Write([]byte(k))
+		h.Write([]byte{0})
+		h.Write([]byte(m[k]))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+func hashByteMap(m map[string][]byte) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		h.Write([]byte(k))
+		h.Write([]byte{0})
+		h.Write(m[k])
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
 func reconcileClonedConfigMap(
 	ctx context.Context,
 	c client.Client,
@@ -1705,12 +1802,12 @@ func reconcileClonedConfigMap(
 	hookOutputs map[string]string,
 	extraTemplateVars map[string]string,
 	swappedSvcHosts map[string]string,
-) (string, error) {
+) (string, string, error) {
 	ns := preview.Spec.BaseNamespace
 	baseCM := &corev1.ConfigMap{}
 	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: ov.Name}, baseCM)
 	if err != nil && !apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("get baseline ConfigMap %s/%s: %w", ns, ov.Name, err)
+		return "", "", fmt.Errorf("get baseline ConfigMap %s/%s: %w", ns, ov.Name, err)
 	}
 
 	mergedData := map[string]string{}
@@ -1776,10 +1873,10 @@ func reconcileClonedConfigMap(
 		setOwnerRefIfSameNamespace(preview, existing, scheme)
 		return c.Update(ctx, existing)
 	}); err != nil {
-		return "", fmt.Errorf("reconcile cloned ConfigMap %s: %w", clonedName, err)
+		return "", "", fmt.Errorf("reconcile cloned ConfigMap %s: %w", clonedName, err)
 	}
 
-	return clonedName, nil
+	return clonedName, hashStringMap(mergedData), nil
 }
 
 func rewireConfigMapReferences(podSpec *corev1.PodSpec, renameMap map[string]string) {
@@ -1902,12 +1999,12 @@ func reconcileClonedSecret(
 	hookOutputs map[string]string,
 	extraTemplateVars map[string]string,
 	swappedSvcHosts map[string]string,
-) (string, error) {
+) (string, string, error) {
 	ns := preview.Spec.BaseNamespace
 	baseSec := &corev1.Secret{}
 	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: sourceSecretName}, baseSec)
 	if err != nil && !apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("get baseline Secret %s/%s: %w", ns, sourceSecretName, err)
+		return "", "", fmt.Errorf("get baseline Secret %s/%s: %w", ns, sourceSecretName, err)
 	}
 
 	mergedData := map[string][]byte{}
@@ -1965,10 +2062,10 @@ func reconcileClonedSecret(
 		setOwnerRefIfSameNamespace(preview, existing, scheme)
 		return c.Update(ctx, existing)
 	}); err != nil {
-		return "", fmt.Errorf("reconcile cloned Secret %s: %w", clonedName, err)
+		return "", "", fmt.Errorf("reconcile cloned Secret %s: %w", clonedName, err)
 	}
 
-	return clonedName, nil
+	return clonedName, hashByteMap(mergedData), nil
 }
 
 func rewireSecretReferences(podSpec *corev1.PodSpec, renameMap map[string]string) {

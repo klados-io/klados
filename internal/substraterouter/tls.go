@@ -108,7 +108,13 @@ func (f TLSFiles) ClientCredentials() credentials.TransportCredentials {
 }
 
 func loadBundle(path string) (*tls.Certificate, error) {
-	cert, err := tls.LoadX509KeyPair(path, path)
+	// Read the combined key+cert PEM file once so a concurrent atomic rename rotation
+	// cannot pair an old certificate with a new private key.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("load credential bundle %q: %w", path, err)
+	}
+	cert, err := tls.X509KeyPair(data, data)
 	if err != nil {
 		return nil, fmt.Errorf("load credential bundle %q: %w", path, err)
 	}

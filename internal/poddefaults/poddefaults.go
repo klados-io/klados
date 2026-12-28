@@ -87,6 +87,17 @@ func ApplyHelperSecurityDefaults(spec *corev1.PodSpec) {
 				sc.Capabilities = &corev1.Capabilities{
 					Drop: []corev1.Capability{"ALL"},
 				}
+			} else {
+				hasAll := false
+				for _, cap := range sc.Capabilities.Drop {
+					if strings.EqualFold(string(cap), "ALL") {
+						hasAll = true
+						break
+					}
+				}
+				if !hasAll {
+					sc.Capabilities.Drop = append(sc.Capabilities.Drop, "ALL")
+				}
 			}
 		}
 	}

@@ -58,7 +58,7 @@ func preview(name, baseNamespace string, services ...previewv1alpha1.ServiceStat
 	return &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "staging"},
 		Spec:       previewv1alpha1.PreviewEnvironmentSpec{BaseNamespace: baseNamespace},
-		Status:     previewv1alpha1.PreviewEnvironmentStatus{Services: services},
+		Status:     previewv1alpha1.PreviewEnvironmentStatus{Phase: previewv1alpha1.PhaseReady, Services: services},
 	}
 }
 
@@ -92,26 +92,26 @@ func TestAtespaceOf(t *testing.T) {
 		message []byte
 		want    string
 	}{
-		"envoy check":                   {check, golden, "preview-pr-42"},
-		"fetch secret":                  {fetchSecret, secretRequest(actor), "preview-a"},
-		"last repeated field wins":      {fetchSecret, append(secretRequest(actor), secretRequest(other)...), "preview-b"},
-		"repeated messages merge":       {check, append(source("spiffe://td/worker-for-actor/a/x"), source("spiffe://td/worker-for-actor/b/x")...), "b"},
-		"later message without caller":  {check, append(source("spiffe://td/worker-for-actor/a/x"), nested(1, nil)...), "a"},
-		"later message clears caller":   {check, append(source("spiffe://td/worker-for-actor/a/x"), source("")...), ""},
-		"unknown fields are skipped":    {fetchSecret, append(protowire.AppendVarint(protowire.AppendTag(nil, 9, protowire.VarintType), 7), secretRequest(actor)...), "preview-a"},
-		"empty":                         {fetchSecret, nil, ""},
-		"truncated":                     {fetchSecret, secretRequest(actor)[:60], ""},
-		"wrong kind for the method":     {check, source(actor), ""},
-		"no atespace":                   {fetchSecret, secretRequest("spiffe://td/actor//x"), ""},
-		"extra segment":                 {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x/y"), ""},
-		"not spiffe":                    {fetchSecret, secretRequest("https://td/actor/preview-a/x"), ""},
-		"spiffe userinfo rejected":      {fetchSecret, secretRequest("spiffe://user@td/actor/preview-a/x"), ""},
-		"spiffe port rejected":          {fetchSecret, secretRequest("spiffe://td:443/actor/preview-a/x"), ""},
-		"spiffe query rejected":         {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x?k=v"), ""},
-		"spiffe fragment rejected":      {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x#frag"), ""},
-		"spiffe percent-enc rejected":   {fetchSecret, secretRequest("spiffe://td/actor/preview-%2e%2e/x"), ""},
-		"spiffe dot segment rejected":   {fetchSecret, secretRequest("spiffe://td/actor/../x"), ""},
-		"spiffe dot actor rejected":     {fetchSecret, secretRequest("spiffe://td/actor/preview-a/."), ""},
+		"envoy check":                  {check, golden, "preview-pr-42"},
+		"fetch secret":                 {fetchSecret, secretRequest(actor), "preview-a"},
+		"last repeated field wins":     {fetchSecret, append(secretRequest(actor), secretRequest(other)...), "preview-b"},
+		"repeated messages merge":      {check, append(source("spiffe://td/worker-for-actor/a/x"), source("spiffe://td/worker-for-actor/b/x")...), "b"},
+		"later message without caller": {check, append(source("spiffe://td/worker-for-actor/a/x"), nested(1, nil)...), "a"},
+		"later message clears caller":  {check, append(source("spiffe://td/worker-for-actor/a/x"), source("")...), ""},
+		"unknown fields are skipped":   {fetchSecret, append(protowire.AppendVarint(protowire.AppendTag(nil, 9, protowire.VarintType), 7), secretRequest(actor)...), "preview-a"},
+		"empty":                        {fetchSecret, nil, ""},
+		"truncated":                    {fetchSecret, secretRequest(actor)[:60], ""},
+		"wrong kind for the method":    {check, source(actor), ""},
+		"no atespace":                  {fetchSecret, secretRequest("spiffe://td/actor//x"), ""},
+		"extra segment":                {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x/y"), ""},
+		"not spiffe":                   {fetchSecret, secretRequest("https://td/actor/preview-a/x"), ""},
+		"spiffe userinfo rejected":     {fetchSecret, secretRequest("spiffe://user@td/actor/preview-a/x"), ""},
+		"spiffe port rejected":         {fetchSecret, secretRequest("spiffe://td:443/actor/preview-a/x"), ""},
+		"spiffe query rejected":        {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x?k=v"), ""},
+		"spiffe fragment rejected":     {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x#frag"), ""},
+		"spiffe percent-enc rejected":  {fetchSecret, secretRequest("spiffe://td/actor/preview-%2e%2e/x"), ""},
+		"spiffe dot segment rejected":  {fetchSecret, secretRequest("spiffe://td/actor/../x"), ""},
+		"spiffe dot actor rejected":    {fetchSecret, secretRequest("spiffe://td/actor/preview-a/."), ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -137,6 +137,12 @@ func TestBackendFor(t *testing.T) {
 	staleGen.Generation = 2
 	staleGen.Status.ObservedGeneration = 1
 
+	failed := preview("pr-failed", "staging", other)
+	failed.Status.Phase = previewv1alpha1.PhaseFailed
+
+	provisioning := preview("pr-provisioning", "staging", other)
+	provisioning.Status.Phase = previewv1alpha1.PhaseProvisioning
+
 	reader := fakeReader(
 		preview("pr-1", "staging", other, swappedReady),
 		preview("pr-2", "staging", other),
@@ -145,20 +151,24 @@ func TestBackendFor(t *testing.T) {
 		preview("pr-unready", "staging", swappedUnready),
 		terminating,
 		staleGen,
+		failed,
+		provisioning,
 	).Build()
 	r := newRouter(t, reader, credentials.NewTLS(nil))
 	for atespace, want := range map[string]string{
-		"preview-pr-1":           "secrets-pr-1",
-		"preview-pr-2":           "secrets",
-		"preview-pr-3":           "", // not reconciled yet: refused
-		"preview-pr-4":           "", // wrong baseNamespace: refused
-		"preview-pr-unready":     "", // swapped copy not ready: refused
-		"preview-pr-terminating": "", // terminating preview: refused
-		"preview-pr-stale-gen":   "", // status behind spec generation: refused
-		"preview-gone":           "", // missing/deleted preview under reserved prefix: refused
-		"preview-":               "", // empty preview name under reserved prefix: refused
-		"baseline":               "secrets",
-		"pr-1":                   "secrets",
+		"preview-pr-1":            "secrets-pr-1",
+		"preview-pr-2":            "secrets",
+		"preview-pr-3":            "", // not reconciled yet: refused
+		"preview-pr-4":            "", // wrong baseNamespace: refused
+		"preview-pr-unready":      "", // swapped copy not ready: refused
+		"preview-pr-terminating":  "", // terminating preview: refused
+		"preview-pr-stale-gen":    "", // status behind spec generation: refused
+		"preview-pr-failed":       "", // failed preview with stale status.services: refused
+		"preview-pr-provisioning": "", // provisioning preview: refused
+		"preview-gone":            "", // missing/deleted preview under reserved prefix: refused
+		"preview-":                "", // empty preview name under reserved prefix: refused
+		"baseline":                "secrets",
+		"pr-1":                    "secrets",
 	} {
 		got, err := r.backendFor(context.Background(), atespace)
 		if got != want || (err == nil) != (want != "") {

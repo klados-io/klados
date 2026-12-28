@@ -59,4 +59,26 @@ func TestApplyAndHelpers(t *testing.T) {
 	if _, err := ParseTolerationsJSON("{not-json"); err == nil {
 		t.Fatal("expected error for invalid tolerations JSON")
 	}
+
+	// ApplyHelperSecurityDefaults ensures ALL is dropped even when Capabilities is already non-nil.
+	helperSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Name: "helper",
+			SecurityContext: &corev1.SecurityContext{
+				Capabilities: &corev1.Capabilities{
+					Add: []corev1.Capability{"NET_BIND_SERVICE"},
+				},
+			},
+		}},
+	}
+	ApplyHelperSecurityDefaults(helperSpec)
+	foundAll := false
+	for _, cap := range helperSpec.Containers[0].SecurityContext.Capabilities.Drop {
+		if cap == "ALL" {
+			foundAll = true
+		}
+	}
+	if !foundAll {
+		t.Fatalf("expected ALL in Capabilities.Drop even when Capabilities was pre-populated: %+v", helperSpec.Containers[0].SecurityContext.Capabilities)
+	}
 }

@@ -103,6 +103,15 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		return fmt.Errorf("sync PreviewEnvironment watch cache: %w", err)
 	}
 	if _, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+		UpdateFunc: func(_, newObj any) {
+			if preview, ok := newObj.(*previewv1alpha1.PreviewEnvironment); ok {
+				if preview.DeletionTimestamp != nil ||
+					preview.Status.Phase == previewv1alpha1.PhaseTerminating ||
+					preview.Status.Phase == previewv1alpha1.PhaseFailed {
+					router.EvictPreview(preview)
+				}
+			}
+		},
 		DeleteFunc: func(obj any) {
 			if deleted, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
 				obj = deleted.Obj
@@ -112,7 +121,7 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 			}
 		},
 	}); err != nil {
-		return fmt.Errorf("register PreviewEnvironment delete handler: %w", err)
+		return fmt.Errorf("register PreviewEnvironment event handler: %w", err)
 	}
 
 	listener, err := net.Listen("tcp", listenAddr)

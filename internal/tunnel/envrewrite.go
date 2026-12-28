@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -200,8 +202,8 @@ func IsClusterInternalHost(host, baseNamespace string) bool {
 		return true
 	}
 	if baseNamespace != "" {
-		ns := strings.ToLower(baseNamespace)
-		if strings.HasSuffix(h, "."+ns) || strings.HasSuffix(h, "."+ns+".svc") {
+		ns := strings.ToLower(strings.TrimSpace(baseNamespace))
+		if ns != "" && strings.HasSuffix(h, "."+ns) && strings.Count(h, ".") == 1 && len(h) > len(ns)+1 {
 			return true
 		}
 	}
@@ -325,11 +327,15 @@ func RewriteEnv(
 		}
 		port := defaultPort
 		if portKey != "" {
-			p, err := strconv.Atoi(strings.TrimSpace(rawEnv[portKey]))
-			if err != nil || p <= 0 || p > 65535 {
+			if rawPort, exists := rawEnv[portKey]; exists && strings.TrimSpace(rawPort) != "" {
+				p, err := strconv.Atoi(strings.TrimSpace(rawPort))
+				if err != nil || p <= 0 || p > 65535 {
+					continue
+				}
+				port = int32(p)
+			} else if port <= 0 {
 				continue
 			}
-			port = int32(p)
 		}
 		if port <= 0 || !isRewritableHost(host, port) {
 			continue
@@ -374,10 +380,7 @@ func matchingPortEnvKey(hostKey string, env map[string]string) (portKey string, 
 	upper := strings.ToUpper(hostKey)
 	switch upper {
 	case "PGHOST":
-		if _, exists := env["PGPORT"]; exists {
-			return "PGPORT", 5432, true
-		}
-		return "", 0, false
+		return "PGPORT", 5432, true
 	}
 	if !strings.HasSuffix(upper, "_HOST") {
 		return "", 0, false
@@ -390,51 +393,78 @@ func matchingPortEnvKey(hostKey string, env map[string]string) (portKey string, 
 	return "", 0, false
 }
 
+func rewriteSingleURL(
+	ctx context.Context,
+	envKey, rawVal string,
+	fwd *Forwarder,
+	isRewritable func(host string, port int32) bool,
+) (string, bool, bool, error) {
+	trimmed := strings.TrimSpace(rawVal)
+	if !strings.Contains(trimmed, "://") {
+		return rawVal, false, false, nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return rawVal, false, false, nil
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := u.Hostname()
+	if host == "" {
+		return rawVal, false, false, nil
+	}
+	var port int32
+	if ps := u.Port(); ps != "" {
+		p, convErr := strconv.Atoi(ps)
+		if convErr != nil || p <= 0 || p > 65535 {
+			return rawVal, false, false, nil
+		}
+		port = int32(p)
+	} else if dp, ok := schemeDefaultPorts[scheme]; ok {
+		port = dp
+	} else {
+		return rawVal, false, true, nil
+	}
+
+	if !isRewritable(host, port) {
+		return rawVal, false, true, nil
+	}
+	localPort, err := fwd.Ensure(ctx, host, port, 0, envKey)
+	if err != nil {
+		return "", false, true, err
+	}
+	u.Host = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(localPort)))
+	return u.String(), true, true, nil
+}
+
 func rewriteURLOrList(
 	ctx context.Context,
 	envKey, rawVal string,
 	fwd *Forwarder,
 	isRewritable func(host string, port int32) bool,
 ) (string, bool, error) {
-	parts := strings.Split(rawVal, ",")
-	changedAny := false
-	for i, part := range parts {
-		trimmed := strings.TrimSpace(part)
-		if !strings.Contains(trimmed, "://") {
-			continue
-		}
-		u, err := url.Parse(trimmed)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			continue
-		}
-		scheme := strings.ToLower(u.Scheme)
-		host := u.Hostname()
-		if host == "" {
-			continue
-		}
-		var port int32
-		if ps := u.Port(); ps != "" {
-			p, convErr := strconv.Atoi(ps)
-			if convErr != nil || p <= 0 || p > 65535 {
-				continue
-			}
-			port = int32(p)
-		} else if dp, ok := schemeDefaultPorts[scheme]; ok {
-			port = dp
-		} else {
-			continue
-		}
-
-		if !isRewritable(host, port) {
-			continue
-		}
-		localPort, err := fwd.Ensure(ctx, host, port, 0, envKey)
+	// If there is only a single scheme marker, parse as one URL first so commas inside
+	// passwords, query strings, or paths are not corrupted by comma splitting.
+	if strings.Count(rawVal, "://") == 1 {
+		rewritten, changed, parsed, err := rewriteSingleURL(ctx, envKey, rawVal, fwd, isRewritable)
 		if err != nil {
 			return "", false, err
 		}
-		u.Host = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(localPort)))
-		parts[i] = u.String()
-		changedAny = true
+		if parsed {
+			return rewritten, changed, nil
+		}
+	}
+
+	parts := strings.Split(rawVal, ",")
+	changedAny := false
+	for i, part := range parts {
+		rewritten, changed, _, err := rewriteSingleURL(ctx, envKey, part, fwd, isRewritable)
+		if err != nil {
+			return "", false, err
+		}
+		if changed {
+			parts[i] = rewritten
+			changedAny = true
+		}
 	}
 	if !changedAny {
 		return rawVal, false, nil
@@ -499,14 +529,26 @@ func MaterializeMountFiles(
 	materialized := make(map[string]string, len(mountFiles))
 	dirMap := make(map[string]string)
 
+	cleanDest := filepath.Clean(destRoot)
 	for _, remotePath := range mountFiles {
-		data, mode, err := cl.ReadFile(ctx, remotePath)
+		if !strings.HasPrefix(remotePath, "/") || slices.Contains(strings.Split(remotePath, "/"), "..") {
+			continue
+		}
+		cleanRemote := path.Clean(remotePath)
+		if !strings.HasPrefix(cleanRemote, "/") || cleanRemote == "/" {
+			continue
+		}
+		rel := strings.TrimPrefix(cleanRemote, "/")
+		localPath := filepath.Join(cleanDest, filepath.FromSlash(rel))
+		relCheck, relErr := filepath.Rel(cleanDest, localPath)
+		if relErr != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
+			continue
+		}
+		data, mode, err := cl.ReadFile(ctx, cleanRemote)
 		if err != nil {
 			// Skip files denied by policy or unreadable rather than failing the whole dev session.
 			continue
 		}
-		rel := strings.TrimPrefix(filepath.Clean(remotePath), string(filepath.Separator))
-		localPath := filepath.Join(destRoot, rel)
 		if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
 			return materialized, err
 		}
@@ -514,11 +556,13 @@ func MaterializeMountFiles(
 		if perm == 0 {
 			perm = 0o600
 		}
+		// Remove any pre-existing read-only file before writing (e.g. from a 0400 ConfigMap mount).
+		_ = os.Remove(localPath)
 		if err := os.WriteFile(localPath, data, perm); err != nil {
 			return materialized, err
 		}
 		materialized[remotePath] = localPath
-		dirMap[filepath.Dir(remotePath)] = filepath.Dir(localPath)
+		dirMap[path.Dir(cleanRemote)] = filepath.Dir(localPath)
 	}
 
 	if env != nil && len(materialized) > 0 {

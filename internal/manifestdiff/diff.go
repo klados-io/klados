@@ -188,8 +188,11 @@ func ComputeDiff(base, head *ManifestSet) (*DiffResult, error) {
 		owner := matchServiceToWorkload(hSvc, head)
 		if owner != "" {
 			svcOwner[svcName] = owner
-			if svcName != owner {
-				workloadSvcName[owner] = svcName
+			// Never overwrite primary Service (svcName == owner) with a secondary Service (e.g. api-metrics).
+			if _, hasPrimary := head.Services[owner]; !hasPrimary && svcName != owner {
+				if _, alreadySet := workloadSvcName[owner]; !alreadySet {
+					workloadSvcName[owner] = svcName
+				}
 			}
 		}
 
@@ -352,14 +355,17 @@ func ComputeDiff(base, head *ManifestSet) (*DiffResult, error) {
 		}
 
 		// Existing workload: compute Strategic Merge Patch on PodSpec + annotation diff.
-		patchBytes, err := computePodSpecPatch(&baseTemplate.Spec, &headTemplate.Spec)
-		if err != nil {
-			return fmt.Errorf("compute podSpecPatch for %s %s: %w", kind, name, err)
-		}
+		headSpecForPatch := headTemplate.Spec.DeepCopy()
 		if baseTemplate.Spec.ServiceAccountName != headTemplate.Spec.ServiceAccountName {
 			res.Summary.Warnings = append(res.Summary.Warnings,
-				fmt.Sprintf("%s %q changes serviceAccountName (%q -> %q); Klados blocks ServiceAccount changes from PR manifests",
+				fmt.Sprintf("%s %q changes serviceAccountName (%q -> %q); Klados preserves the baseline ServiceAccount",
 					kind, name, baseTemplate.Spec.ServiceAccountName, headTemplate.Spec.ServiceAccountName))
+			headSpecForPatch.ServiceAccountName = baseTemplate.Spec.ServiceAccountName
+			headSpecForPatch.DeprecatedServiceAccount = baseTemplate.Spec.DeprecatedServiceAccount
+		}
+		patchBytes, err := computePodSpecPatch(&baseTemplate.Spec, headSpecForPatch)
+		if err != nil {
+			return fmt.Errorf("compute podSpecPatch for %s %s: %w", kind, name, err)
 		}
 		addedAnn, removedAnn := diffPodAnnotations(baseTemplate.Annotations, headTemplate.Annotations)
 		svcManifest := svcOverridesByWorkload[name]
