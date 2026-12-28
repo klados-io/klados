@@ -325,7 +325,7 @@ spec:
           <li><strong>Locked params.</strong> Some params, such as <code>adminSecret</code>, name a Secret or a server of the baseline. A class marks them as <code>locked</code>, and only a <code>ServiceProfile</code> can set them.</li>
           <li><strong>Locked profiles.</strong> With <code>lockOverrides: true</code> (the default), a preview can add its services to a resource of the profile (<code>--resource db,service=worker</code>). It can't change or turn off the resource: Klados refuses the preview.</li>
           <li><strong>Shared resources.</strong> When two profiles define a resource with the same name, class, and params, the preview gets one, and the services of both profiles use it. When the class or params differ, Klados refuses the preview.</li>
-          <li><strong>Turn one off.</strong> If the profile isn't locked, use <code>enabled: false</code> or <code>--no-resource db</code>.</li>
+          <li><strong>Unlocked profiles.</strong> With <code>lockOverrides: false</code>, a preview can also change the params, replace the <code>env</code>, or turn off the resource with <code>enabled: false</code> or <code>--no-resource db</code>. Hooks of the profile keep the variables of the profile.</li>
         </ul>
         <p><code>KladosPolicy</code> limits what previews can add:</p>
         <div class="terminal">
@@ -588,8 +588,8 @@ spec:
         <ul>
           <li><strong>Status.</strong> <code>klados status pr-42</code> and <code>status.resources</code> show each resource, whether it is ready, and what it waits for, such as a pod whose image does not exist. The condition <code>ResourcesReady</code> sums them up.</li>
           <li><strong>Changes.</strong> New params update the objects in place. If a pod can't start, for example because of a wrong image, correct the param and Klados replaces the pod. A resource that gets another class or source is deleted, including its data, and made anew. Changing a class also changes the running previews that use it. Klados leaves existing volumes, and the fields of a StatefulSet that Kubernetes doesn't let anyone change, as they are.</li>
-          <li><strong>Hooks.</strong> Resources are ready before <code>preProvision</code> hooks run, and the hooks get their variables. A hook of a <code>ServiceProfile</code> gets only the variables of resources in profiles.</li>
-          <li><strong>Deletion.</strong> Klados runs the <code>postTeardown</code> hooks, then the <code>delete</code> Job of each resource, and then deletes its objects and volumes. It keeps what it needs for that in <code>status.resources</code>, so a class or profile that is gone doesn't stop the cleanup.</li>
+          <li><strong>Hooks.</strong> Resources are ready before <code>preProvision</code> hooks run, and the hooks get their variables. A hook of a <code>ServiceProfile</code> gets only the variables of resources in profiles. If two resources set the same variable for different services, hooks don't get that variable, only <code>&lt;resource&gt;__&lt;output&gt;</code>, such as <code>db__url</code>.</li>
+          <li><strong>Deletion.</strong> Klados runs the <code>postTeardown</code> hooks, then the <code>delete</code> Job of each resource, and then deletes its objects and volumes. The preview is gone when its volumes are, or after two minutes if Kubernetes can't remove one. Klados keeps what it needs for that in <code>status.resources</code>, so a class or profile that is gone doesn't stop the cleanup.</li>
         </ul>
       </section>
 

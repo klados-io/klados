@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -610,6 +611,7 @@ secrets: [{name: password}]
 		"required param":                {"params: {size: {}}\n" + fmt.Sprintf(pod, "a", ""), caller(nil), `param "size" is required`},
 		"shell in a param":              {params + fmt.Sprintf(pod, "a", ""), caller(map[string]string{"size": "$(id)"}), "may only contain letters"},
 		"unknown placeholder":           {params + fmt.Sprintf(pod, "a", `{name: A, value: "{{.Prama.size}}"}`), caller(nil), "unknown placeholder {{.Prama.size}}"},
+		"unknown output":                {`outputs: {url: "{{.Param.url}}"}`, caller(nil), "unknown placeholder {{.Param.url}}"},
 		"secret in a pod":               {params + fmt.Sprintf(pod, "a", `{name: A, value: "{{.Secret.password}}"}`), caller(nil), "value contains a secret value"},
 		"Secret chosen by the preview":  {params + fmt.Sprintf(pod, "a", `{name: A, valueFrom: {secretKeyRef: {name: "{{.Param.size}}", key: k}}}`), caller(map[string]string{"size": "admin"}), "only a ServiceProfile may choose it"},
 		"Secret spelled by names":       {params + fmt.Sprintf(pod, "a", `{name: A, valueFrom: {secretKeyRef: {name: "{{.Param.size}}", key: k}}}`), caller(map[string]string{"size": "{{.Name}}"}), "only a ServiceProfile may choose it"},
@@ -733,6 +735,58 @@ func TestMergeResources(t *testing.T) {
 	}
 	if db.Params["copy"] != "schema" {
 		t.Fatal("merging changed the profile")
+	}
+}
+
+// Services get the variables that the preview chose. Hooks of a ServiceProfile get the ones of the profile, and
+// none that two profiles use for different resources.
+func TestVariablesOfServicesAndProfileHooks(t *testing.T) {
+	res := &resourceResults{
+		vars: vars{"Resource.db.url": {text: "db"}, "Resource.db2.url": {text: "db2"}},
+		env:  map[string]map[string]string{"db": {"DATABASE_URL": "url"}, "db2": {"DATABASE_URL": "url"}},
+	}
+	services := []previewv1alpha1.ServiceOverride{{TargetService: "api"}, {TargetService: "web"}}
+	from := func(service, resource string) profileResources {
+		return profileResources{profile: service, workloads: []string{service}, resources: []previewv1alpha1.ResourceSpec{{Name: resource, Class: "postgres"}}}
+	}
+	for name, tc := range map[string]struct {
+		caller    []previewv1alpha1.ResourceSpec
+		profiles  []profileResources
+		byService map[string]map[string]string
+		hooks     map[string]string
+	}{
+		"the preview renames a variable": {
+			[]previewv1alpha1.ResourceSpec{{Name: "db", Env: map[string]string{"PG_URL": "url"}}}, []profileResources{from("api", "db")},
+			map[string]map[string]string{"api": {"PG_URL": "db__url"}},
+			map[string]string{"DATABASE_URL": "db", "db__url": "db"},
+		},
+		"the preview renames it and adds a service": {
+			[]previewv1alpha1.ResourceSpec{{Name: "db", Env: map[string]string{"PG_URL": "url"}, Services: []string{"web"}}}, []profileResources{from("api", "db")},
+			map[string]map[string]string{"api": {"PG_URL": "db__url"}, "web": {"PG_URL": "db__url"}},
+			map[string]string{"DATABASE_URL": "db", "db__url": "db"},
+		},
+		"two profiles use one name": {
+			nil, []profileResources{from("api", "db"), from("web", "db2")},
+			map[string]map[string]string{"api": {"DATABASE_URL": "db__url"}, "web": {"DATABASE_URL": "db2__url"}},
+			map[string]string{"db__url": "db", "db2__url": "db2"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			merged, _, err := mergeResources(tc.caller, tc.profiles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env, err := bindResourceEnv(merged, res, services)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(env.byService, tc.byService) {
+				t.Errorf("services get %v, want %v", env.byService, tc.byService)
+			}
+			if !reflect.DeepEqual(env.profile, tc.hooks) {
+				t.Errorf("profile hooks get %v, want %v", env.profile, tc.hooks)
+			}
+		})
 	}
 }
 
@@ -893,6 +947,44 @@ func TestCopyStatefulSet(t *testing.T) {
 	get(f, "data-kafka-0", &corev1.PersistentVolumeClaim{})
 }
 
+// Kubernetes keeps a volume while a pod that uses it stops. The preview is gone only when its volumes are,
+// but a volume that never goes away must not keep it forever.
+func TestDeletionWaitsForVolumes(t *testing.T) {
+	ctx := context.Background()
+	for _, stuck := range []bool{false, true} {
+		f := newResourceFixture(t, []previewv1alpha1.ResourceSpec{{Name: "db", Class: "postgres"}}, shippedClass(t, "postgres"))
+		f.settle("")
+		volume := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+			Name: "data-db-pr-1-0", Namespace: "staging", Finalizers: []string{"kubernetes.io/pvc-protection"},
+			Labels: get(f, "db-pr-1", &appsv1.StatefulSet{}).Spec.VolumeClaimTemplates[0].Labels,
+		}}
+		if err := f.c.Create(ctx, volume); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.c.Delete(ctx, f.preview()); err != nil {
+			t.Fatal(err)
+		}
+		for range 8 {
+			f.reconcile()
+		}
+		if c := condition(f.preview(), "ResourcesReady"); !strings.Contains(c.Message, "data-db-pr-1-0") {
+			t.Fatalf("condition %+v", c)
+		}
+		if stuck {
+			f.r.Now = func() time.Time { return time.Now().Add(podStopTimeout + time.Second) }
+		} else {
+			get(f, volume.Name, volume).Finalizers = nil
+			if err := f.c.Update(ctx, volume); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.reconcile()
+		if err := f.c.Get(ctx, f.req.NamespacedName, &previewv1alpha1.PreviewEnvironment{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("stuck=%v: the preview still exists (err %v)", stuck, err)
+		}
+	}
+}
+
 // No pod of a copy starts before its volume has the data.
 func TestCopyStatefulSetWithSnapshot(t *testing.T) {
 	ctx := context.Background()
@@ -1000,8 +1092,87 @@ func TestCopyCluster(t *testing.T) {
 	}
 }
 
+// A copy stays on the snapshot it started from: newer ones appear while it runs, and old ones expire.
+func TestCopyClusterKeepsItsSnapshot(t *testing.T) {
+	ctx := context.Background()
+	source := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "pg", "namespace": "staging"}, "spec": map[string]any{"instances": int64(1), "walStorage": map[string]any{"size": "1Gi"}},
+	}}
+	source.SetGroupVersionKind(clusterGVK)
+	app := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pg-app", Namespace: "staging"}, Data: map[string][]byte{"username": []byte("app"), "password": []byte("x")}}
+	snapshot := func(name, role, taken string) *unstructured.Unstructured {
+		s := &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": name, "namespace": "staging", "labels": map[string]any{"cnpg.io/cluster": "pg", "cnpg.io/pvcRole": role}},
+			"status":   map[string]any{"readyToUse": true, "creationTime": taken},
+		}}
+		s.SetGroupVersionKind(volumeSnapshotGVK)
+		return s
+	}
+	old := []client.Object{snapshot("monday", "PG_DATA", "2026-01-05T00:00:00Z"), snapshot("monday-wal", "PG_WAL", "2026-01-05T00:00:00Z")}
+	f := newResourceFixture(t, []previewv1alpha1.ResourceSpec{{
+		Name: "db", From: &previewv1alpha1.ResourceSource{Kind: "Cluster", Name: "pg"}, Data: previewv1alpha1.ResourceDataSnapshot, Params: map[string]string{"latestSnapshot": "true"},
+	}}, append(old, source, app)...)
+	f.reconcile()
+	f.reconcile()
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(clusterGVK)
+	get(f, "db-pr-1", cluster).Object["status"] = map[string]any{"phase": "Cluster in healthy state"}
+	if err := f.c.Update(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	f.settle("")
+	bootstrap, _, _ := unstructured.NestedMap(get(f, "db-pr-1", cluster).Object, "spec", "bootstrap")
+	if raw, _ := json.Marshal(bootstrap); !strings.Contains(string(raw), `"monday"`) || !strings.Contains(string(raw), `"monday-wal"`) {
+		t.Fatalf("the copy starts from %s", raw)
+	}
+
+	if err := f.c.Create(ctx, snapshot("tuesday", "PG_DATA", "2026-01-06T00:00:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	f.settle("")
+	for _, s := range append(old, snapshot("tuesday", "", "")) {
+		if err := f.c.Delete(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.settle("")
+	if c := condition(f.preview(), "ResourcesReady"); c.Status != "True" {
+		t.Errorf("without snapshots: %+v", c)
+	}
+	if now, _, _ := unstructured.NestedMap(get(f, "db-pr-1", cluster).Object, "spec", "bootstrap"); !reflect.DeepEqual(now, bootstrap) {
+		t.Errorf("bootstrap changed from %v to %v", bootstrap, now)
+	}
+}
+
+// A copied store is ready when the External Secrets Operator could log in with it.
+func TestCopySecretStoreWaitsUntilItWorks(t *testing.T) {
+	store := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "external-secrets.io/v1", "kind": "SecretStore", "metadata": map[string]any{"name": "vault", "namespace": "staging"},
+		"spec": map[string]any{"provider": map[string]any{"vault": map[string]any{"server": "https://vault"}}},
+	}}
+	f := newResourceFixture(t, []previewv1alpha1.ResourceSpec{{Name: "s", From: &previewv1alpha1.ResourceSource{Kind: "SecretStore", Name: "vault"}}}, store.DeepCopy())
+	f.reconcile()
+	f.reconcile()
+	for _, status := range []string{"False", "True"} {
+		get(f, "s-pr-1", store).Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": status, "message": "permission denied"}}}
+		if err := f.c.Update(context.Background(), store); err != nil {
+			t.Fatal(err)
+		}
+		f.reconcile()
+		if c := condition(f.preview(), "ResourcesReady"); c.Status != status || (status == "False" && !strings.Contains(c.Message, "permission denied")) {
+			t.Errorf("store Ready=%s: condition %+v", status, c)
+		}
+	}
+}
+
 // A preview may copy a store, but not use the login of the store for something that the store does not offer it.
 func TestCopySecretStoreKeepsItsLogin(t *testing.T) {
+	externalSecret := func(name, store string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": map[string]any{"name": name, "namespace": "staging"},
+			"spec": map[string]any{"secretStoreRef": map[string]any{"kind": "SecretStore", "name": store}, "target": map[string]any{"name": "pg-superuser"}},
+		}}
+	}
 	store := func(kind, namespace string, extra map[string]any) *unstructured.Unstructured {
 		spec := map[string]any{"provider": map[string]any{"vault": map[string]any{"server": "https://vault"}}}
 		maps.Copy(spec, extra)
@@ -1019,9 +1190,11 @@ func TestCopySecretStoreKeepsItsLogin(t *testing.T) {
 		{store("SecretStore", "staging", nil), map[string]string{"path": "admin"}, `"path" also needs "tokenSecretName"`},
 		{store("SecretStore", "staging", nil), map[string]string{"server": "https://evil", "tokenSecretName": "vault-admin"}, "only a ServiceProfile may choose it"},
 		{restricted, nil, "only a ServiceProfile may copy it"},
+		{store("SecretStore", "staging", nil), map[string]string{"externalSecrets": "of-another-store"}, "ExternalSecret of-another-store uses SecretStore admin"},
+		{store("SecretStore", "staging", nil), map[string]string{"externalSecrets": "unused"}, "no service of the preview uses"},
 	} {
 		from := &previewv1alpha1.ResourceSource{Kind: tc.store.GetKind(), Name: "vault"}
-		f := newResourceFixture(t, []previewv1alpha1.ResourceSpec{{Name: "s", From: from, Params: tc.params}}, tc.store)
+		f := newResourceFixture(t, []previewv1alpha1.ResourceSpec{{Name: "s", From: from, Params: tc.params}}, tc.store, externalSecret("of-another-store", "admin"), externalSecret("unused", "vault"))
 		f.reconcile()
 		f.reconcile()
 		if c := condition(f.preview(), "ResourcesReady"); !strings.Contains(c.Message, tc.want) {

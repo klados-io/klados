@@ -149,6 +149,7 @@ type resourceBinding struct {
 	services []string          // empty = all services of the preview
 	env      map[string]string // empty = the default of the class
 	profile  bool              // hooks of ServiceProfiles get the variables too
+	hookOnly bool              // only those hooks get them, because the preview chose others for the services
 }
 
 // profileResources are the resources of one ServiceProfile that applies to a preview.
@@ -243,12 +244,18 @@ func mergeResources(caller []previewv1alpha1.ResourceSpec, profiles []profileRes
 			r.Params[k] = v
 			r.paramOrigins[k] = fromCaller
 		}
-		if len(r.bindings) == 0 || len(spec.Env) > 0 || len(spec.Services) > 0 {
-			env := spec.Env
-			if len(env) == 0 {
-				env = r.Env
+		if len(spec.Env) > 0 {
+			r.Env = spec.Env
+			for i, b := range r.bindings {
+				r.bindings[i].env, r.bindings[i].profile = spec.Env, false
+				if b.profile {
+					b.hookOnly = true
+					r.bindings = append(r.bindings, b)
+				}
 			}
-			r.bindings = append(r.bindings, resourceBinding{services: spec.Services, env: env})
+		}
+		if len(r.bindings) == 0 || len(spec.Services) > 0 {
+			r.bindings = append(r.bindings, resourceBinding{services: spec.Services, env: r.Env})
 		}
 	}
 
@@ -665,8 +672,15 @@ func bindResourceEnv(resources []resolvedResource, res *resourceResults, service
 	for name, val := range res.vars {
 		out.references["{{."+name+"}}"] = val.text
 	}
-	setBy := map[string]string{}     // service/variable -> resource
-	sharedKey := map[string]string{} // variable -> key, or "" when services disagree
+	setBy := map[string]string{} // service/variable -> resource
+	// variable -> key, or "" when services disagree
+	sharedKey, profileKey := map[string]string{}, map[string]string{}
+	share := func(keys map[string]string, name, key string) {
+		if other, ok := keys[name]; ok && other != key {
+			key = ""
+		}
+		keys[name] = key
+	}
 	for _, r := range resources {
 		for _, b := range r.bindings {
 			env := b.env
@@ -687,11 +701,15 @@ func bindResourceEnv(resources []resolvedResource, res *resourceResults, service
 					if len(b.services) > 0 && !slices.Contains(b.services, svc.TargetService) {
 						continue
 					}
+					used = true
+					if b.hookOnly {
+						continue
+					}
 					id := svc.TargetService + "/" + name
 					if other, taken := setBy[id]; taken && other != r.Name {
 						return nil, fmt.Errorf("resources %q and %q both set %s for service %q", other, r.Name, name, svc.TargetService)
 					}
-					setBy[id], used = r.Name, true
+					setBy[id] = r.Name
 					if out.byService[svc.TargetService] == nil {
 						out.byService[svc.TargetService] = map[string]string{}
 					}
@@ -702,22 +720,25 @@ func bindResourceEnv(resources []resolvedResource, res *resourceResults, service
 				}
 				out.secret[key] = val.text
 				if b.profile && val.origin < fromCaller {
-					out.profile[key], out.profile[name] = val.text, val.text
+					out.profile[key] = val.text
+					share(profileKey, name, key)
 				}
 			}
 		}
 	}
 	for _, vars := range out.byService {
 		for name, key := range vars {
-			if other, ok := sharedKey[name]; ok && other != key {
-				key = ""
-			}
-			sharedKey[name] = key
+			share(sharedKey, name, key)
 		}
 	}
 	for name, key := range sharedKey {
 		if key != "" {
 			out.secret[name] = out.secret[key]
+		}
+	}
+	for name, key := range profileKey {
+		if key != "" {
+			out.profile[name] = out.profile[key]
 		}
 	}
 	return out, nil

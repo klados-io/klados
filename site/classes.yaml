@@ -680,9 +680,9 @@ spec:
     storage: {default: 1Gi}
     memory: {default: 512Mi, description: Memory limit of the pod.}
     sslmode: {default: disable, description: "The sslmode in the URL. The server accepts TLS with a self-signed certificate, so require works and verify-full does not."}
-    copy: {default: schema, description: "schema copies the tables and the history of migrations. data copies the rows too."}
-    tables: {default: "", description: "Comma-separated tables to copy, for copy=data. Empty copies all."}
-    migrationTables: {default: "", description: Comma-separated tables with the history of migrations that Klados does not know.}
+    copy: {default: schema, locked: true, description: "schema copies the tables and the history of migrations. data copies the rows too."}
+    tables: {default: "", locked: true, description: "Comma-separated tables to copy, for copy=data. Empty copies all."}
+    migrationTables: {default: "", locked: true, description: Comma-separated tables with the history of migrations that Klados does not know.}
     sourceHost: {locked: true, description: Host of the database to copy.}
     sourceDatabase: {default: app, locked: true}
     sourceSecret: {locked: true, description: "Secret with the keys username and password for the source. A user that can only read is enough."}
@@ -782,6 +782,11 @@ spec:
       - |
         set -eu
 
+        case "$COPY" in
+          schema|data) ;;
+          *) echo "ERROR: the param copy must be schema or data, not '$COPY'" >&2; exit 1 ;;
+        esac
+
         EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v db_name="$DB_NAME" <<'EOSQL'
         SELECT 1 FROM pg_database WHERE datname = :'db_name';
         EOSQL
@@ -833,6 +838,7 @@ spec:
           done
         elif [ "$COPY" = "data" ]; then
           if [ -n "${TABLES:-}" ]; then
+            set -f # a * in a table name is for pg_dump
             set --
             OLD_IFS="$IFS"
             IFS=','

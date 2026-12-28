@@ -243,6 +243,9 @@ func (e *resourceEngine) reconcileOne(ctx context.Context, r resolvedResource, r
 		}
 		st.Created = true
 	}
+	if err != nil {
+		return "", err
+	}
 	for name, val := range map[string]value{"host": base["Host"], "secretName": base["SecretName"]} {
 		if _, ok := outputs[name]; !ok {
 			outputs[name] = val

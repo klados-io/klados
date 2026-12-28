@@ -41,7 +41,7 @@ For a new major version of PostgreSQL, create a new preview: a server can't open
 
 ## A copy with `pg_dump`: `postgres-copy`
 
-The same pod, filled from a database of the baseline. It works with any PostgreSQL that the cluster can reach. The params that name the source are locked, so they belong in a `ServiceProfile`:
+The same pod, filled from a database of the baseline. It works with any PostgreSQL that the cluster can reach. The params that name the source or say what to copy are locked, so they belong in a `ServiceProfile`:
 
 ```yaml
 apiVersion: klados.io/v1alpha1

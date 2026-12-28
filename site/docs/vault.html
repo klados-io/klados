@@ -301,8 +301,8 @@ spec:
         <p>Klados does this:</p>
         <ol>
           <li>It creates a <code>SecretStore</code> for the preview from the settings of the original, with your <code>params</code> on top. It is always a namespaced store, even when the original is a <code>ClusterSecretStore</code>, so Klados needs no rights on cluster-wide stores.</li>
-          <li>It finds the ExternalSecrets that use the original store and fill a Secret that the preview's pods read, and copies them. The copies read the same keys (<code>remoteRef</code>) from the new store. To choose them yourself, set <code>externalSecrets: "a,b"</code>.</li>
-          <li>It waits until each copy is <code>Ready</code>, and gives the pods of the preview the new Secrets instead of the old ones.</li>
+          <li>It finds the ExternalSecrets that use the original store and fill a Secret that the preview's pods read, and copies them. The copies read the same keys (<code>remoteRef</code>) from the new store. To choose them yourself, set <code>externalSecrets: "a,b"</code>. They must use the original store, and only a <code>ServiceProfile</code> can choose one that no service of the preview uses.</li>
+          <li>It waits until the new store and each copy are <code>Ready</code>, and gives the pods of the preview the new Secrets instead of the old ones.</li>
         </ol>
         <p>Without params, the copy uses the same backend as the original, and only the Secrets are separate. The params <code>server</code>, <code>path</code>, <code>version</code>, <code>namespace</code>, <code>tokenSecretName</code>, and <code>tokenSecretKey</code> work with Vault and OpenBao providers. Only a <code>ServiceProfile</code> can set <code>tokenSecretName</code> to an existing Secret. A preview can use the <code>secretName</code> output of its own resources, and must set it to change <code>server</code>, <code>path</code>, or <code>namespace</code>. Only a <code>ServiceProfile</code> can copy a <code>ClusterSecretStore</code> that has <code>conditions</code>.</p>
         <p>Fill the Vault in its class, not in a <code>preProvision</code> hook: ESO reads it before the hooks run.</p>

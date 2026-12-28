@@ -243,7 +243,11 @@ func TestReconcile_OpenBaoESOAndSecretOverridesEndToEnd(t *testing.T) {
 		t.Fatalf("copied store has %v, want %v", vault, wantVault)
 	}
 
-	// Simulate ESO setting Ready=True on cloned ExternalSecret.
+	// Simulate ESO setting Ready=True on the copied store and the cloned ExternalSecret.
+	store.Object["status"] = map[string]interface{}{"conditions": []interface{}{map[string]interface{}{"type": "Ready", "status": "True"}}}
+	if err := c.Update(ctx, store); err != nil {
+		t.Fatalf("update copied SecretStore: %v", err)
+	}
 	clonedES := &unstructured.Unstructured{}
 	clonedES.SetGroupVersionKind(schema.GroupVersionKind{Group: esoGroup, Version: "v1", Kind: "ExternalSecret"})
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "payments-es-secrets-pr-99"}, clonedES); err != nil {

@@ -52,6 +52,11 @@ func (e *resourceEngine) planClusterCopy(ctx context.Context, r resolvedResource
 		return nil, fmt.Errorf("get Cluster %s: %w", r.From.Name, err)
 	}
 	wal, _, _ := unstructured.NestedMap(source.Object, "spec", "walStorage")
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(clusterGVK)
+	if err := e.reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, live); err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("get Cluster %s: %w", name, err)
+	}
 
 	plan := &resourcePlan{}
 	bootstrap := map[string]any{"initdb": map[string]any{"database": param("database"), "owner": "app"}}
@@ -60,6 +65,14 @@ func (e *resourceEngine) planClusterCopy(ctx context.Context, r resolvedResource
 		switch {
 		case data != "":
 		case param("latestSnapshot") == "true":
+			// Keep the snapshot that the copy started from: newer ones appear while it runs, and old ones expire.
+			started := func(volume string) string {
+				from, _, _ := unstructured.NestedString(live.Object, "spec", "bootstrap", "recovery", "volumeSnapshots", volume, "name")
+				return from
+			}
+			if data, walData = started("storage"), started("walStorage"); data != "" {
+				break
+			}
 			if data, walData, err = e.latestClusterSnapshots(ctx, r.From.Name); err != nil {
 				return nil, err
 			}
@@ -105,11 +118,6 @@ func (e *resourceEngine) planClusterCopy(ctx context.Context, r resolvedResource
 	cluster.SetName(name)
 	plan.objects = append(plan.objects, cluster)
 
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(clusterGVK)
-	if err := e.reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, live); err != nil && !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("get Cluster %s: %w", name, err)
-	}
 	phase, _, _ := unstructured.NestedString(live.Object, "status", "phase")
 	instances, _, _ := unstructured.NestedInt64(live.Object, "status", "readyInstances")
 	if phase != "Cluster in healthy state" && instances < 1 {
@@ -260,6 +268,7 @@ func (e *resourceEngine) planSecretStoreCopy(ctx context.Context, r resolvedReso
 	store := &unstructured.Unstructured{Object: map[string]any{}}
 	store.SetGroupVersionKind(gvk("SecretStore"))
 	store.SetName(name)
+	store.SetAnnotations(map[string]string{AnnotationReadyCondition: "Ready"})
 	spec, _, err := unstructured.NestedMap(source.Object, "spec")
 	if err != nil || spec == nil {
 		return nil, fmt.Errorf("%s %s has no spec", r.From.Kind, r.From.Name)
@@ -308,9 +317,15 @@ func (e *resourceEngine) planSecretStoreCopy(ctx context.Context, r resolvedReso
 			refKind = "SecretStore"
 		}
 		_, used := e.podSecrets[target]
-		wanted := named[es.GetName()] || (discover && used && refName == r.From.Name && refKind == r.From.Kind)
-		if !wanted || es.GetLabels()["app.kubernetes.io/managed-by"] == "klados" {
+		fromStore := refName == r.From.Name && refKind == r.From.Kind
+		if es.GetLabels()["app.kubernetes.io/managed-by"] == "klados" || !(named[es.GetName()] || (discover && used && fromStore)) {
 			continue
+		}
+		if !fromStore {
+			return nil, fmt.Errorf("ExternalSecret %s uses %s %s, not the store that this resource copies", es.GetName(), refKind, refName)
+		}
+		if !used && params["Param.externalSecrets"].origin == fromCaller {
+			return nil, fmt.Errorf("ExternalSecret %s fills Secret %s, which no service of the preview uses; only a ServiceProfile may copy it", es.GetName(), target)
 		}
 		delete(named, es.GetName())
 

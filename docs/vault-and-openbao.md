@@ -173,8 +173,8 @@ spec:
 Klados does this:
 
 1. It creates a `SecretStore` for the preview from the settings of the original, with your `params` on top. It is always a namespaced store, even when the original is a `ClusterSecretStore`, so Klados needs no rights on cluster-wide stores.
-2. It finds the ExternalSecrets that use the original store and fill a Secret that the preview's pods read, and copies them. The copies read the same keys (`remoteRef`) from the new store. To choose them yourself, set `externalSecrets: "a,b"`.
-3. It waits until each copy is `Ready`, and gives the pods of the preview the new Secrets instead of the old ones.
+2. It finds the ExternalSecrets that use the original store and fill a Secret that the preview's pods read, and copies them. The copies read the same keys (`remoteRef`) from the new store. To choose them yourself, set `externalSecrets: "a,b"`. They must use the original store, and only a `ServiceProfile` can choose one that no service of the preview uses.
+3. It waits until the new store and each copy are `Ready`, and gives the pods of the preview the new Secrets instead of the old ones.
 
 Without params, the copy uses the same backend as the original, and only the Secrets are separate. The params `server`, `path`, `version`, `namespace`, `tokenSecretName`, and `tokenSecretKey` work with Vault and OpenBao providers. Only a `ServiceProfile` can set `tokenSecretName` to an existing Secret. A preview can use the `secretName` output of its own resources, and must set it to change `server`, `path`, or `namespace`. Only a `ServiceProfile` can copy a `ClusterSecretStore` that has `conditions`.
 

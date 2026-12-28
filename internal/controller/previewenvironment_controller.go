@@ -816,7 +816,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// podStopTimeout bounds how long teardown waits for the app's pods, for example when a node is gone.
+// podStopTimeout bounds how long teardown waits for the app's pods and for volumes, for example when a node is gone.
 const podStopTimeout = 2 * time.Minute
 
 // datastoreWakeTimeout bounds how long deletion waits for the resources of a sleeping preview.
@@ -982,7 +982,20 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		}
 	}
 
-	// 6. Remove finalizer (retrying on conflict in case a status update just advanced resourceVersion).
+	// 6. Wait until the volumes are gone too: Kubernetes keeps each one until the pods that use it have stopped.
+	volumes := &corev1.PersistentVolumeClaimList{}
+	if err := resources.reader.List(ctx, volumes, client.InNamespace(preview.Spec.BaseNamespace), client.MatchingLabels(previewEnvLabels(preview.Name))); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list the volumes of the preview: %w", err)
+	}
+	for _, volume := range volumes.Items {
+		if t := volume.DeletionTimestamp; t != nil && r.now().Sub(t.Time) < podStopTimeout {
+			setCondition(preview, "ResourcesReady", "False", "Deleting", "Waiting for volume "+volume.Name+" to be deleted")
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+	}
+
+	// 7. Remove finalizer (retrying on conflict in case a status update just advanced resourceVersion).
 	key := types.NamespacedName{Namespace: preview.Namespace, Name: preview.Name}
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &previewv1alpha1.PreviewEnvironment{}

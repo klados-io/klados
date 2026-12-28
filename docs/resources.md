@@ -138,7 +138,7 @@ spec:
 - **Locked params.** Some params, such as `adminSecret`, name a Secret or a server of the baseline. A class marks them as `locked`, and only a `ServiceProfile` can set them.
 - **Locked profiles.** With `lockOverrides: true` (the default), a preview can add its services to a resource of the profile (`--resource db,service=worker`). It can't change or turn off the resource: Klados refuses the preview.
 - **Shared resources.** When two profiles define a resource with the same name, class, and params, the preview gets one, and the services of both profiles use it. When the class or params differ, Klados refuses the preview.
-- **Turn one off.** If the profile isn't locked, use `enabled: false` or `--no-resource db`.
+- **Unlocked profiles.** With `lockOverrides: false`, a preview can also change the params, replace the `env`, or turn off the resource with `enabled: false` or `--no-resource db`. Hooks of the profile keep the variables of the profile.
 
 `KladosPolicy` limits what previews can add:
 
@@ -302,5 +302,5 @@ rbac:
 
 - **Status.** `klados status pr-42` and `status.resources` show each resource, whether it is ready, and what it waits for, such as a pod whose image does not exist. The condition `ResourcesReady` sums them up.
 - **Changes.** New params update the objects in place. If a pod can't start, for example because of a wrong image, correct the param and Klados replaces the pod. A resource that gets another class or source is deleted, including its data, and made anew. Changing a class also changes the running previews that use it. Klados leaves existing volumes, and the fields of a StatefulSet that Kubernetes doesn't let anyone change, as they are.
-- **Hooks.** Resources are ready before `preProvision` hooks run, and the hooks get their variables. A hook of a `ServiceProfile` gets only the variables of resources in profiles.
-- **Deletion.** Klados runs the `postTeardown` hooks, then the `delete` Job of each resource, and then deletes its objects and volumes. It keeps what it needs for that in `status.resources`, so a class or profile that is gone doesn't stop the cleanup.
+- **Hooks.** Resources are ready before `preProvision` hooks run, and the hooks get their variables. A hook of a `ServiceProfile` gets only the variables of resources in profiles. If two resources set the same variable for different services, hooks don't get that variable, only `<resource>__<output>`, such as `db__url`.
+- **Deletion.** Klados runs the `postTeardown` hooks, then the `delete` Job of each resource, and then deletes its objects and volumes. The preview is gone when its volumes are, or after two minutes if Kubernetes can't remove one. Klados keeps what it needs for that in `status.resources`, so a class or profile that is gone doesn't stop the cleanup.
