@@ -333,7 +333,7 @@ spec:
         <ol>
           <li>It checks that the template exists and that nothing is connected to it. With <code>terminateConnections: "true"</code> it disconnects the others first.</li>
           <li>It creates a user with a random password and without special rights, so the preview never sees the admin password.</li>
-          <li>It copies the database and makes the user the owner of everything in it, so migrations such as <code>ALTER TABLE</code> work.</li>
+          <li>It copies the database and makes the user the owner of everything in it except what belongs to an extension, so migrations such as <code>ALTER TABLE</code> work.</li>
         </ol>
         <p>Another Job drops the database and the user when the preview is deleted.</p>
       </section>

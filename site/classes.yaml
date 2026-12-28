@@ -563,10 +563,19 @@ spec:
           rec record;
         BEGIN
           FOR rec IN
-            SELECT nspname FROM pg_namespace
+            SELECT oid, nspname FROM pg_namespace
             WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
           LOOP
-            EXECUTE format('ALTER SCHEMA %I OWNER TO %I', rec.nspname, target_role);
+            -- TimescaleDB writes its catalog as the owner of its schemas.
+            IF NOT EXISTS (
+              SELECT 1
+              FROM pg_depend d
+              WHERE d.classid = 'pg_namespace'::regclass
+                AND d.objid = rec.oid
+                AND d.deptype = 'e'
+            ) THEN
+              EXECUTE format('ALTER SCHEMA %I OWNER TO %I', rec.nspname, target_role);
+            END IF;
             EXECUTE format('GRANT ALL ON SCHEMA %I TO %I', rec.nspname, target_role);
           END LOOP;
 

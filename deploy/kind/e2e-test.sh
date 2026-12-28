@@ -557,7 +557,8 @@ EOF
 kubectl -n staging rollout status deployment/staging-pg --timeout=180s
 
 # Seed a template for postgres-branch and a source for postgres-copy (nothing may be connected to a template), with a
-# serial column (pgmigrations), an identity column in a non-public schema (events.audit_log), and a standalone sequence.
+# serial column (pgmigrations), an identity column in a non-public schema (events.audit_log), a standalone
+# sequence, and a schema that belongs to an extension.
 kubectl -n staging exec deploy/staging-pg -- sh -eu -c '
   export PGPASSWORD=e2e-pg-super-password
   for db in app_template app_source; do
@@ -569,6 +570,9 @@ CREATE SEQUENCE public.custom_counter;
 CREATE SCHEMA events;
 CREATE TABLE events.audit_log (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, msg text NOT NULL);
 INSERT INTO events.audit_log (msg) VALUES ('\''hello'\'');
+CREATE EXTENSION citext;
+CREATE SCHEMA extension_schema;
+ALTER EXTENSION citext ADD SCHEMA extension_schema;
 EOSQL
   done
 '
@@ -613,6 +617,14 @@ kubectl -n staging exec deploy/staging-pg -- psql "${BRANCH_URL}" -v ON_ERROR_ST
   -c "ALTER TABLE public.pgmigrations ADD COLUMN verified boolean DEFAULT true;" \
   -c "ALTER TABLE events.audit_log ADD COLUMN extra text;" \
   -c "SELECT nextval('public.custom_counter');"
+
+# The schema of an extension keeps its owner, and the user of the branch can still use it.
+EXTENSION_SCHEMA=$(kubectl -n staging exec deploy/staging-pg -- psql "${BRANCH_URL}" -tAc \
+  "SELECT nspowner::regrole || '/' || has_schema_privilege(oid, 'USAGE') FROM pg_namespace WHERE nspname = 'extension_schema';")
+if [ "${EXTENSION_SCHEMA}" != "postgres/true" ]; then
+  echo "FAIL: the schema of an extension has '${EXTENSION_SCHEMA}', want 'postgres/true'" >&2
+  exit 1
+fi
 
 # The copy has the history of migrations, but no other rows (P16).
 COPY_URL=$(preview_env shared-1 COPY_URL)
