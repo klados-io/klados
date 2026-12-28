@@ -165,7 +165,20 @@ type PVCVolumeOverride struct {
 	// on each, with ReadWriteMany when the pods can run on different nodes.
 	// +optional
 	SharedName string `json:"sharedName,omitempty"`
+	// Data says what a new claim starts with: "empty" (the default), or "copy" for the files the baseline's
+	// volume of the same name holds when the preview is created. A claim that already exists keeps its files.
+	// +kubebuilder:validation:Enum=empty;copy
+	// +optional
+	Data VolumeData `json:"data,omitempty"`
 }
+
+// VolumeData says what a preview volume starts with.
+type VolumeData string
+
+const (
+	VolumeDataEmpty VolumeData = "empty"
+	VolumeDataCopy  VolumeData = "copy"
+)
 
 // VolumeOverride isolates or replaces a baseline Pod volume for a preview workload.
 type VolumeOverride struct {

@@ -258,6 +258,22 @@ spec:
             </tbody>
           </table>
         </div>
+        <h3 id="start-with-the-files-of-the-baseline">Start with the files of the baseline</h3>
+        <p>An <code>ephemeralPVC</code> volume starts empty. If the preview's database has rows that point to files, set <code>data: copy</code>:</p>
+        <pre>volumeOverrides:
+  - name: uploads # must be a PersistentVolumeClaim in the baseline
+    mode: ephemeralPVC
+    pvc:
+      size: 5Gi # at least what the baseline uses
+      accessModes: [ReadWriteMany]
+      data: copy # empty (default) or copy</pre>
+        <p>Before any hook or pod of the preview starts, a Job mounts the baseline's volume read-only and copies its files. It works without volume snapshots, so also on NFS and EFS.</p>
+        <ul>
+          <li>The copy is made once, when Klados creates the claim. Later pushes and later changes to <code>data</code> leave the files of the preview alone.</li>
+          <li>The Job uses the image and the user of the baseline container that mounts the volume, so the preview can change the copied files. It fails if that user can't read a file.</li>
+          <li>The baseline keeps writing meanwhile, so the copy isn't a snapshot of one moment. Don't use it for the data directory of a database.</li>
+          <li>The Job must be able to mount the baseline's volume. With <code>ReadWriteOnce</code>, that works only on the node of the baseline pod.</li>
+        </ul>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">

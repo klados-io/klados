@@ -2142,6 +2142,7 @@ type normalizedPVCSpec struct {
 	size         resource.Quantity
 	storageClass string
 	accessModes  []corev1.PersistentVolumeAccessMode
+	copied       bool
 }
 
 func normalizeEphemeralPVCSpec(cfg *previewv1alpha1.PVCVolumeOverride) (resource.Quantity, string, []corev1.PersistentVolumeAccessMode, error) {
@@ -2207,7 +2208,11 @@ func validateSharedEphemeralPVCs(preview *previewv1alpha1.PreviewEnvironment, se
 			if err != nil {
 				return err
 			}
+			copied := ov.PVC.Data == previewv1alpha1.VolumeDataCopy
 			if prev, exists := seen[pvcName]; exists {
+				if prev.copied != copied {
+					return fmt.Errorf("shared ephemeralPVC %q (%s): services %q and %q must set the same pvc.data", shared, pvcName, prev.service, svc.TargetService)
+				}
 				if prev.size.Cmp(qty) != 0 || prev.storageClass != sc || !sameAccessModes(prev.accessModes, modes) {
 					return fmt.Errorf(
 						"shared ephemeralPVC %q (%s) has conflicting specs between service %q and service %q: size (%s vs %s), storageClass (%q vs %q), accessModes (%v vs %v)",
@@ -2225,6 +2230,7 @@ func validateSharedEphemeralPVCs(preview *previewv1alpha1.PreviewEnvironment, se
 				size:         qty,
 				storageClass: sc,
 				accessModes:  modes,
+				copied:       copied,
 			}
 		}
 	}
@@ -2335,6 +2341,9 @@ func reconcileEphemeralPVC(
 				},
 			},
 		},
+	}
+	if cfg != nil && cfg.Data == previewv1alpha1.VolumeDataCopy {
+		pvc.Annotations = map[string]string{volumeCopyAnnotation: volumeCopyPending}
 	}
 	setOwnerRefIfSameNamespace(preview, pvc, scheme)
 	if createErr := c.Create(ctx, pvc); createErr != nil && !apierrors.IsAlreadyExists(createErr) {

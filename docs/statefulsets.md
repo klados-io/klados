@@ -85,3 +85,24 @@ Klados refuses to copy a workload with the annotation `klados.io/cloneable: "fal
 | `subPath` | Prefixes container `volumeMounts[].subPath` with `<subPathPrefix>/<previewName>` (or `<previewName>`) on a shared volume. |
 | `configMap` / `secret` | Replaces the volume with a specified `ConfigMap` or `Secret`. |
 | `replace` | Supplies a full pod-scoped `corev1.VolumeSource` replacement (`hostPath` and node-level mounts are unconditionally rejected for callers). |
+
+### Start with the files of the baseline
+
+An `ephemeralPVC` volume starts empty. If the preview's database has rows that point to files, set `data: copy`:
+
+```yaml
+volumeOverrides:
+  - name: uploads            # must be a PersistentVolumeClaim in the baseline
+    mode: ephemeralPVC
+    pvc:
+      size: 5Gi              # at least what the baseline uses
+      accessModes: [ReadWriteMany]
+      data: copy             # empty (default) or copy
+```
+
+Before any hook or pod of the preview starts, a Job mounts the baseline's volume read-only and copies its files. It works without volume snapshots, so also on NFS and EFS.
+
+- The copy is made once, when Klados creates the claim. Later pushes and later changes to `data` leave the files of the preview alone.
+- The Job uses the image and the user of the baseline container that mounts the volume, so the preview can change the copied files. It fails if that user can't read a file.
+- The baseline keeps writing meanwhile, so the copy isn't a snapshot of one moment. Don't use it for the data directory of a database.
+- The Job must be able to mount the baseline's volume. With `ReadWriteOnce`, that works only on the node of the baseline pod.
