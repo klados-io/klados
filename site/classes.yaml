@@ -575,8 +575,10 @@ spec:
                 AND d.deptype = 'e'
             ) THEN
               EXECUTE format('ALTER SCHEMA %I OWNER TO %I', rec.nspname, target_role);
+              EXECUTE format('GRANT ALL ON SCHEMA %I TO %I', rec.nspname, target_role);
+            ELSE
+              EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', rec.nspname, target_role);
             END IF;
-            EXECUTE format('GRANT ALL ON SCHEMA %I TO %I', rec.nspname, target_role);
           END LOOP;
 
           FOR rec IN
@@ -600,6 +602,13 @@ spec:
                 FROM pg_depend d
                 WHERE d.classid = 'pg_class'::regclass
                   AND d.objid = c.oid
+                  AND d.deptype = 'e'
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_namespace'::regclass
+                  AND d.objid = n.oid
                   AND d.deptype = 'e'
               )
           LOOP
@@ -626,6 +635,13 @@ spec:
                   AND d.objid = p.oid
                   AND d.deptype = 'e'
               )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_namespace'::regclass
+                  AND d.objid = n.oid
+                  AND d.deptype = 'e'
+              )
           LOOP
             IF rec.prokind = 'p' THEN
               EXECUTE format('ALTER PROCEDURE %I.%I(%s) OWNER TO %I', rec.nspname, rec.proname, rec.args, target_role);
@@ -645,6 +661,13 @@ spec:
                 FROM pg_depend d
                 WHERE d.classid = 'pg_type'::regclass
                   AND d.objid = t.oid
+                  AND d.deptype = 'e'
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM pg_depend d
+                WHERE d.classid = 'pg_namespace'::regclass
+                  AND d.objid = n.oid
                   AND d.deptype = 'e'
               )
           LOOP

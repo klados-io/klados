@@ -618,11 +618,17 @@ kubectl -n staging exec deploy/staging-pg -- psql "${BRANCH_URL}" -v ON_ERROR_ST
   -c "ALTER TABLE events.audit_log ADD COLUMN extra text;" \
   -c "SELECT nextval('public.custom_counter');"
 
-# The schema of an extension keeps its owner, and the user of the branch can still use it.
+# Non-extension schemas belong to the user of the branch; the schema of an extension keeps its owner and gets USAGE only.
+EVENTS_OWNER=$(kubectl -n staging exec deploy/staging-pg -- psql "${BRANCH_URL}" -tAc \
+  "SELECT (nspowner = current_user::regrole)::text FROM pg_namespace WHERE nspname = 'events';")
+if [ "${EVENTS_OWNER}" != "true" ]; then
+  echo "FAIL: schema events owner check returned '${EVENTS_OWNER}', want 'true'" >&2
+  exit 1
+fi
 EXTENSION_SCHEMA=$(kubectl -n staging exec deploy/staging-pg -- psql "${BRANCH_URL}" -tAc \
-  "SELECT nspowner::regrole || '/' || has_schema_privilege(oid, 'USAGE') FROM pg_namespace WHERE nspname = 'extension_schema';")
-if [ "${EXTENSION_SCHEMA}" != "postgres/true" ]; then
-  echo "FAIL: the schema of an extension has '${EXTENSION_SCHEMA}', want 'postgres/true'" >&2
+  "SELECT nspowner::regrole || '/' || has_schema_privilege(oid, 'USAGE') || '/' || has_schema_privilege(oid, 'CREATE') FROM pg_namespace WHERE nspname = 'extension_schema';")
+if [ "${EXTENSION_SCHEMA}" != "postgres/true/false" ]; then
+  echo "FAIL: the schema of an extension has '${EXTENSION_SCHEMA}', want 'postgres/true/false'" >&2
   exit 1
 fi
 
