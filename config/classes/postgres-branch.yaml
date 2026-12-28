@@ -11,10 +11,111 @@ spec:
     host: {locked: true, description: "Host of the Postgres server, for example staging-pg-rw."}
     adminSecret: {locked: true, description: Secret with the keys username and password of a user that can create databases and users.}
     template: {default: app, locked: true, description: Database to copy. Nothing may be connected to it.}
+    templateMaxAge: {default: "", locked: true, description: "How old the template may get, for example 24h. Klados then makes the template itself. Empty: you make it."}
+    sourceHost: {default: "", locked: true, description: "For templateMaxAge: host of the database that the template copies. Empty makes a template without tables."}
+    sourceDatabase: {default: app, locked: true}
+    sourceSecret: {default: none, locked: true, description: "Secret with the keys username and password for the source. A user that can only read is enough."}
+    dataTables: {default: "", locked: true, description: "Comma-separated tables whose rows the template gets, for example public.plans,catalog.*. The others stay empty. Empty copies all rows."}
+    emptyTables: {default: "", locked: true, description: Comma-separated tables that stay empty.}
+    extensions: {default: "", locked: true, description: Comma-separated extensions to add to the template.}
+    roles: {default: "", locked: true, description: "Comma-separated roles to create on the server, for migrations that grant rights to them."}
     terminateConnections: {default: "false", locked: true, description: Set to true to disconnect the users of the template first.}
   secrets:
     - name: password
   database: Own
+  prepare:
+    key: "{{.Param.host}}/{{.Param.template}}"
+    maxAge: "{{.Param.templateMaxAge}}"
+    job:
+      image: "{{.Param.image}}"
+      timeoutSeconds: 1800
+      env:
+        - {name: PGHOST, value: "{{.Param.host}}"}
+        - name: PGUSER
+          valueFrom: {secretKeyRef: {name: "{{.Param.adminSecret}}", key: username}}
+        - name: PGPASSWORD
+          valueFrom: {secretKeyRef: {name: "{{.Param.adminSecret}}", key: password}}
+        - {name: TEMPLATE_DB, value: "{{.Param.template}}"}
+        - {name: SRC_PGHOST, value: "{{.Param.sourceHost}}"}
+        - {name: SRC_DB_NAME, value: "{{.Param.sourceDatabase}}"}
+        - name: SRC_PGUSER
+          valueFrom: {secretKeyRef: {name: "{{.Param.sourceSecret}}", key: username, optional: true}}
+        - name: SRC_PGPASSWORD
+          valueFrom: {secretKeyRef: {name: "{{.Param.sourceSecret}}", key: password, optional: true}}
+        - {name: DATA_TABLES, value: "{{.Param.dataTables}}"}
+        - {name: EMPTY_TABLES, value: "{{.Param.emptyTables}}"}
+        - {name: EXTENSIONS, value: "{{.Param.extensions}}"}
+        - {name: ROLES, value: "{{.Param.roles}}"}
+      command: ["sh", "-c"]
+      args:
+        - |
+          set -euf
+          NEXT="${TEMPLATE_DB}__next"
+          OLD="${TEMPLATE_DB}__old"
+          MARK="Template made by Klados"
+          if [ "${#NEXT}" -gt 63 ]; then
+            echo "ERROR: the name of the template '$TEMPLATE_DB' is too long" >&2
+            exit 1
+          fi
+          admin() {
+            db="$1"
+            shift
+            psql -h "$PGHOST" -U "$PGUSER" -d "$db" -X -q -v ON_ERROR_STOP=1 -v template="$TEMPLATE_DB" -v next="$NEXT" \
+              -v old="$OLD" -v mark="$MARK" -v extensions="$EXTENSIONS" -v roles="$ROLES" "$@"
+          }
+          dump() {
+            PGPASSWORD="$SRC_PGPASSWORD" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$SRC_DB_NAME" --no-owner --no-privileges "$@"
+          }
+
+          # Never replace a database that someone else made, such as the live one.
+          FOREIGN=$(admin postgres -tA <<'EOSQL'
+          SELECT 1 FROM pg_database WHERE datname = :'template' AND shobj_description(oid, 'pg_database') IS DISTINCT FROM :'mark';
+          EOSQL
+          )
+          if [ "$FOREIGN" = "1" ]; then
+            echo "ERROR: the database '$TEMPLATE_DB' exists and Klados did not make it. Name another template, or drop it." >&2
+            exit 1
+          fi
+
+          admin postgres <<'EOSQL'
+          SELECT format('CREATE ROLE %I NOLOGIN', r) FROM regexp_split_to_table(:'roles', '[\s,]+') r
+          WHERE r <> '' AND NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) \gexec
+          DROP DATABASE IF EXISTS :"next" WITH (FORCE);
+          DROP DATABASE IF EXISTS :"old" WITH (FORCE);
+          CREATE DATABASE :"next" TEMPLATE template0;
+          COMMENT ON DATABASE :"next" IS :'mark';
+          EOSQL
+          admin "$NEXT" <<'EOSQL'
+          SELECT format('CREATE EXTENSION IF NOT EXISTS %I CASCADE', e) FROM regexp_split_to_table(:'extensions', '[\s,]+') e WHERE e <> '' \gexec
+          EOSQL
+
+          if [ -n "$SRC_PGHOST" ]; then
+            if [ -z "${SRC_PGUSER:-}" ]; then
+              echo "ERROR: sourceHost needs sourceSecret, a Secret with the keys username and password" >&2
+              exit 1
+            fi
+            SRC_PGPASSWORD="${SRC_PGPASSWORD:-}"
+            set --
+            for t in $(echo "$DATA_TABLES" | tr ',' ' '); do set -- "$@" "--table=$t"; done
+            [ $# -eq 0 ] || set -- "$@" --strict-names # a renamed table is an error, not an empty one
+            for t in $(echo "$EMPTY_TABLES" | tr ',' ' '); do set -- "$@" "--exclude-table-data=$t"; done
+            dump --section=pre-data -f /tmp/1.sql
+            dump --data-only "$@" -f /tmp/2.sql
+            dump --section=post-data -f /tmp/3.sql
+            admin "$NEXT" --single-transaction -f /tmp/1.sql -f /tmp/2.sql -f /tmp/3.sql >/dev/null
+          fi
+          admin "$NEXT" -c "VACUUM ANALYZE"
+
+          # Swap in one step, so that a preview never finds the template missing.
+          admin postgres <<'EOSQL'
+          BEGIN;
+          SELECT format('ALTER DATABASE %I RENAME TO %I', :'template', :'old') FROM pg_database WHERE datname = :'template' \gexec
+          ALTER DATABASE :"next" RENAME TO :"template";
+          ALTER DATABASE :"template" ALLOW_CONNECTIONS false;
+          COMMIT;
+          DROP DATABASE IF EXISTS :"old";
+          EOSQL
+          echo "The template $TEMPLATE_DB is ready"
   create:
     image: "{{.Param.image}}"
     env: &env

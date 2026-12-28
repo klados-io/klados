@@ -418,6 +418,7 @@ type resourcePlan struct {
 	// secret holds the generated values of the resource. The engine keeps it in the Secret {{.SecretName}}.
 	secret         map[string][]byte
 	create, delete *previewv1alpha1.HookJobSpec
+	prepare        *preparePlan
 	// outputs is called once the objects are ready and the create Job is done.
 	outputs func(jobOutputs map[string]string) (map[string]value, error)
 	env     map[string]string
@@ -501,6 +502,9 @@ func (e *resourceEngine) planClass(ctx context.Context, r resolvedResource, base
 			return nil, fmt.Errorf("ResourceClass %q: objects[%d] (%s): %w", r.Class, i, kind, err)
 		}
 		plan.objects = append(plan.objects, &unstructured.Unstructured{Object: rendered.(map[string]any)})
+	}
+	if plan.prepare, err = e.planPrepare(class, params); err != nil {
+		return nil, fmt.Errorf("ResourceClass %q: prepare: %w", r.Class, err)
 	}
 	if plan.create, err = e.renderJob(class.Spec.Create, all); err != nil {
 		return nil, fmt.Errorf("ResourceClass %q: create: %w", r.Class, err)

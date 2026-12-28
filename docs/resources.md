@@ -231,6 +231,7 @@ Apply it with `kubectl apply`, and any preview can use `--resource queue=rabbitm
 | `params` | What a resource can set, each with a `default`, a `description`, and `locked`. A param without a default is required. |
 | `secrets` | Secret values. Klados generates a random one, reads it from a Secret in the baseline namespace (`from: {name, key}`), or makes a self-signed certificate (`certificate: true`, in the keys `<name>.crt` and `<name>.key`). |
 | `objects` | The Kubernetes objects to create in the baseline namespace. They must be namespaced, and they can't be Jobs. |
+| `prepare` | A Job that makes something previews share, such as a template database, before `create` runs. `key` names the result, and `maxAge` says how old it may get. See [Share a result](#share-a-result-between-previews). |
 | `create` | A Job that runs once after the objects are ready, for example to load data. It can return values as `KEY=value` lines in `$KLADOS_OUTPUT_FILE`. |
 | `delete` | A Job that runs before the objects are deleted, for example to drop a database on a shared server. With `continueOnFailure: true`, a failure doesn't block the deletion. |
 | `outputs` | The values that services and other resources can use. |
@@ -257,6 +258,25 @@ Apply it with `kubectl apply`, and any preview can use `--resource queue=rabbitm
 | `{{urlquery .Secret.<name>}}` | A value escaped for a URL |
 
 A placeholder that Klados doesn't know is an error. Text without the dot, such as `{{username}}`, stays as it is.
+
+### Share a result between previews
+
+Some things take too long to make for every preview, for example a database dump. Let one Job make it for all of them:
+
+```yaml
+prepare:
+  key: "{{.Param.host}}/{{.Param.template}}"
+  maxAge: "{{.Param.templateMaxAge}}"
+  job:
+    image: "{{.Param.image}}"
+    command: ["make-template", "{{.Param.template}}"]
+```
+
+Klados runs `job` before the `create` Job of a resource, unless it already ran for the same `key` in the last `maxAge`. It runs again when the Job changes. With an empty `maxAge`, it never runs.
+
+- `job` accepts the same fields as `create`, but it can't return values. With `continueOnFailure: true`, previews go on with what an earlier run made.
+- Only `{{.BaseNamespace}}` and `{{.Param.<name>}}` work here. A param that the preview itself set is an error, because one preview must not decide what the others get.
+- The finished Job stays until it is `maxAge` old. No preview owns it. Previews may use the old result while a new one is made, so replace it in one step.
 
 ### Use another operator
 

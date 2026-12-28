@@ -125,6 +125,10 @@ type ResourceClassSpec struct {
 	// +optional
 	Objects []runtime.RawExtension `json:"objects,omitempty"`
 
+	// Prepare is a Job that makes something previews share, such as a template database, before Create runs.
+	// +optional
+	Prepare *ResourcePrepare `json:"prepare,omitempty"`
+
 	// Create is a Job that runs once, when the objects are ready. It can return values by writing KEY=value
 	// lines to $KLADOS_OUTPUT_FILE. It may run again after a crash, so it must be safe to repeat.
 	// +optional
@@ -159,6 +163,21 @@ type ResourceClassSpec struct {
 	// AllowedNamespaces may reach the resource too, for example the namespace of an operator.
 	// +optional
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
+}
+
+// ResourcePrepare is a Job whose result all previews in baseNamespace share. Klados runs it before it makes a
+// resource, unless the last run is younger than MaxAge. Its strings may only use {{.BaseNamespace}} and
+// {{.Param.<name>}}, and no param that the preview itself has set.
+type ResourcePrepare struct {
+	// Key names the result, for example "{{.Param.host}}/{{.Param.template}}". Resources of the class with the
+	// same key share one Job. It runs again when the Job changes.
+	Key string `json:"key"`
+
+	// MaxAge is how old the result may get, as a Go duration such as "24h". Klados does not run the Job when
+	// it is empty.
+	MaxAge string `json:"maxAge"`
+
+	Job HookJobSpec `json:"job"`
 }
 
 // ResourceParam is a setting of a ResourceClass.

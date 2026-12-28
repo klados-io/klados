@@ -105,51 +105,59 @@ resources: # in a ServiceProfile
       template: app_template
 ```
 
-> [!TIP]
-> **Lock-free template database (and automatic refresh):** Maintain a quiet `app_template` database and set `template: app_template`. Because `CREATE DATABASE ... WITH TEMPLATE` requires zero active connections on the template database, a dedicated template prevents lock contention with live baseline traffic. Refresh `app_template` from `app` on a schedule (or in your `main` CD pipeline) with a Kubernetes `CronJob`:
->
-> ```yaml
-> apiVersion: batch/v1
-> kind: CronJob
-> metadata:
->   name: refresh-app-template
->   namespace: app
-> spec:
->   schedule: "0 */4 * * *" # or trigger as a post-deploy Job from main
->   concurrencyPolicy: Forbid
->   jobTemplate:
->     spec:
->       template:
->         spec:
->           restartPolicy: OnFailure
->           containers:
->             - name: refresh
->               image: postgres:18-alpine
->               env:
->                 - name: PGHOST
->                   value: main-pg-rw.app.svc
->                 - name: PGUSER
->                   valueFrom: { secretKeyRef: { name: main-pg-superuser, key: username } }
->                 - name: PGPASSWORD
->                   valueFrom: { secretKeyRef: { name: main-pg-superuser, key: password } }
->               command:
->                 - /bin/sh
->                 - -eu
->                 - -c
->                 - |
->                   psql -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app_template_next WITH (FORCE);'
->                   psql -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE app_template_next;'
->                   pg_dump -d app --no-owner --no-privileges -f /tmp/app.sql
->                   psql -d app_template_next -v ON_ERROR_STOP=1 -f /tmp/app.sql
->                   psql -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app_template WITH (FORCE);'
->                   psql -d postgres -v ON_ERROR_STOP=1 -c 'ALTER DATABASE app_template_next RENAME TO app_template;'
-> ```
+Nothing may be connected to the template while Klados copies it, so don't use the live database. You can make the template yourself, for example at the end of your deployment, or let Klados make it.
+
+### Let Klados make the template
+
+Set `templateMaxAge` and say what to copy:
+
+```yaml
+resources: # in a ServiceProfile
+  - name: db
+    class: postgres-branch
+    params:
+      host: main-pg-rw
+      adminSecret: main-pg-superuser
+      template: app_template
+      templateMaxAge: 24h
+      sourceHost: main-pg-ro
+      sourceDatabase: app
+      sourceSecret: main-pg-app        # keys username and password; a user that can only read is enough
+      emptyTables: public.schedules,public.outbox
+```
+
+Klados makes the template when the first preview needs it, and again for the next new preview once it is older than that. Previews that exist keep their data. A new template replaces the old one in one step, so previews can start at any time.
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `templateMaxAge` | empty | How old the template may get, as a duration such as `24h`. Empty means that you make the template yourself |
+| `sourceHost`, `sourceDatabase`, `sourceSecret` | none, `app`, none | The database to copy. Without `sourceHost`, the template has no tables, only the `extensions` |
+| `dataTables` | empty | Copy the rows of these tables only, for example `public.plans,catalog.*`. Include the table where your migration tool remembers what it did. Empty copies all rows |
+| `emptyTables` | empty | Tables to copy without their rows |
+| `extensions` | empty | Extensions to add, for those that the preview's user may not create |
+| `roles` | empty | Roles to create on the server, for migrations that grant rights to them |
+
+- **All tables are copied, with or without rows.** `dataTables` and `emptyTables` choose the rows. Separate names with commas. They can be patterns of `pg_dump`.
+- **A failure stops new previews.** This happens, for example, when a table in `dataTables` was renamed. The old template stays, and Klados tries again after five minutes. The preview's status names the Job with the logs.
+- **Klados replaces only templates that it made.** If a database with the name of the template exists already, the Job fails and changes nothing.
+- **One template, one content.** Profiles that use the same `host` and `template` must set the same params. Give another content another name.
+- **The admin user** in `adminSecret` must be allowed to create the extensions and roles. Many extensions need a superuser.
+- **`image`** needs a `pg_dump` that is not older than the source.
+- **Not for hypertables.** TimescaleDB needs its own steps to restore them, so make a template with hypertable data yourself. A template with only the `timescaledb` extension works.
+
+To make the template again now, delete the Job. The next new preview then waits for a new one:
+
+```bash
+kubectl delete job -n app -l klados.io/prepare=postgres-branch
+```
+
+Klados never deletes a template. Drop the database yourself when you no longer need it.
 
 ### What to leave out of the template
 
 A branch has every row of its template, and the preview acts on them as if they were its own:
 
-- **Rows that make the application do something**, such as schedules, queued jobs, outbox events, and webhooks. A preview with a copied schedule runs it too, a second time. Leave these rows out of the template, for example with `pg_dump --exclude-table-data='public.schedules' --exclude-table-data='public.outbox'`.
+- **Rows that make the application do something**, such as schedules, queued jobs, outbox events, and webhooks. A preview with a copied schedule runs it too, a second time. Leave these rows out of the template with `dataTables` or `emptyTables`, or with `pg_dump --exclude-table-data` when you make it yourself.
 - **Rows that point to data outside the database**, such as object storage keys and secrets in a vault. The preview has the same IDs, so it changes or deletes the original. Give the preview its own store ([MinIO](minio.md), [Vault or OpenBao](vault-and-openbao.md)), or credentials that can only read and add. For files on a volume, use [`data: copy`](statefulsets.md#start-with-the-files-of-the-baseline).
 
 When a preview starts, a Job does three things:

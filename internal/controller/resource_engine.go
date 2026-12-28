@@ -222,6 +222,11 @@ func (e *resourceEngine) reconcileOne(ctx context.Context, r resolvedResource, r
 	}
 	outputs, err := plan.outputs(jobOutputs)
 	if plan.create != nil && (!st.Created || err != nil) {
+		if plan.prepare != nil {
+			if msg, err := e.runPrepare(ctx, *plan.prepare); err != nil || msg != "" {
+				return msg, err
+			}
+		}
 		done, fresh, jobErr := e.runJob(ctx, r.Name, "create", *plan.create)
 		if jobErr != nil {
 			return "", jobErr
