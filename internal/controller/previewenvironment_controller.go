@@ -448,6 +448,20 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 	}
 
+	// 9f. Fill the volumes that start with the files of their baseline, before a hook or a pod sees them.
+	if msg, err := copyPreviewVolumes(ctx, r.Client, r.Scheme, r.PodDefaults, preview, services, baselineWorkloads); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{}, err
+		}
+		setCondition(preview, "WorkloadReady", "False", "VolumeCopyFailed", err.Error())
+		return r.failPreview(ctx, preview, "WorkloadError", err.Error())
+	} else if msg != "" {
+		setCondition(preview, "WorkloadReady", "False", "CopyingVolumes", msg)
+		preview.Status.ObservedGeneration = preview.Generation
+		_ = r.Status().Update(ctx, preview)
+		return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+	}
+
 	// 10. Run preProvision lifecycle hooks (X1, X3, X4, S9) and collect dynamic key/value outputs into preview Secret & ConfigMaps!
 	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
 		hooksDone, hookOutRes, newlyCompleted, hookMsg, hookErr := reconcileHooks(

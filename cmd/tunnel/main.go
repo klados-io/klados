@@ -13,6 +13,7 @@ import (
 
 	"github.com/klados-io/klados/internal/tunnel"
 	"github.com/klados-io/klados/internal/version"
+	"github.com/klados-io/klados/internal/volumecopy"
 )
 
 func parsePortList(raw string) ([]int32, error) {
@@ -56,6 +57,14 @@ func envOrDefault(key, fallback string) string {
 }
 
 func run(ctx context.Context, args []string) error {
+	// The operator fills a preview's volume with a Job that runs "copy <from> <to>" in the image of the
+	// baseline, after "install <dir>" put this program there.
+	if len(args) == 3 && args[0] == "copy" {
+		return volumecopy.Copy(args[1], args[2])
+	}
+	if len(args) == 2 && args[0] == "install" {
+		return volumecopy.Install(args[1])
+	}
 	var (
 		mode            string
 		service         string

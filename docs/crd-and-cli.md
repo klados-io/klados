@@ -108,6 +108,7 @@ spec:
           pvc:
             size: 5Gi
             sharedName: sessions                             # optional: services using the same name mount one PVC
+            data: copy                                       # optional: start with the files of the baseline's volume (default: empty)
       configMapOverrides:
         - name: external-env-config
           data:

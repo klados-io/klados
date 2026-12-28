@@ -192,6 +192,10 @@ spec:
                                     type: string
                                 sharedName:
                                   type: string
+                                data:
+                                  type: string
+                                  enum: [empty, copy]
+                                  description: Start the claim empty (default) or with a copy of the files in the baseline's volume.
                             subPathPrefix:
                               type: string
                             configMapName:
@@ -527,6 +531,10 @@ spec:
                               type: string
                           sharedName:
                             type: string
+                          data:
+                            type: string
+                            enum: [empty, copy]
+                            description: Start the claim empty (default) or with a copy of the files in the baseline's volume.
                       subPathPrefix:
                         type: string
                       configMapName:

@@ -247,7 +247,7 @@ func TestIntegration_ValidatingAdmissionPolicy(t *testing.T) {
 		t.Fatalf("expected caller hook tokenAudience to be rejected by VAP, got err=%v", err)
 	}
 
-	// Valid PreviewEnvironment is accepted, and the CRD schema keeps pvc.sharedName
+	// Valid PreviewEnvironment is accepted, and the CRD schema keeps pvc.sharedName and pvc.data
 	good := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "valid-vap", Namespace: ns},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
@@ -256,10 +256,10 @@ func TestIntegration_ValidatingAdmissionPolicy(t *testing.T) {
 			Image:         "ghcr.io/org/api:pr-1",
 			TTL:           "12h",
 			VolumeOverrides: []previewv1alpha1.VolumeOverride{{
-				Name: "data", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "files"},
+				Name: "data", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "files", Data: previewv1alpha1.VolumeDataCopy},
 			}},
 			Services: []previewv1alpha1.ServiceOverride{{TargetService: "api", VolumeOverrides: []previewv1alpha1.VolumeOverride{{
-				Name: "data", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "files"},
+				Name: "data", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "files", Data: previewv1alpha1.VolumeDataCopy},
 			}}}},
 		},
 	}
@@ -268,6 +268,9 @@ func TestIntegration_ValidatingAdmissionPolicy(t *testing.T) {
 	}
 	if good.Spec.VolumeOverrides[0].PVC.SharedName != "files" || good.Spec.Services[0].VolumeOverrides[0].PVC.SharedName != "files" {
 		t.Fatalf("CRD schema dropped pvc.sharedName: %+v", good.Spec)
+	}
+	if good.Spec.VolumeOverrides[0].PVC.Data != previewv1alpha1.VolumeDataCopy || good.Spec.Services[0].VolumeOverrides[0].PVC.Data != previewv1alpha1.VolumeDataCopy {
+		t.Fatalf("CRD schema dropped pvc.data: %+v", good.Spec)
 	}
 	_ = k8sClient.Delete(ctx, good)
 }

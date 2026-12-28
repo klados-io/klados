@@ -323,6 +323,12 @@ spec:
                   psql -d postgres -v ON_ERROR_STOP=1 -c 'ALTER DATABASE app_template_next RENAME TO app_template;'</pre>
           </div>
         </div>
+        <h3 id="what-to-leave-out-of-the-template">What to leave out of the template</h3>
+        <p>A branch has every row of its template, and the preview acts on them as if they were its own:</p>
+        <ul>
+          <li><strong>Rows that make the application do something</strong>, such as schedules, queued jobs, outbox events, and webhooks. A preview with a copied schedule runs it too, a second time. Leave these rows out of the template, for example with <code>pg_dump --exclude-table-data='public.schedules' --exclude-table-data='public.outbox'</code>.</li>
+          <li><strong>Rows that point to data outside the database</strong>, such as object storage keys and secrets in a vault. The preview has the same IDs, so it changes or deletes the original. Give the preview its own store (<a href="minio.html">MinIO</a>, <a href="vault.html">Vault or OpenBao</a>), or credentials that can only read and add. For files on a volume, use <a href="statefulsets.html#start-with-the-files-of-the-baseline"><code>data: copy</code></a>.</li>
+        </ul>
         <p>When a preview starts, a Job does three things:</p>
         <ol>
           <li>It checks that the template exists and that nothing is connected to it. With <code>terminateConnections: "true"</code> it disconnects the others first.</li>
