@@ -278,9 +278,13 @@ func TestProxyHandler_ReusesUpstreamConnections(t *testing.T) {
 	var opened atomic.Int32
 	arrived := make(chan struct{}, parallel)
 	release := make(chan struct{})
+	done := make(chan struct{})
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		arrived <- struct{}{}
-		<-release
+		select {
+		case <-release:
+		case <-done:
+		}
 	}))
 	upstream.Config.ConnState = func(_ net.Conn, s http.ConnState) {
 		if s == http.StateNew {
@@ -289,6 +293,7 @@ func TestProxyHandler_ReusesUpstreamConnections(t *testing.T) {
 	}
 	upstream.Start()
 	defer upstream.Close()
+	defer close(done)
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(preview).WithObjects(preview).Build()
 	h, err := NewHandler(c, Config{ProxyBaseDomain: "preview.example.com", UpstreamURL: upstream.URL, Namespace: "staging"})
@@ -307,9 +312,15 @@ func TestProxyHandler_ReusesUpstreamConnections(t *testing.T) {
 				}
 			})
 		}
+		timer := time.NewTimer(5 * time.Second)
 		for range parallel {
-			<-arrived
+			select {
+			case <-arrived:
+			case <-timer.C:
+				t.Fatal("timed out waiting for parallel requests to reach upstream")
+			}
 		}
+		timer.Stop()
 		for range parallel {
 			release <- struct{}{}
 		}
@@ -317,5 +328,85 @@ func TestProxyHandler_ReusesUpstreamConnections(t *testing.T) {
 	}
 	if got := opened.Load(); got > 2*parallel {
 		t.Fatalf("opened %d upstream connections for %d rounds of %d requests; want them reused", got, rounds, parallel)
+	}
+}
+
+func TestProxyHandler_ForwardAuthReusesConnections(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = previewv1alpha1.AddToScheme(scheme)
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-42", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Routing:       &previewv1alpha1.RoutingSpec{Mode: previewv1alpha1.RoutingModeProxy, UseBaggage: true},
+		},
+		Status: previewv1alpha1.PreviewEnvironmentStatus{Phase: previewv1alpha1.PhaseReady},
+	}
+
+	const parallel, rounds = 32, 5
+	var authOpened atomic.Int32
+	arrived := make(chan struct{}, parallel)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	authSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		arrived <- struct{}{}
+		select {
+		case <-release:
+		case <-done:
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	authSrv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			authOpened.Add(1)
+		}
+	}
+	authSrv.Start()
+	defer authSrv.Close()
+	defer close(done)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(preview).WithObjects(preview).Build()
+	h, err := NewHandler(c, Config{
+		ProxyBaseDomain: "preview.example.com",
+		UpstreamURL:     upstream.URL,
+		Namespace:       "staging",
+		AuthForwardURL:  authSrv.URL + "/oauth2/auth",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range rounds {
+		var wg sync.WaitGroup
+		for range parallel {
+			wg.Go(func() {
+				req := httptest.NewRequest(http.MethodGet, "http://mr-42.preview.example.com/module.js", nil)
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Errorf("status %d", rec.Code)
+				}
+			})
+		}
+		timer := time.NewTimer(5 * time.Second)
+		for range parallel {
+			select {
+			case <-arrived:
+			case <-timer.C:
+				t.Fatal("timed out waiting for parallel requests to reach forward-auth")
+			}
+		}
+		timer.Stop()
+		for range parallel {
+			release <- struct{}{}
+		}
+		wg.Wait()
+	}
+	if got := authOpened.Load(); got > 2*parallel {
+		t.Fatalf("opened %d forward-auth connections for %d rounds of %d requests; want them reused", got, rounds, parallel)
 	}
 }

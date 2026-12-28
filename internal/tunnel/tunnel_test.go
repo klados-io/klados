@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -706,8 +707,16 @@ func TestPipeConnsForwardsCloseAcrossYamuxStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go pipeConns(podConn, podStream)
-	go pipeConns(laptopConn, laptopStream)
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(2)
+	go func() {
+		defer pipeWG.Done()
+		pipeConns(podConn, podStream)
+	}()
+	go func() {
+		defer pipeWG.Done()
+		pipeConns(laptopConn, laptopStream)
+	}()
 
 	// The dev server half-closes after its last byte; the gateway must see that byte, then EOF.
 	if _, err := devServer.Write([]byte("bye")); err != nil {
@@ -722,13 +731,27 @@ func TestPipeConnsForwardsCloseAcrossYamuxStream(t *testing.T) {
 		t.Fatalf("gateway read %q, err %v; want the last bytes and then EOF", got, err)
 	}
 
-	// The other direction must still work after a half-close.
+	// The other direction must still work after a half-close, and closing it must propagate EOF and finish both pipes.
 	if _, err := gateway.Write([]byte("late")); err != nil {
 		t.Fatal(err)
 	}
+	if err := gateway.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
 	_ = devServer.SetReadDeadline(time.Now().Add(3 * time.Second))
-	buf := make([]byte, 4)
-	if _, err := io.ReadFull(devServer, buf); err != nil || string(buf) != "late" {
-		t.Fatalf("dev server read %q, err %v; want \"late\"", buf, err)
+	gotReverse, err := io.ReadAll(devServer)
+	if err != nil || string(gotReverse) != "late" {
+		t.Fatalf("dev server read %q, err %v; want \"late\" and then EOF", gotReverse, err)
+	}
+
+	pipesDone := make(chan struct{})
+	go func() {
+		pipeWG.Wait()
+		close(pipesDone)
+	}()
+	select {
+	case <-pipesDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pipeConns goroutines to exit after both sides closed")
 	}
 }

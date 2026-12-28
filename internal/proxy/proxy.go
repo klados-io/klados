@@ -133,7 +133,8 @@ func NewHandler(c client.Client, cfg Config) (*Handler, error) {
 	}
 	if cfg.AuthClient == nil {
 		cfg.AuthClient = &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout:   10 * time.Second,
+			Transport: newUpstreamTransport(),
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -163,14 +164,25 @@ func NewHandler(c client.Client, cfg Config) (*Handler, error) {
 	if cfg.Transport != nil {
 		rp.Transport = cfg.Transport
 	} else {
-		// Every request goes to one upstream host. The default of 2 idle connections per host makes a
-		// dev-server page (thousands of modules) use up the pod's ephemeral ports.
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.MaxIdleConns, t.MaxIdleConnsPerHost = 512, 512
-		rp.Transport = t
+		rp.Transport = newUpstreamTransport()
 	}
 	h.proxy = rp
 	return h, nil
+}
+
+// newUpstreamTransport returns an HTTP transport sized for high-concurrency traffic to a single
+// host (the upstream gateway or forward-auth service). Go's default of 2 idle connections per host
+// makes a dev-server page (thousands of modules) use up the pod's ephemeral ports.
+func newUpstreamTransport() *http.Transport {
+	var t *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		t = dt.Clone()
+	} else {
+		t = &http.Transport{}
+	}
+	t.MaxIdleConns = 512
+	t.MaxIdleConnsPerHost = 512
+	return t
 }
 
 func (h *Handler) now() time.Time {

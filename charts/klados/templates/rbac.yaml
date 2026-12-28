@@ -64,9 +64,11 @@ rules:
     resources: ["clustersecretstores"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if or (not .Values.watchNamespace) (eq .Values.watchNamespace .Release.Namespace) }}
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- end }}
   {{- with .Values.rbac.extraRules }}
   {{- toYaml . | nindent 2 }}
   {{- end }}
