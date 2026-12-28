@@ -52,8 +52,8 @@ klados up pr-42 \
   --helm-chart ./charts/app \
   --helm-base-ref origin/main \
   -f ./charts/app/values-staging.yaml \
-  --routing-mode proxy \
-  --proxy-domain preview.example.com \
+  --base-domain staging.example.com \
+  --unified-subdomain \
   --rewrite-service-urls \
   --on-unsupported-diff warn \
   --wait
@@ -135,8 +135,8 @@ PR manifest overrides are **strict by default** at both Kubernetes admission (`V
       --helm-chart ./charts/app \
       --helm-base-ref "origin/${{ github.base_ref }}" \
       -f ./charts/app/values-staging.yaml \
-      --routing-mode proxy \
-      --proxy-domain preview.example.com \
+      --base-domain staging.example.com \
+      --unified-subdomain \
       --rewrite-service-urls \
       --on-unsupported-diff warn \
       --wait \

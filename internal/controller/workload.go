@@ -871,7 +871,7 @@ func reconcileStatefulSet(
 			VolumeClaimTemplates: vcts,
 			PersistentVolumeClaimRetentionPolicy: &appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy{
 				WhenDeleted: appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
-				// Retain on scale-to-0 so idleSleepAfter does not wipe StatefulSet PVCs; WhenDeleted cleans up on teardown.
+				// Retain on scale-down; WhenDeleted cleans up StatefulSet PVCs on teardown.
 				WhenScaled: appsv1.RetainPersistentVolumeClaimRetentionPolicyType,
 			},
 		},

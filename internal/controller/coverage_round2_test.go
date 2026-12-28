@@ -140,13 +140,46 @@ func TestWorkloadAndRoutingAndProfile_RemainingBehavioralBranches(t *testing.T) 
 	if err != nil || res["api"].PreviewURL != "https://staging.example.com" {
 		t.Fatalf("header-only BaseDomain routing = %+v err=%v", res, err)
 	}
-	subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, map[string]string{"api": "api-pr-r2"}, baseSvcs, svcs)
+	subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, map[string]string{"api": "api-pr-r2"}, "klados-preview=tok-r2", baseSvcs, svcs)
 	if len(subRules) != 2 {
 		t.Fatalf("expected buildSubdomainRules to preserve both rules (swapped + unswapped baseline), got %d", len(subRules))
 	}
 	if string(subRules[0].BackendRefs[0].Name) != "api-pr-r2" || string(subRules[1].BackendRefs[0].Name) != "other-svc" {
 		t.Fatalf("expected swapped backend rewritten and unswapped preserved, got %q and %q",
 			subRules[0].BackendRefs[0].Name, subRules[1].BackendRefs[0].Name)
+	}
+	for i, r := range subRules {
+		if len(r.Filters) != 1 || r.Filters[0].Type != gatewayv1.HTTPRouteFilterRequestHeaderModifier ||
+			len(r.Filters[0].RequestHeaderModifier.Set) != 1 ||
+			r.Filters[0].RequestHeaderModifier.Set[0].Name != "baggage" ||
+			r.Filters[0].RequestHeaderModifier.Set[0].Value != "klados-preview=tok-r2" {
+			t.Fatalf("rule %d missing baggage RequestHeaderModifier filter: %+v", i, r.Filters)
+		}
+	}
+
+	// Verify applyBaggageHeaderFilter merges cleanly with existing RequestHeaderModifier.
+	existingModRule := gatewayv1.HTTPRouteRule{
+		Filters: []gatewayv1.HTTPRouteFilter{
+			{
+				Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier,
+				RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{
+					Set:    []gatewayv1.HTTPHeader{{Name: "X-Tenant-Id", Value: "acme"}, {Name: "Baggage", Value: "old=1"}},
+					Add:    []gatewayv1.HTTPHeader{{Name: "baggage", Value: "dup=1"}, {Name: "X-Trace", Value: "1"}},
+					Remove: []string{"baggage", "X-Internal"},
+				},
+			},
+		},
+	}
+	applyBaggageHeaderFilter(&existingModRule, "klados-preview=tok-new")
+	mod := existingModRule.Filters[0].RequestHeaderModifier
+	if len(existingModRule.Filters) != 1 || len(mod.Set) != 2 || mod.Set[0].Name != "X-Tenant-Id" || mod.Set[1].Value != "klados-preview=tok-new" {
+		t.Fatalf("unexpected merged Set headers: %+v", mod.Set)
+	}
+	if len(mod.Add) != 1 || mod.Add[0].Name != "X-Trace" {
+		t.Fatalf("expected baggage stripped from Add: %+v", mod.Add)
+	}
+	if len(mod.Remove) != 1 || mod.Remove[0] != "X-Internal" {
+		t.Fatalf("expected baggage stripped from Remove: %+v", mod.Remove)
 	}
 }
 

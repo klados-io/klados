@@ -194,7 +194,7 @@ func (r *Router) handle(_ any, stream grpc.ServerStream) error {
 
 // backendFor returns the Service that serves atespace: the preview's copy when the preview swaps the
 // backend, else the shared one. For atespaces under AtespacePrefix, it fails closed (never falling back
-// to the shared backend) if the preview is missing, terminating, sleeping, not yet reconciled, or unready.
+// to the shared backend) if the preview is missing, terminating, not yet reconciled, or unready.
 func (r *Router) backendFor(ctx context.Context, atespace string) (string, error) {
 	name, ok := strings.CutPrefix(atespace, r.cfg.AtespacePrefix)
 	if !ok {
@@ -212,9 +212,6 @@ func (r *Router) backendFor(ctx context.Context, atespace string) (string, error
 	}
 	if preview.Spec.BaseNamespace != r.cfg.Namespace {
 		return "", fmt.Errorf("preview %s targets namespace %q, not %q", name, preview.Spec.BaseNamespace, r.cfg.Namespace)
-	}
-	if preview.Status.Sleeping || preview.Status.Phase == previewv1alpha1.PhaseSleeping {
-		return "", fmt.Errorf("preview %s is sleeping", name)
 	}
 	// The status lists the services after ServiceProfile expansion; require it to match spec generation.
 	if preview.Status.ObservedGeneration != preview.Generation || len(preview.Status.Services) == 0 {

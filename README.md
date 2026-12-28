@@ -21,14 +21,14 @@
 
 ## What it does
 
-**Klados** is an open-source Kubernetes operator (`klados-operator`), reverse proxy (`klados-proxy`), and CLI (`klados`) for spinning up isolated multi-service preview environments inside your existing staging cluster:
+**Klados** is an open-source Kubernetes operator (`klados-operator`) and CLI (`klados`) for spinning up isolated multi-service preview environments inside your existing staging cluster:
 
 - **Local hot-reload development (`klados dev`)** — Run mixed-workload monorepo services natively on your laptop (`tunnel` mode via unprivileged `klados-tunnel`) or with in-cluster file sync (`sync` mode), sharing your preview's isolated database, cache, and URL with zero Docker builds.
 - **Swap only changed services** — Clones only the modified Deployments/StatefulSets while reusing all unchanged staging workloads.
 - **Helm chart & manifest diff support** — Diffs PR Helm charts or Kubernetes manifests against baseline (`klados diff` / `klados up --helm-chart` / `--manifests`) to apply PodSpec patches, ConfigMaps, Service ports, HTTPRoutes, and brand-new PR workloads safely.
-- **Standard Gateway API & GAMMA routing** — Routes north-south and east-west preview traffic via W3C `baggage` / headers or `*.preview.<domain>` subdomains (`klados-proxy`) with zero agents on live pods.
+- **Standard Gateway API & GAMMA routing** — Routes north-south and east-west preview traffic via W3C `baggage` and preview subdomains (with Gateway API `RequestHeaderModifier` injecting `baggage` automatically) with zero agents on live pods.
 - **Isolated state per preview** — Gives each preview its own databases, caches, and queues. Classes for PostgreSQL, Redis, MySQL, MongoDB, Kafka, MinIO, Vault, and others are included. Add your own in YAML, or copy a `StatefulSet` with its data.
-- **Platform guardrails & self-cleaning lifecycle** — Platform-owned `ServiceProfile` and `KladosPolicy` CRDs, idle scale-to-zero with wake-on-request, and automatic TTL cleanup.
+- **Platform guardrails & self-cleaning lifecycle** — Platform-owned `ServiceProfile` and `KladosPolicy` CRDs with automatic TTL cleanup.
 
 ## Installation
 
@@ -73,7 +73,7 @@ Full multi-page docs and live simulator are available at **[klados.io/docs/](htt
 In-repo Markdown guides:
 
 - [Comparison: mirrord, Signadot, vCluster & Telepresence](docs/comparison.md)
-- [Architecture, `klados-proxy`, `ServiceProfile` & GAMMA Mesh](docs/architecture.md)
+- [Architecture, `ServiceProfile` & GAMMA Mesh](docs/architecture.md)
 - [Local Hot-Reload Development (`klados dev`)](docs/local-dev.md)
 - [Helm Chart & Manifest Diff Support](docs/helm-and-manifests.md)
 - [Resources: Databases, Caches, Queues & Your Own Classes](docs/resources.md)

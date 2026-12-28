@@ -99,10 +99,8 @@ func TestIntegration_NxMonorepoManifestsAndServiceProfileExpansion(t *testing.T)
 		"--swap", "web=klados-nx/web:pr-42",
 		"--swap", "api=klados-nx/api:pr-42",
 		"--unified-subdomain",
-		"--baggage",
 		"--rewrite-service-urls",
 		"--base-domain", "staging.local",
-		"--proxy-domain", "preview.staging.local",
 		"--env", "SWEEP_ENABLED=true",
 		"--ttl", "1h",
 	)

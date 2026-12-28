@@ -146,8 +146,8 @@
             <div class="terminal-left">
               <div class="terminal-dots"><span></span><span></span><span></span></div>
               <div class="term-tabs" role="tablist" aria-label="Routing mode example">
-                <button type="button" class="term-tab active" data-term="proxy" role="tab">klados-proxy (recommended)</button>
-                <button type="button" class="term-tab" data-term="gateway" role="tab">Direct Gateway API</button>
+                <button type="button" class="term-tab active" data-term="proxy" role="tab">Ephemeral Postgres (recommended)</button>
+                <button type="button" class="term-tab" data-term="gateway" role="tab">postgres-branch</button>
               </div>
             </div>
             <button class="copy-btn" type="button">Copy</button>
@@ -167,7 +167,7 @@ concurrency:
 env:
   PREVIEW_NAMESPACE: staging
   TARGET_SERVICE: api-service
-  PROXY_DOMAIN: preview.example.com
+  BASE_DOMAIN: staging.example.com
 
 jobs:
   deploy-preview:
@@ -213,13 +213,10 @@ jobs:
           OUT=$(klados up "pr-${{ github.event.pull_request.number }}" \
             --namespace "${PREVIEW_NAMESPACE}" \
             --swap "${TARGET_SERVICE}=${IMAGE}" \
-            --routing-mode proxy \
-            --proxy-domain "${PROXY_DOMAIN}" \
-            --baggage \
+            --base-domain "${BASE_DOMAIN}" \
             --random-header \
             --resource db=postgres \
             --resource cache=redis \
-            --idle-sleep-after 30m \
             --ttl 24h \
             --wait \
             --json)

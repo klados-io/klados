@@ -40,11 +40,11 @@ For east-west multi-hop routing (`web` to `api` to an unchanged service to a pre
 
 ### Recommended: W3C `baggage` with OpenTelemetry auto-instrumentation
 
-Enable `routing.useBaggage: true` (`--baggage`):
+Klados standardizes on the W3C `baggage` header (`baggage: klados-preview=<token>`):
 
-- North-south `HTTPRoute` resources, GAMMA `HTTPRoute` resources, and `klados-proxy` all match and inject `baggage: klados-preview=<token>` using Gateway API `RegularExpression` matching while preserving other baggage items.
+- North-south header `HTTPRoute` resources and GAMMA `HTTPRoute` resources match `baggage: klados-preview=<token>` using Gateway API `RegularExpression` matching while preserving other baggage items.
+- Subdomain `HTTPRoute` resources automatically inject `baggage: klados-preview=<token>` via a Gateway API `RequestHeaderModifier` filter on every backend-forwarding rule, so browsers need no extensions and every downstream hop in the GAMMA mesh routes to the matching preview `Service`.
 - OpenTelemetry SDKs (Node.js, Python, Go, Java, and .NET) and the OpenTelemetry Kubernetes Operator propagate `traceparent` and W3C `baggage` automatically when the composite `TraceContextPropagator` and `W3CBaggagePropagator` are enabled (`OTEL_PROPAGATORS=tracecontext,baggage`).
-- Because `klados-proxy` injects `baggage: klados-preview=<token>` on every request to `https://pr-42.preview.example.com`, browsers need no extension and every downstream hop in the GAMMA mesh routes to the matching preview `Service`.
 
 Forward the header only to hosts inside the cluster: the baggage propagator also adds it to calls to third parties. Work that starts without a request has no header, so [combine mesh routing with URL rewriting](architecture.md#combine-mesh-routing-with-url-rewriting).
 

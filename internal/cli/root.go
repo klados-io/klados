@@ -96,7 +96,7 @@ func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
 
 // printProblems lists the conditions that keep a preview from being Ready, and incomplete copies.
 func printProblems(w io.Writer, s PreviewSummary) {
-	running := s.Phase == previewv1alpha1.PhaseReady || s.Phase == previewv1alpha1.PhaseSleeping
+	running := s.Phase == previewv1alpha1.PhaseReady
 	header := "Problems:\n"
 	seen := map[string]bool{}
 	for _, c := range s.Conditions {

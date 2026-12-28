@@ -20,11 +20,10 @@ import (
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 	"github.com/klados-io/klados/internal/controller"
-	"github.com/klados-io/klados/internal/proxy"
 	"github.com/klados-io/klados/internal/tunnel"
 )
 
-func TestIntegration_DevModeProxyToLocalTunnelAndClusterEgress(t *testing.T) {
+func TestIntegration_DevModeIngressToLocalTunnelAndClusterEgress(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -50,9 +49,8 @@ func TestIntegration_DevModeProxyToLocalTunnelAndClusterEgress(t *testing.T) {
 				},
 			},
 			Routing: &previewv1alpha1.RoutingSpec{
-				Mode:            previewv1alpha1.RoutingModeProxy,
-				ProxyBaseDomain: "preview.dev.local",
-				UseBaggage:      true,
+				Mode:       previewv1alpha1.RoutingModeBoth,
+				BaseDomain: "preview.dev.local",
 			},
 		},
 	}
@@ -182,27 +180,23 @@ func TestIntegration_DevModeProxyToLocalTunnelAndClusterEgress(t *testing.T) {
 		t.Fatalf("RewriteEnv: %v", err)
 	}
 
-	// Put klados-proxy in front of the tunnel stub ingress (simulating Gateway routing to api-dev-salah:8080).
-	proxyHandler, err := proxy.NewHandler(k8sClient, proxy.Config{
-		ProxyBaseDomain: "preview.dev.local",
-		UpstreamURL:     "http://" + ingressAddr,
-		Namespace:       ns,
-	})
-	if err != nil {
-		t.Fatalf("proxy.NewHandler: %v", err)
+	// Read the generated routing token and send a request with W3C baggage through the tunnel stub ingress
+	// (simulating the Gateway routing a preview subdomain/baggage request to api-dev-salah:8080).
+	curPrev := &previewv1alpha1.PreviewEnvironment{}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "dev-salah"}, curPrev); err != nil {
+		t.Fatalf("get ready preview: %v", err)
 	}
-	proxySrv := httptest.NewServer(proxyHandler)
-	t.Cleanup(proxySrv.Close)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, proxySrv.URL+"/hello", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ingressAddr+"/hello", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Host = "dev-salah.preview.dev.local"
+	req.Header.Set("baggage", curPrev.EffectiveBaggageMember())
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("proxy -> tunnel -> local app request failed: %v", err)
+		t.Fatalf("ingress -> tunnel -> local app request failed: %v", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()

@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -287,85 +286,5 @@ func TestInspectPodIssuePrefersFatalAcrossContainersAndOOMRestarts(t *testing.T)
 	}
 	if got := inspectPodIssue(ctx, c, "staging", "pr-1", "tie", 5, 0, time.Now()); got.Message != "" {
 		t.Fatalf("expected newer same-second revision by ResourceVersion to win, got %+v", got)
-	}
-}
-
-// A sleeping preview stops the resources of classes that set sleep too, and starts them again for its cleanup hooks.
-func TestResourcesSleepAndWakeForCleanup(t *testing.T) {
-	ctx := context.Background()
-	f := newHookFixture(t)
-	now := time.Now()
-	f.r.Now = func() time.Time { return now }
-	p := f.preview()
-	p.Spec.IdleSleepAfter = "1h"
-	p.Spec.TTL = "100h"
-	// Not a database that Klados knows by name: any class that sets sleep must stop.
-	class := shippedClass(t, "vault")
-	class.Spec.Sleep = true
-	if err := f.c.Create(ctx, class); err != nil {
-		t.Fatal(err)
-	}
-	p.Spec.Resources = []previewv1alpha1.ResourceSpec{{Name: "store", Class: "vault"}}
-	if err := f.c.Update(ctx, p); err != nil {
-		t.Fatal(err)
-	}
-	storeReplicas := func() int32 {
-		t.Helper()
-		deploys := &appsv1.DeploymentList{}
-		if err := f.c.List(ctx, deploys, client.MatchingLabels{LabelResource: "store"}); err != nil || len(deploys.Items) != 1 {
-			t.Fatalf("%d Deployments, err %v", len(deploys.Items), err)
-		}
-		return *deploys.Items[0].Spec.Replicas
-	}
-	setAllAvailable := func() {
-		deploys := &appsv1.DeploymentList{}
-		if err := f.c.List(ctx, deploys, client.MatchingLabels(previewEnvLabels("mr-1"))); err != nil {
-			t.Fatal(err)
-		}
-		for i := range deploys.Items {
-			d := &deploys.Items[i]
-			n := *d.Spec.Replicas
-			d.Status = appsv1.DeploymentStatus{Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n, ObservedGeneration: d.Generation}
-			if err := f.c.Status().Update(ctx, d); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	f.settle()
-	setAllAvailable()
-	f.settle()
-	setAllAvailable()
-	f.settle()
-	if phase := f.preview().Status.Phase; phase != previewv1alpha1.PhaseReady {
-		t.Fatalf("phase %s: %+v", phase, f.preview().Status.Conditions)
-	}
-
-	now = now.Add(2 * time.Hour)
-	f.reconcile()
-	if !f.preview().Status.Sleeping || storeReplicas() != 1 {
-		t.Fatal("the workloads must stop before the resource does")
-	}
-	f.reconcile()
-	setAllAvailable()
-	f.reconcile()
-	if storeReplicas() != 0 || !f.preview().Status.Sleeping {
-		t.Fatalf("the resource has %d replicas, sleeping=%v", storeReplicas(), f.preview().Status.Sleeping)
-	}
-
-	f.ran = nil
-	f.r.Now = time.Now // the fake client stamps deletions with the real time
-	f.delete()
-	f.settle()
-	if len(f.ran) != 0 || storeReplicas() != 1 {
-		t.Fatalf("cleanup must wait for the resource: hooks ran %v, %d replicas", f.ran, storeReplicas())
-	}
-	setAllAvailable()
-	f.reconcile()
-	jobs := &batchv1.JobList{}
-	if err := f.c.List(ctx, jobs); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(jobs.Items, func(j batchv1.Job) bool { return j.Status.Succeeded == 0 }) {
-		t.Fatal("the cleanup hook did not start once the resource was up")
 	}
 }

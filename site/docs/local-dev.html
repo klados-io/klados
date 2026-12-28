@@ -151,9 +151,8 @@
           </div>
           <pre>namespace: staging
 routing:
-  mode: proxy
-  proxyDomain: preview.example.com
-  baggage: true
+  mode: both
+  baseDomain: staging.example.com
 resources:
   - name: db
     class: postgres
@@ -257,7 +256,7 @@ klados dev alice -n staging -s api --port 8080:3000 --env-file apps/api/.env.kla
           <li><strong>Automatic URL &amp; split-host rewriting:</strong> Rewrites cluster-internal URLs (<code>postgres://</code>, <code>redis://</code>, <code>http://</code>, <code>amqp://</code>, <code>mongodb://</code>, <code>grpc://</code>, <code>kafka://</code>), split <code>*_HOST</code>/<code>*_PORT</code> pairs (<code>DB_HOST</code>/<code>DB_PORT</code>, <code>PGHOST</code>/<code>PGPORT</code>, <code>REDIS_HOST</code>/<code>REDIS_PORT</code>), and broker lists to deduplicated <code>127.0.0.1:&lt;port&gt;</code> forwarders. Public internet URLs (e.g. <code>https://api.stripe.com</code>) and wildcard hosts (<code>https://*:443</code>) are never rewritten; list a variable in <code>skipEnvRewrite</code> to pass it through unchanged.</li>
           <li><strong>Mounted ConfigMap materialization:</strong> Exports non-system mounted config files to a private <code>0700</code> temp directory (removed on exit) and rewrites env vars pointing at those paths (opt out with <code>--no-mount-files</code>).</li>
           <li><strong>Cluster-aware HTTP CONNECT + SOCKS5 proxy:</strong> Exposes <code>KLADOS_PROXY_ADDR</code> (and optionally <code>HTTP_PROXY</code>/<code>HTTPS_PROXY</code>/<code>ALL_PROXY</code> via <code>--proxy-env</code>), tunneling <code>*.svc</code> traffic through the preview pod and dialing public hosts directly.</li>
-          <li><strong>Auto-reconnect &amp; idle-sleep keepalive:</strong> Transparently reconnects across laptop sleep/Wi-Fi drops while keeping all local <code>127.0.0.1:&lt;port&gt;</code> listeners bound on the same ports, and touches <code>klados.io/last-active-at</code> every 2 minutes.</li>
+          <li><strong>Auto-reconnect:</strong> Transparently reconnects across laptop sleep/Wi-Fi drops while keeping all local <code>127.0.0.1:&lt;port&gt;</code> listeners bound on the same ports.</li>
         </ul>
       </section>
 

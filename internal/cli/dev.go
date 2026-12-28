@@ -31,7 +31,6 @@ import (
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 	"github.com/klados-io/klados/internal/controller"
-	"github.com/klados-io/klados/internal/proxy"
 	"github.com/klados-io/klados/internal/tunnel"
 )
 
@@ -70,14 +69,11 @@ func newDevCmd(gf *globalFlags) *cobra.Command {
 		reloadGrace    time.Duration
 		waitTimeout    time.Duration
 		routingMode    string
-		proxyDomain    string
 		baseDomain     string
 		httpRouteRef   string
-		useBaggage     bool
 		rewriteSvcURLs bool
 		resources      resourceFlags
 		ttl            string
-		idleSleep      string
 	)
 
 	cmd := &cobra.Command{
@@ -183,13 +179,10 @@ hot-reload file sync) modes.`,
 				plans:          plans,
 				extraSwaps:     extraSwaps,
 				routingMode:    routingMode,
-				proxyDomain:    proxyDomain,
 				baseDomain:     baseDomain,
 				httpRouteRef:   httpRouteRef,
-				useBaggage:     useBaggage,
 				rewriteSvcURLs: rewriteSvcURLs,
 				ttl:            ttl,
-				idleSleep:      idleSleep,
 			})
 			if desiredSpec.Resources, err = resources.apply(desiredSpec.Resources); err != nil {
 				return err
@@ -223,10 +216,7 @@ hot-reload file sync) modes.`,
 			// Print top-level preview routing & DB info.
 			printDevBanner(out, readyCR)
 
-			// 5. Start idle-sleep keepalive heartbeat if idleSleepAfter is configured.
-			go runDevActivityHeartbeat(ctx, c, key)
-
-			// 6. Launch tunnel/sync sessions for every requested dev service concurrently.
+			// 5. Launch tunnel/sync sessions for every requested dev service concurrently.
 			err = runDevSessions(ctx, out, devSessionRunOpts{
 				restCfg:      restCfg,
 				clientset:    cs,
@@ -276,15 +266,12 @@ hot-reload file sync) modes.`,
 	cmd.Flags().BoolVar(&skipInit, "skip-init", false, "Skip baseline initContainers (such as migrations) on dev workloads")
 	cmd.Flags().DurationVar(&reloadGrace, "reload-grace", 3*time.Second, "Retry window for local port connection-refused during hot-reload restarts")
 	cmd.Flags().DurationVar(&waitTimeout, "timeout", 5*time.Minute, "Maximum time to wait for PreviewEnvironment readiness")
-	cmd.Flags().StringVar(&routingMode, "routing-mode", "", "Routing mode override: header, subdomain, both, or proxy")
-	cmd.Flags().StringVar(&proxyDomain, "proxy-domain", "", "Wildcard domain served by klados-proxy in proxy mode")
+	cmd.Flags().StringVar(&routingMode, "routing-mode", "", "Routing mode override: header, subdomain, or both")
 	cmd.Flags().StringVar(&baseDomain, "base-domain", "", "Base domain for subdomain routing")
 	cmd.Flags().StringVar(&httpRouteRef, "http-route", "", "Baseline Gateway API HTTPRoute name")
-	cmd.Flags().BoolVar(&useBaggage, "baggage", false, "Use W3C baggage header matching")
 	cmd.Flags().BoolVar(&rewriteSvcURLs, "rewrite-service-urls", false, "Rewrite service URLs in preview pods (mesh-free east-west routing)")
 	resources.addFlags(cmd)
 	cmd.Flags().StringVar(&ttl, "ttl", "", "Preview TTL duration (e.g. 24h)")
-	cmd.Flags().StringVar(&idleSleep, "idle-sleep-after", "", "Idle sleep duration (e.g. 30m)")
 
 	return cmd
 }
@@ -551,13 +538,10 @@ type devSpecInputs struct {
 	plans          []devServicePlan
 	extraSwaps     []previewv1alpha1.ServiceOverride
 	routingMode    string
-	proxyDomain    string
 	baseDomain     string
 	httpRouteRef   string
-	useBaggage     bool
 	rewriteSvcURLs bool
 	ttl            string
-	idleSleep      string
 }
 
 func buildDevPreviewSpec(in devSpecInputs) previewv1alpha1.PreviewEnvironmentSpec {
@@ -576,16 +560,11 @@ func buildDevPreviewSpec(in devSpecInputs) previewv1alpha1.PreviewEnvironmentSpe
 		if in.devCfg.TTL != "" {
 			spec.TTL = in.devCfg.TTL
 		}
-		if in.devCfg.IdleSleepAfter != "" {
-			spec.IdleSleepAfter = in.devCfg.IdleSleepAfter
-		}
 		if r := in.devCfg.Routing; r != nil {
 			spec.Routing = &previewv1alpha1.RoutingSpec{
 				Mode:               previewv1alpha1.RoutingMode(r.Mode),
-				ProxyBaseDomain:    r.ProxyDomain,
 				BaseDomain:         r.BaseDomain,
 				HTTPRouteRef:       r.HTTPRouteRef,
-				UseBaggage:         r.Baggage,
 				BaggageKey:         r.BaggageKey,
 				RandomHeaderValue:  r.RandomHeader,
 				RewriteServiceURLs: r.RewriteServiceURLs,
@@ -598,27 +577,18 @@ func buildDevPreviewSpec(in devSpecInputs) previewv1alpha1.PreviewEnvironmentSpe
 	if in.ttl != "" {
 		spec.TTL = in.ttl
 	}
-	if in.idleSleep != "" {
-		spec.IdleSleepAfter = in.idleSleep
-	}
-	if in.routingMode != "" || in.proxyDomain != "" || in.baseDomain != "" || in.httpRouteRef != "" || in.useBaggage || in.rewriteSvcURLs {
+	if in.routingMode != "" || in.baseDomain != "" || in.httpRouteRef != "" || in.rewriteSvcURLs {
 		if spec.Routing == nil {
 			spec.Routing = &previewv1alpha1.RoutingSpec{}
 		}
 		if in.routingMode != "" {
 			spec.Routing.Mode = previewv1alpha1.RoutingMode(in.routingMode)
 		}
-		if in.proxyDomain != "" {
-			spec.Routing.ProxyBaseDomain = in.proxyDomain
-		}
 		if in.baseDomain != "" {
 			spec.Routing.BaseDomain = in.baseDomain
 		}
 		if in.httpRouteRef != "" {
 			spec.Routing.HTTPRouteRef = in.httpRouteRef
-		}
-		if in.useBaggage {
-			spec.Routing.UseBaggage = true
 		}
 		if in.rewriteSvcURLs {
 			spec.Routing.RewriteServiceURLs = true
@@ -668,9 +638,10 @@ func upsertDevPreview(
 		if desired.TTL != "" {
 			latest.Spec.TTL = desired.TTL
 		}
-		if desired.IdleSleepAfter != "" {
-			latest.Spec.IdleSleepAfter = desired.IdleSleepAfter
+		if latest.Annotations == nil {
+			latest.Annotations = map[string]string{}
 		}
+		latest.Annotations[controller.AnnotationLastActiveAt] = time.Now().UTC().Format(time.RFC3339)
 		if err := c.Update(ctx, latest); err != nil {
 			return err
 		}
@@ -742,31 +713,6 @@ func printDevBanner(w io.Writer, p *previewv1alpha1.PreviewEnvironment) {
 		fmt.Fprintf(w, "  Resource:       %s (%s)\n", r.Name, r.Type)
 	}
 	fmt.Fprintln(w)
-}
-
-func runDevActivityHeartbeat(ctx context.Context, c client.Client, key types.NamespacedName) {
-	ticker := time.NewTicker(2 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			touchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			_ = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				cur := &previewv1alpha1.PreviewEnvironment{}
-				if err := c.Get(touchCtx, key, cur); err != nil {
-					return err
-				}
-				if cur.Annotations == nil {
-					cur.Annotations = map[string]string{}
-				}
-				cur.Annotations[proxy.AnnotationLastActiveAt] = time.Now().UTC().Format(time.RFC3339)
-				return c.Update(touchCtx, cur)
-			})
-			cancel()
-		}
-	}
 }
 
 type devSessionRunOpts struct {

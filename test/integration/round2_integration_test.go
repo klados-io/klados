@@ -4,10 +4,7 @@ package integration
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -19,10 +16,9 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
-	"github.com/klados-io/klados/internal/proxy"
 )
 
-func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *testing.T) {
+func TestIntegration_Round2_ExtraRoutesBaggageInjectionAndHookOutputsInConfigMap(t *testing.T) {
 	ctx := context.Background()
 	ns := createTestNamespace(t, "round2")
 	seedBaselineApp(t, ns, "web")
@@ -55,7 +51,6 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 				HTTPRouteRef:       "web-route",
 				ExtraHTTPRouteRefs: []string{"core-route"},
 				BaseDomain:         "staging.example.com",
-				ProxyBaseDomain:    "preview.staging.local",
 			},
 		},
 	}
@@ -129,7 +124,7 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 		if !foundRendered {
 			return fmt.Errorf("cloned ConfigMap with rendered HookOutput not found yet")
 		}
-		// Verify extraHttpRouteRefs route exists for core-route
+		// Verify extraHttpRouteRefs route exists for core-route and injects W3C baggage
 		rts := &gatewayv1.HTTPRouteList{}
 		if err := k8sClient.List(ctx, rts); err != nil {
 			return err
@@ -137,6 +132,12 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 		foundExtra := false
 		for _, rt := range rts.Items {
 			if rt.Namespace == ns && strings.Contains(rt.Name, "core-route") && strings.Contains(rt.Name, "r2-pr") {
+				if len(rt.Spec.Rules) == 0 || len(rt.Spec.Rules[0].Filters) == 0 ||
+					rt.Spec.Rules[0].Filters[0].Type != gatewayv1.HTTPRouteFilterRequestHeaderModifier ||
+					rt.Spec.Rules[0].Filters[0].RequestHeaderModifier.Set[0].Name != "baggage" ||
+					rt.Spec.Rules[0].Filters[0].RequestHeaderModifier.Set[0].Value != cur.EffectiveBaggageMember() {
+					return fmt.Errorf("extraHttpRouteRefs route %s missing baggage RequestHeaderModifier: %+v", rt.Name, rt.Spec.Rules)
+				}
 				foundExtra = true
 				break
 			}
@@ -146,58 +147,4 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 		}
 		return nil
 	})
-
-	// 2) Verify klados-proxy with BOTH Bearer token and Basic auth against live envtest
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("authed-ok"))
-	}))
-	t.Cleanup(upstream.Close)
-
-	bearerH, err := proxy.NewHandler(k8sClient, proxy.Config{
-		ProxyBaseDomain: "preview.staging.local",
-		UpstreamURL:     upstream.URL,
-		Namespace:       ns,
-		AuthBearerToken: "secret-bearer-token",
-	})
-	if err != nil {
-		t.Fatalf("NewHandler bearer: %v", err)
-	}
-	reqNoAuth := httptest.NewRequest(http.MethodGet, "http://r2-pr.preview.staging.local/", nil)
-	rr := httptest.NewRecorder()
-	bearerH.ServeHTTP(rr, reqNoAuth)
-	if rr.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without bearer token, got %d", rr.Code)
-	}
-	reqBearer := httptest.NewRequest(http.MethodGet, "http://r2-pr.preview.staging.local/", nil)
-	reqBearer.Header.Set("Authorization", "Bearer secret-bearer-token")
-	rr = httptest.NewRecorder()
-	bearerH.ServeHTTP(rr, reqBearer)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200 with valid bearer token, got %d", rr.Code)
-	}
-
-	basicH, err := proxy.NewHandler(k8sClient, proxy.Config{
-		ProxyBaseDomain: "preview.staging.local",
-		UpstreamURL:     upstream.URL,
-		Namespace:       ns,
-		AuthBasic:       "dev:pass123",
-	})
-	if err != nil {
-		t.Fatalf("NewHandler basic: %v", err)
-	}
-	reqBadBasic := httptest.NewRequest(http.MethodGet, "http://r2-pr.preview.staging.local/", nil)
-	reqBadBasic.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("dev:wrong")))
-	rr = httptest.NewRecorder()
-	basicH.ServeHTTP(rr, reqBadBasic)
-	if rr.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 with bad basic auth, got %d", rr.Code)
-	}
-	reqBasic := httptest.NewRequest(http.MethodGet, "http://r2-pr.preview.staging.local/", nil)
-	reqBasic.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("dev:pass123")))
-	rr = httptest.NewRecorder()
-	basicH.ServeHTTP(rr, reqBasic)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200 with valid basic auth, got %d", rr.Code)
-	}
 }

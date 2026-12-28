@@ -277,12 +277,12 @@ func TestCLICommands_LogsStreamingFlagsAndErrorsWithMockAPIServer(t *testing.T) 
 		t.Fatalf("list table failed: out=%q err=%v", out, err)
 	}
 
-	// up with --resource, --no-resource, --random-header, --proxy-domain, --rewrite-service-urls
+	// up with --resource, --no-resource, --random-header, --base-domain, --baggage-key, --rewrite-service-urls
 	out, _, err = run("--kubeconfig", kc, "--namespace", "staging", "up", "pr-flags",
 		"--service", "api", "--image", "img:1",
 		"--resource", "db=postgres,version=17,env.DATABASE_URL=url,env.DB_HOST=host,service=api",
 		"--resource", "bus=StatefulSet/kafka,data=snapshot", "--no-resource", "cache",
-		"--random-header", "--proxy-domain", "prev.local", "--rewrite-service-urls",
+		"--random-header", "--base-domain", "prev.local", "--baggage-key", "env-preview", "--rewrite-service-urls",
 	)
 	if err != nil || !strings.Contains(out, "pr-flags") {
 		t.Fatalf("up with resource flags failed: out=%q err=%v", out, err)
@@ -297,7 +297,7 @@ func TestCLICommands_LogsStreamingFlagsAndErrorsWithMockAPIServer(t *testing.T) 
 		{Name: "cache", Enabled: &off},
 	}
 	if posted == nil || !reflect.DeepEqual(posted.Spec.Resources, wantResources) ||
-		posted.Spec.Routing == nil || posted.Spec.Routing.ProxyBaseDomain != "prev.local" || !posted.Spec.Routing.RewriteServiceURLs ||
+		posted.Spec.Routing == nil || posted.Spec.Routing.BaseDomain != "prev.local" || posted.Spec.Routing.BaggageKey != "env-preview" || !posted.Spec.Routing.RewriteServiceURLs ||
 		posted.Spec.Routing.RandomHeaderValue == nil || !*posted.Spec.Routing.RandomHeaderValue {
 		t.Fatalf("posted PreviewEnvironmentSpec did not reflect CLI flags: %+v", posted)
 	}

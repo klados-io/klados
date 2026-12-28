@@ -153,39 +153,20 @@ func deriveScheme(ctx context.Context, c client.Client, preview *previewv1alpha1
 	return "https"
 }
 
-// buildPreviewHeaderMatch constructs either a W3C baggage RegularExpression match
-// (for OpenTelemetry auto-propagation across multi-hop Cilium GAMMA routes) or an exact header match.
+// buildPreviewHeaderMatch constructs a W3C baggage RegularExpression match
+// (for OpenTelemetry auto-propagation across multi-hop GAMMA routes).
 func buildPreviewHeaderMatch(preview *previewv1alpha1.PreviewEnvironment) (gatewayv1.HTTPHeaderMatch, string) {
+	key := preview.EffectiveBaggageKey()
 	val := preview.EffectiveHeaderValue()
-	if preview.EffectiveUseBaggage() {
-		key := preview.EffectiveBaggageKey()
-		regex := gatewayv1.HeaderMatchRegularExpression
-		// Full-string RE2 pattern compatible with Envoy/Cilium safe_regex as well as partial matchers:
-		// matches key=val anywhere inside a comma-separated W3C baggage header without matching substrings.
-		pattern := fmt.Sprintf(`(?:^|.*,)\s*%s=%s(?:\s*[;,].*|$)`, regexp.QuoteMeta(key), regexp.QuoteMeta(val))
-		return gatewayv1.HTTPHeaderMatch{
-			Type:  &regex,
-			Name:  gatewayv1.HTTPHeaderName("baggage"),
-			Value: pattern,
-		}, fmt.Sprintf("baggage: %s=%s", key, val)
-	}
-	exact := gatewayv1.HeaderMatchExact
-	name := preview.EffectiveHeaderName()
+	regex := gatewayv1.HeaderMatchRegularExpression
+	// Full-string RE2 pattern compatible with Envoy/Cilium safe_regex as well as partial matchers:
+	// matches key=val anywhere inside a comma-separated W3C baggage header without matching substrings.
+	pattern := fmt.Sprintf(`(?:^|.*,)\s*%s=%s(?:\s*[;,].*|$)`, regexp.QuoteMeta(key), regexp.QuoteMeta(val))
 	return gatewayv1.HTTPHeaderMatch{
-		Type:  &exact,
-		Name:  gatewayv1.HTTPHeaderName(name),
-		Value: val,
-	}, fmt.Sprintf("%s: %s", name, val)
-}
-
-func effectiveProxyBaseDomain(preview *previewv1alpha1.PreviewEnvironment) string {
-	if preview.Spec.Routing == nil {
-		return ""
-	}
-	if preview.Spec.Routing.ProxyBaseDomain != "" {
-		return preview.Spec.Routing.ProxyBaseDomain
-	}
-	return preview.Spec.Routing.BaseDomain
+		Type:  &regex,
+		Name:  gatewayv1.HTTPHeaderName("baggage"),
+		Value: pattern,
+	}, fmt.Sprintf("baggage: %s=%s", key, val)
 }
 
 // reconcileAllRouting creates separate preview HTTPRoutes (header, subdomain, and GAMMA mesh)
@@ -200,6 +181,7 @@ func reconcileAllRouting(
 	baselineSvcs map[string]*corev1.Service,
 ) (map[string]RoutingInfo, error) {
 	previewHeaderMatch, routingHeader := buildPreviewHeaderMatch(preview)
+	baggageMember := preview.EffectiveBaggageMember()
 	mode := preview.EffectiveRoutingMode()
 	multiService := len(services) > 1
 	ns := preview.Spec.BaseNamespace
@@ -342,10 +324,10 @@ func reconcileAllRouting(
 			}
 		}
 
-		// 1. Header-based routing (used in header, both, and proxy modes): create a dedicated preview HTTPRoute
+		// 1. Header-based routing (used in header and both modes): create a dedicated preview HTTPRoute
 		//    with the same parentRefs & hostnames as baseRoute, copying each matching rule (with ALL filters,
-		//    paths, methods, query params, and ports) and adding the preview header/baggage match. Never mutates baseRoute!
-		if mode == previewv1alpha1.RoutingModeHeader || mode == previewv1alpha1.RoutingModeBoth || mode == previewv1alpha1.RoutingModeProxy {
+		//    paths, methods, query params, and ports) and adding the preview W3C baggage match. Never mutates baseRoute!
+		if mode == previewv1alpha1.RoutingModeHeader || mode == previewv1alpha1.RoutingModeBoth {
 			hdrRules := buildHeaderRules(baseRoute.Spec.Rules, ns, backendMap, previewHeaderMatch, baselineSvcs, urlUpdateSvcs)
 			if len(hdrRules) > 0 {
 				hdrName := headerRouteName(httpRouteRef, preview.Name)
@@ -372,25 +354,9 @@ func reconcileAllRouting(
 			}
 		}
 
-		// 2. Proxy mode (share-ingress): do NOT clone subdomain HTTPRoutes; klados-proxy terminates
-		//    <prefix>.<proxyBaseDomain>, injects the preview header/baggage, and forwards through
-		//    the real staging Gateway so all external SecurityPolicy/WAF/JWT filters apply automatically.
-		if mode == previewv1alpha1.RoutingModeProxy {
-			proxyDomain := effectiveProxyBaseDomain(preview)
-			if proxyDomain != "" {
-				prefix := effectiveUnifiedSubdomainPrefix(preview)
-				u := fmt.Sprintf("%s://%s.%s", urlScheme, prefix, proxyDomain)
-				for _, svc := range urlUpdateSvcs {
-					info := results[svc.TargetService]
-					info.PreviewURL = u
-					results[svc.TargetService] = info
-				}
-			}
-			continue
-		}
-
-		// 3. Direct subdomain-based routing: preserve ALL baseline rules (including auth/CORS/rate-limit filters,
-		//    deny rules like /api/v1/internal, and unswapped backends) on the preview hostname(s).
+		// 2. Direct subdomain-based routing: preserve ALL baseline rules (including auth/CORS/rate-limit filters,
+		//    deny rules like /api/v1/internal, and unswapped backends) on the preview hostname(s), injecting the
+		//    preview W3C baggage header via RequestHeaderModifier so downstream GAMMA hops route to preview pods.
 		hasBaseDomain := preview.Spec.Routing != nil && preview.Spec.Routing.BaseDomain != ""
 		unified := isUnifiedSubdomain(preview, urlUpdateSvcs)
 
@@ -399,7 +365,7 @@ func reconcileAllRouting(
 				prefix := effectiveUnifiedSubdomainPrefix(preview)
 				subName := unifiedSubdomainRouteName(httpRouteRef, preview.Name)
 				hostname := gatewayv1.Hostname(fmt.Sprintf("%s.%s", prefix, preview.Spec.Routing.BaseDomain))
-				subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, backendMap, baselineSvcs, urlUpdateSvcs)
+				subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, backendMap, baggageMember, baselineSvcs, urlUpdateSvcs)
 
 				labels := previewEnvLabels(preview.Name)
 				labels["klados.io/route-type"] = "subdomain"
@@ -436,7 +402,7 @@ func reconcileAllRouting(
 					singleMap := map[string]string{
 						svc.EffectiveServiceName(): preview.WorkloadNameFor(svc.TargetService),
 					}
-					subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, singleMap, baselineSvcs, []previewv1alpha1.ServiceOverride{svc})
+					subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, singleMap, baggageMember, baselineSvcs, []previewv1alpha1.ServiceOverride{svc})
 
 					labels := previewManagedLabels(preview.Name, svc.TargetService)
 					labels["klados.io/route-type"] = "subdomain"
@@ -509,7 +475,7 @@ func reconcileAllRouting(
 				Spec: gatewayv1.HTTPRouteSpec{
 					CommonRouteSpec: *extraBase.Spec.CommonRouteSpec.DeepCopy(),
 					Hostnames:       []gatewayv1.Hostname{hostname},
-					Rules:           buildSubdomainRules(extraBase.Spec.Rules, ns, nil, nil, nil),
+					Rules:           buildSubdomainRules(extraBase.Spec.Rules, ns, nil, baggageMember, nil, nil),
 				},
 			}
 			if err := upsertHTTPRoute(ctx, c, scheme, preview, desired); err != nil {
@@ -585,11 +551,14 @@ func buildHeaderRules(
 }
 
 // buildSubdomainRules clones ALL baseline rules (preserving every path, filter, deny rule,
-// and unswapped backend) and replaces only BackendRefs targeting swapped services.
+// and unswapped backend), replaces BackendRefs targeting swapped services, and attaches a
+// RequestHeaderModifier setting "baggage: <baggageMember>" on backend-forwarding rules so
+// browser requests to preview subdomains automatically propagate W3C baggage to GAMMA mesh hops.
 func buildSubdomainRules(
 	baseRules []gatewayv1.HTTPRouteRule,
 	baseNamespace string,
 	backendMap map[string]string,
+	baggageMember string,
 	baselineSvcs map[string]*corev1.Service,
 	groupSvcs []previewv1alpha1.ServiceOverride,
 ) []gatewayv1.HTTPRouteRule {
@@ -597,7 +566,7 @@ func buildSubdomainRules(
 		var out []gatewayv1.HTTPRouteRule
 		for _, svc := range groupSvcs {
 			port := servicePort(baselineSvcs[svc.TargetService])
-			out = append(out, gatewayv1.HTTPRouteRule{
+			rule := gatewayv1.HTTPRouteRule{
 				BackendRefs: []gatewayv1.HTTPBackendRef{
 					{
 						BackendRef: gatewayv1.BackendRef{
@@ -608,7 +577,9 @@ func buildSubdomainRules(
 						},
 					},
 				},
-			})
+			}
+			applyBaggageHeaderFilter(&rule, baggageMember)
+			out = append(out, rule)
 		}
 		return out
 	}
@@ -617,9 +588,79 @@ func buildSubdomainRules(
 	for _, rule := range baseRules {
 		cloned := rule.DeepCopy()
 		rewriteRuleBackends(cloned, baseNamespace, backendMap)
+		if len(cloned.BackendRefs) > 0 && !hasRequestRedirectFilter(cloned) {
+			applyBaggageHeaderFilter(cloned, baggageMember)
+		}
 		out = append(out, *cloned)
 	}
 	return out
+}
+
+func hasRequestRedirectFilter(rule *gatewayv1.HTTPRouteRule) bool {
+	for _, f := range rule.Filters {
+		if f.Type == gatewayv1.HTTPRouteFilterRequestRedirect || f.RequestRedirect != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// applyBaggageHeaderFilter sets "baggage: <baggageMember>" via Gateway API RequestHeaderModifier.
+// If the rule already has a RequestHeaderModifier filter, the header is merged into it so the
+// rule remains compliant with Gateway API's single RequestHeaderModifier-per-rule requirement.
+func applyBaggageHeaderFilter(rule *gatewayv1.HTTPRouteRule, baggageMember string) {
+	if baggageMember == "" {
+		return
+	}
+	target := gatewayv1.HTTPHeader{
+		Name:  gatewayv1.HTTPHeaderName("baggage"),
+		Value: baggageMember,
+	}
+	for i := range rule.Filters {
+		f := &rule.Filters[i]
+		if f.Type == gatewayv1.HTTPRouteFilterRequestHeaderModifier {
+			if f.RequestHeaderModifier == nil {
+				f.RequestHeaderModifier = &gatewayv1.HTTPHeaderFilter{}
+			}
+			mod := f.RequestHeaderModifier
+			replaced := false
+			for j := range mod.Set {
+				if strings.EqualFold(string(mod.Set[j].Name), "baggage") {
+					mod.Set[j] = target
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				mod.Set = append(mod.Set, target)
+			}
+			if len(mod.Add) > 0 {
+				filtered := mod.Add[:0]
+				for _, h := range mod.Add {
+					if !strings.EqualFold(string(h.Name), "baggage") {
+						filtered = append(filtered, h)
+					}
+				}
+				mod.Add = filtered
+			}
+			if len(mod.Remove) > 0 {
+				filtered := mod.Remove[:0]
+				for _, name := range mod.Remove {
+					if !strings.EqualFold(name, "baggage") {
+						filtered = append(filtered, name)
+					}
+				}
+				mod.Remove = filtered
+			}
+			return
+		}
+	}
+	rule.Filters = append(rule.Filters, gatewayv1.HTTPRouteFilter{
+		Type: gatewayv1.HTTPRouteFilterRequestHeaderModifier,
+		RequestHeaderModifier: &gatewayv1.HTTPHeaderFilter{
+			Set: []gatewayv1.HTTPHeader{target},
+		},
+	})
 }
 
 func collectRuleBackendServiceNames(rules []gatewayv1.HTTPRouteRule, baseNamespace string) map[string]struct{} {

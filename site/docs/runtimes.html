@@ -135,7 +135,7 @@
         <ol class="step-list">
           <li><strong><code>ServiceProfile</code> lifecycle hooks (<code>preProvision</code> &amp; <code>postTeardown</code>):</strong> Run a short-lived Job with a profile-owned <code>serviceAccountName</code> granted RBAC on the runtime's CRDs. Emit dynamic resource names, endpoints, or tokens to <code>$KLADOS_OUTPUT_FILE</code> (zero RBAC needed) or <code>$KLADOS_OUTPUT_SECRET</code>; Klados persists them in <code>prev-&lt;preview&gt;-secrets</code> and cleans up on teardown.</li>
           <li><strong>Templated <code>configMapOverrides</code> &amp; <code>rewriteServiceUrls</code>:</strong> Clone and render mounted setup files (such as <code>setup.yaml</code>) with <code>{{.PreviewName}}</code>, <code>{{.WorkloadName}}</code>, <code>{{.BaseNamespace}}</code>, and <code>{{.HookOutput.&lt;KEY&gt;}}</code>, and optionally rewrite all swapped service hostnames automatically.</li>
-          <li><strong>Direct preview <code>Service</code> FQDN callbacks:</strong> Spawned sandboxes and async workers run outside any user HTTP request, so they don't carry <code>baggage</code> or <code>x-preview-id</code> headers. Route their callbacks directly to <code>http://&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local:&lt;port&gt;</code>.</li>
+          <li><strong>Direct preview <code>Service</code> FQDN callbacks:</strong> Spawned sandboxes and async workers run outside any user HTTP request, so they don't carry W3C <code>baggage</code> headers. Route their callbacks directly to <code>http://&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local:&lt;port&gt;</code>.</li>
           <li><strong>Baseline-image caller cloning:</strong> When a PR only changes custom resources (such as an <code>ActorTemplate</code>) without modifying the calling app, omit <code>image</code> on <code>spec.services[]</code> (or run <code>--swap api</code> without <code>=&lt;image&gt;</code>). Klados clones the caller with its current baseline container image and injects the preview config—no baseline tag lookup needed in CI.</li>
         </ol>
       </section>
@@ -144,12 +144,11 @@
       <section id="cross-namespace" class="docs-section">
         <h2>Cross-namespace checklist</h2>
         <div class="callout callout-amber">
-          <strong>Runtime in a separate namespace?</strong> Check these three settings so preview traffic flows cleanly across namespace boundaries:
+          <strong>Runtime in a separate namespace?</strong> Check these two settings so preview traffic flows cleanly across namespace boundaries:
         </div>
         <ul>
           <li><strong>Use FQDNs:</strong> Short service names only resolve inside <code>baseNamespace</code>. Configure callbacks with <code>&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local</code>.</li>
           <li><strong>Allow egress in the runtime namespace's <code>NetworkPolicy</code>:</strong> Klados automatically clones <code>NetworkPolicy</code> resources inside <code>baseNamespace</code>, but never modifies policies in foreign namespaces. Ensure the runtime namespace allows egress to <code>baseNamespace</code> (or pods labeled <code>app.kubernetes.io/managed-by: klados</code>).</li>
-          <li><strong>Tune <code>idleSleepAfter</code> for async callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running jobs bypass the proxy and fail if the preview scaled to <code>0</code>—increase <code>idleSleepAfter</code> above max job runtime or omit it.</li>
         </ul>
       </section>
 

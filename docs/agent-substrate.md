@@ -14,20 +14,19 @@ Because actors and templates live in Substrate's own API and database—not as K
 
 ## How routing works across all 3 legs
 
-Spawned actor sandboxes execute **out-of-band** (outside the user's inbound HTTP request), so they do not automatically carry `baggage` or `x-preview-id` headers. Klados routes each leg explicitly:
+Spawned actor sandboxes execute **out-of-band** (outside the user's inbound HTTP request), so they do not automatically carry W3C `baggage` headers. Klados routes each leg explicitly:
 
 ```mermaid
 flowchart LR
-    Client["Client / Browser"] -->|"https://pr-42.preview.example.com"| Proxy["klados-proxy"]
-    Proxy -->|"baggage: klados-preview=<token>"| GW["Baseline Gateway (HTTPRoute)"]
-    GW -->|"api-pr-42"| PrevAPI["api-pr-42 (preview or baseline image)"]
+    Client["Client / Browser"] -->|"https://pr-42.staging.example.com"| GW["Baseline Gateway (HTTPRoute, injects baggage)"]
+    GW -->|"baggage: klados-preview=<token>"| PrevAPI["api-pr-42 (preview or baseline image)"]
     PrevAPI -->|"SUBSTRATE_ATESPACE=preview-pr-42"| Substrate["Shared Agent Substrate API"]
     Substrate -->|"spawns actor with egress + volumeId"| ActorPod["Actor Sandbox (atespace: preview-pr-42)"]
     ActorPod -->|"http://api-pr-42.<baseNs>.svc.cluster.local:8080"| PrevAPI
 ```
 
 1. **Client → Preview App (North-South):**
-   Use `routing.mode: proxy` (`klados-proxy`) with `routing.useBaggage: true`. `klados-proxy` injects `baggage: klados-preview=<token>` and forwards through the baseline Gateway so existing JWT, WAF, and `SecurityPolicy` rules apply unchanged.
+   Use `routing.mode: both` (default) or `subdomain` with `--base-domain`. Preview subdomain `HTTPRoute`s inject `baggage: klados-preview=<token>` via Gateway API `RequestHeaderModifier`, and header routes match `baggage: klados-preview=<token>` directly on the baseline hostname.
 2. **Preview App → Shared Agent Substrate (Outbound):**
    The cloned app connects to the shared Substrate API with `SUBSTRATE_ATESPACE=preview-$(PREVIEW_ID)`, creating its own atespace, shared volumes, and base template at startup from its overridden `setup.yaml`. Because isolation happens by atespace inside Substrate's API, **no Gateway or GAMMA mesh route is needed into Substrate**.
 3. **Spawned Actor Sandboxes → Preview App (In-Cluster Callbacks):**
@@ -65,7 +64,7 @@ The router and its rules:
 
 - It accepts only the client certificate set in `substrateRouter.gatewayIdentity`, and forwards only those two methods.
 - A preview's atespace must be `substrateRouter.atespacePrefix` (default `preview-`) followed by the preview name. Don't use that prefix for other atespaces.
-- It fails closed for every call under `atespacePrefix`: calls naming no actor, or from an unknown, deleted, terminating, sleeping, reconciling, or unready preview are refused and never fall back to the shared service.
+- It fails closed for every call under `atespacePrefix`: calls naming no actor, or from an unknown, deleted, terminating, reconciling, or unready preview are refused and never fall back to the shared service.
 - The preview must swap the service, and its copy must be able to read the credentials it serves. The router doesn't isolate the credential store.
 
 ---
@@ -267,9 +266,7 @@ spec:
 klados up "pr-${PR_NUMBER}" -n staging \
   --swap api \
   --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/actor-runtime@${RUNTIME_DIGEST}" \
-  --routing-mode proxy \
-  --proxy-domain preview.staging.example.com \
-  --baggage \
+  --base-domain staging.example.com \
   --wait --json
 ```
 
@@ -279,9 +276,7 @@ klados up "pr-${PR_NUMBER}" -n staging \
 klados up "pr-${PR_NUMBER}" -n staging \
   --swap "api=registry.example.com/org/api:pr-${PR_NUMBER}" \
   --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/actor-runtime@${RUNTIME_DIGEST}" \
-  --routing-mode proxy \
-  --proxy-domain preview.staging.example.com \
-  --baggage \
+  --base-domain staging.example.com \
   --wait --json
 ```
 
@@ -295,5 +290,4 @@ klados up "pr-${PR_NUMBER}" -n staging \
 - **Images passed in environment variables:** The image registry allowlists check image fields. To check variables such as `SUBSTRATE_ACTOR_IMAGE` as well, list them in `KladosPolicy.spec.imageEnvVars`. An image inside `setup.yaml` isn't checked.
 - **Services that share the session volume:** If other swapped services mount the same files, set the same `pvc.sharedName` on each service's `ephemeralPVC` override. Otherwise each service gets its own empty volume.
 - **Volume binding mode for `ephemeralPVC`:** If your default `StorageClass` uses `volumeBindingMode: WaitForFirstConsumer`, the pre-created PVC won't bind (and won't have a PV `volumeHandle`) until a pod mounts it. Set `volumeOverrides[].pvc.storageClassName` to an `Immediate`-binding `StorageClass` (or create the storage volume directly in the `preProvision` hook) when reading `volumeId` before workloads start.
-- **Idle scale-to-zero (`idleSleepAfter`):** Only north-south requests through `klados-proxy` wake a sleeping preview. Direct in-cluster ClusterIP callbacks from long-running actor sandboxes bypass `klados-proxy` and fail if `api-<preview>` has scaled to `0`. Set `idleSleepAfter` higher than your longest session, or omit it for previews running async actors.
 - **Cleanup when services are removed:** Klados records the delete Job of the atespace in `status.resources`. If `api` is removed from the preview, or the whole preview is deleted, the Job still runs, even when the class or the profile is gone.

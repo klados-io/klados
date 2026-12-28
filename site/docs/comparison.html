@@ -180,8 +180,8 @@
                 <td>Header-filtered intercepts (<code>--http-header</code>, incl. <code>baggage[...]</code>) on intercepted services</td>
               </tr>
               <tr>
-                <td><strong>Shareable URLs &amp; auth / WAF parity</strong></td>
-                <td class="col-klados"><code>klados-proxy</code> terminates <code>*.preview.&lt;domain&gt;</code>, optional forward-auth/SSO/Basic/Bearer, injects <code>baggage</code>, forwards through baseline Gateway</td>
+                <td><strong>Shareable URLs &amp; routing</strong></td>
+                <td class="col-klados">Standard Gateway API subdomain <code>HTTPRoute</code>s (<code>&lt;preview&gt;.&lt;baseDomain&gt;</code>) inject W3C <code>baggage</code> via <code>RequestHeaderModifier</code>, plus direct W3C <code>baggage</code> header routes on baseline hostnames</td>
                 <td><code>share-ingress</code> injects W3C <code>baggage</code> and forwards through baseline ingress <em>(Teams/Enterprise)</em></td>
                 <td>Hosted/cluster preview URLs + browser extension injecting routing key <em>(SaaS / Enterprise)</em></td>
                 <td>Host Ingress / Gateway rules per vCluster; separate from baseline Gateway policies</td>
@@ -236,8 +236,8 @@
                 <td>OSS uses K8s RBAC; centralized intercept RBAC in Ambassador Enterprise</td>
               </tr>
               <tr>
-                <td><strong>Idle scale-to-zero &amp; TTL</strong></td>
-                <td class="col-klados">Built-in <code>idleSleepAfter</code> + wake-on-request via <code>klados-proxy</code>, plus TTL &amp; finalizer cleanup</td>
+                <td><strong>TTL &amp; auto-cleanup</strong></td>
+                <td class="col-klados">Built-in automatic TTL (<code>klados renew</code>) &amp; finalizer cleanup</td>
                 <td>Built-in <code>idle_sleep_after_secs</code> + TTL <em>(Teams/Enterprise)</em></td>
                 <td>Sandbox TTL &amp; auto-cleanup</td>
                 <td><strong>Sleep Mode</strong> (auto-sleep/wake) requires commercial <strong>vCluster Platform</strong></td>
@@ -260,7 +260,7 @@
       <section id="vs-mirrord" class="docs-section">
         <h2>Klados vs. mirrord</h2>
         <p>
-          Klados and mirrord preview environments share a closely aligned design—keep baseline staging shared, isolate databases and Redis per preview, and use a share-ingress reverse proxy (<code>klados-proxy</code> vs. <code>mirrord-operator-share-ingress</code>) so reviewers get normal subdomain URLs with auth and WAF parity. The core differences lie in <strong>privilege model</strong>, <strong>breadth of database/queue primitives</strong>, <strong>Helm diffing</strong>, and <strong>licensing</strong>:
+          Klados and mirrord preview environments share a closely aligned design—keep baseline staging shared, isolate databases and Redis per preview, and route preview traffic via W3C <code>baggage</code> and shareable subdomain URLs. The core differences lie in <strong>privilege model</strong>, <strong>breadth of database/queue primitives</strong>, <strong>Helm diffing</strong>, and <strong>licensing</strong>:
         </p>
         <ul>
           <li>

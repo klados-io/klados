@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Architecture &amp; Routing — Klados Documentation</title>
-  <meta name="description" content="Klados architecture: klados-proxy, ServiceProfile, KladosPolicy, GAMMA service mesh routing, W3C baggage, and safety guardrails." />
+  <meta name="description" content="Klados architecture: Gateway API HTTPRoutes, ServiceProfile, KladosPolicy, GAMMA service mesh routing, W3C baggage, and safety guardrails." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -105,13 +105,13 @@
         Understand how Klados routes north-south and east-west preview traffic using Gateway API primitives, enforces platform governance with CRDs, and isolates stateful dependencies without touching baseline pods.
       </p>
 
-      <!-- Proxy, ServiceProfiles, and Policies -->
+      <!-- HTTPRoutes, ServiceProfiles, and Policies -->
       <section id="proxy-profiles" class="docs-section">
-        <h2><code>klados-proxy</code>, <code>ServiceProfile</code>, and <code>KladosPolicy</code></h2>
+        <h2>Gateway API <code>HTTPRoute</code>s, <code>ServiceProfile</code>, and <code>KladosPolicy</code></h2>
         <ul>
           <li>
-            <strong><code>klados-proxy</code> (<code>routing.mode: proxy</code>):</strong>
-            Terminates <code>*.preview.example.com</code>, optionally authenticates callers (<code>--auth-forward-url</code>, <code>--auth-bearer-token</code>, or <code>--auth-basic</code>), injects the preview's W3C <code>baggage</code> or header token (with <code>randomHeaderValue: true</code> by default), wakes sleeping previews on demand (<code>idleSleepAfter</code>), and forwards traffic through the baseline Gateway. External JWT, WAF, CORS, rate-limit <code>SecurityPolicy</code> rules, and single-origin <code>/api</code> routes apply identically to the baseline environment.
+            <strong>Dedicated preview <code>HTTPRoute</code>s &amp; W3C <code>baggage</code>:</strong>
+            Klados never mutates baseline <code>HTTPRoute</code>s. Header routes match <code>baggage: klados-preview=&lt;token&gt;</code> (using a random unguessable token by default), and subdomain routes (<code>&lt;preview&gt;.&lt;baseDomain&gt;</code>) preserve all baseline paths, filters, and deny rules while attaching a Gateway API <code>RequestHeaderModifier</code> filter setting <code>baggage: klados-preview=&lt;token&gt;</code> so downstream GAMMA hops route cleanly from any browser.
           </li>
           <li>
             <strong>Applications that need <code>Authorization</code> themselves:</strong>
@@ -164,7 +164,7 @@
             </thead>
             <tbody>
               <tr>
-                <td>North-south ingress (<code>httpRouteRef</code>, header, subdomain, or proxy)</td>
+                <td>North-south ingress (<code>httpRouteRef</code>, header or subdomain)</td>
                 <td><span class="pill pill-green">No</span></td>
                 <td>Any Gateway API controller (Envoy Gateway, Cilium, NGINX Gateway Fabric, Traefik, or Istio Ingress)</td>
               </tr>
@@ -233,9 +233,9 @@ spec:
   rules:
     - matches:
         - headers:
-            - type: Exact
-              name: x-preview-id
-              value: pr-42
+            - type: RegularExpression
+              name: baggage
+              value: '(?:^|.*,)\s*klados-preview=pr-42(?:\s*[;,].*|$)'
       backendRefs:
         - name: billing-service-pr-42
           port: 80
@@ -244,7 +244,7 @@ spec:
           port: 80</pre>
         </div>
         <p>
-          When <code>routing.useBaggage: true</code> is set, Klados matches the W3C <code>baggage</code> header with a Gateway API <code>RegularExpression</code> rule instead of an exact <code>x-preview-id</code> match.
+          Klados standardizes on the W3C <code>baggage</code> header with a Gateway API <code>RegularExpression</code> match so OpenTelemetry SDKs propagate preview context across services automatically.
         </p>
       </section>
 
@@ -258,7 +258,7 @@ spec:
         <ol>
           <li>
             <strong>No HTTP headers in PostgreSQL or Redis wire protocols:</strong>
-            GAMMA <code>HTTPRoute</code> resources inspect HTTP L7 headers (such as <code>baggage</code> or <code>x-preview-id</code>). The PostgreSQL wire protocol and Redis RESP are raw TCP protocols without HTTP headers, so a mesh proxy at L4 (<code>TCPRoute</code>) can't inspect a SQL query or Redis command to determine its preview.
+            GAMMA <code>HTTPRoute</code> resources inspect HTTP L7 headers (such as W3C <code>baggage</code>). The PostgreSQL wire protocol and Redis RESP are raw TCP protocols without HTTP headers, so a mesh proxy at L4 (<code>TCPRoute</code>) can't inspect a SQL query or Redis command to determine its preview.
           </li>
           <li>
             <strong>Persistent connection pools and background workers have no request context:</strong>

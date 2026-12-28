@@ -20,9 +20,6 @@ func Precheck(ctx context.Context, c client.Client, preview *previewv1alpha1.Pre
 	if _, _, _, err := EvaluateTTL(preview, r.now()); err != nil {
 		return nil, fmt.Errorf("InvalidTTL: %w", err)
 	}
-	if _, _, err := EvaluateIdleSleep(preview, r.now()); err != nil {
-		return nil, fmt.Errorf("InvalidIdleSleepAfter: %w", err)
-	}
 	if _, err := preview.Spec.FailFast.EffectiveImagePullTimeout(); err != nil {
 		return nil, fmt.Errorf("InvalidSpec: invalid failFast.imagePullTimeout: %w", err)
 	}

@@ -128,9 +128,6 @@ func TestBackendFor(t *testing.T) {
 	swappedUnready := previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-unready", Ready: false}
 	other := previewv1alpha1.ServiceStatus{TargetService: "core", WorkloadName: "core-pr-2", Ready: true}
 
-	sleeping := preview("pr-sleeping", "staging", swappedReady)
-	sleeping.Status.Sleeping = true
-
 	now := metav1.Now()
 	terminating := preview("pr-terminating", "staging", swappedReady)
 	terminating.DeletionTimestamp = &now
@@ -146,7 +143,6 @@ func TestBackendFor(t *testing.T) {
 		preview("pr-3", "staging"),
 		preview("pr-4", "elsewhere", swappedReady),
 		preview("pr-unready", "staging", swappedUnready),
-		sleeping,
 		terminating,
 		staleGen,
 	).Build()
@@ -157,7 +153,6 @@ func TestBackendFor(t *testing.T) {
 		"preview-pr-3":           "", // not reconciled yet: refused
 		"preview-pr-4":           "", // wrong baseNamespace: refused
 		"preview-pr-unready":     "", // swapped copy not ready: refused
-		"preview-pr-sleeping":    "", // sleeping preview: refused
 		"preview-pr-terminating": "", // terminating preview: refused
 		"preview-pr-stale-gen":   "", // status behind spec generation: refused
 		"preview-gone":           "", // missing/deleted preview under reserved prefix: refused

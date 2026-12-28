@@ -147,7 +147,7 @@
         <ul>
           <li>
             <strong>OpenTelemetry auto-instrumentation (recommended for polyglot stacks):</strong>
-            Enable <code>routing.useBaggage: true</code> (<code>--baggage</code>) and deploy the OpenTelemetry Kubernetes Operator (or <code>@opentelemetry/auto-instrumentations-node</code> with <code>OTEL_PROPAGATORS=tracecontext,baggage</code>). OpenTelemetry propagates W3C <code>baggage</code> across inbound and outbound HTTP and gRPC calls in Node.js, Java, Python, Go, and .NET with zero code changes.
+            Klados standardizes on W3C <code>baggage</code> (injected automatically on preview subdomain <code>HTTPRoute</code>s via <code>RequestHeaderModifier</code>). Deploy the OpenTelemetry Kubernetes Operator (or <code>@opentelemetry/auto-instrumentations-node</code> with <code>OTEL_PROPAGATORS=tracecontext,baggage</code>) so OpenTelemetry propagates W3C <code>baggage</code> across inbound and outbound HTTP and gRPC calls in Node.js, Java, Python, Go, and .NET with zero code changes.
           </li>
           <li>
             <strong>Mesh-free service URL rewriting:</strong>

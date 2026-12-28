@@ -3,7 +3,6 @@ set -euo pipefail
 
 CLUSTER_NAME="${1:-klados-e2e}"
 OPERATOR_IMG="klados:e2e"
-PROXY_IMG="klados-proxy:e2e"
 TUNNEL_IMG="klados-tunnel:e2e"
 MONOREPO_DIR="examples/nx-monorepo"
 PF_PID=""
@@ -96,10 +95,9 @@ wait_for_field() {
   exit 1
 }
 
-echo "==> Building klados CLI, operator (${OPERATOR_IMG}), and proxy (${PROXY_IMG})..."
+echo "==> Building klados CLI, operator (${OPERATOR_IMG}), and tunnel (${TUNNEL_IMG})..."
 go build -o bin/klados ./cmd/klados
 docker build -t "${OPERATOR_IMG}" .
-docker build -f Dockerfile.proxy -t "${PROXY_IMG}" .
 docker build -f Dockerfile.tunnel -t "${TUNNEL_IMG}" .
 
 echo "==> Building Nx monorepo baseline images (web, api, billing, worker)..."
@@ -123,7 +121,6 @@ done
 echo "==> Loading all images into kind cluster (${CLUSTER_NAME})..."
 for img in \
   "${OPERATOR_IMG}" \
-  "${PROXY_IMG}" \
   "${TUNNEL_IMG}" \
   "klados-nx/web:baseline" \
   "klados-nx/api:baseline" \
@@ -148,8 +145,8 @@ kubectl -n staging set env deployment/klados-controller-manager "KLADOS_TUNNEL_I
 kubectl apply -f "${MONOREPO_DIR}/k8s/service-profiles.yaml"
 kubectl apply -f "${MONOREPO_DIR}/k8s/policies.yaml"
 
-echo "==> Waiting for baseline Nx monorepo + operator + klados-proxy rollouts..."
-for dep in klados-controller-manager klados-proxy web api billing worker staging-redis; do
+echo "==> Waiting for baseline Nx monorepo + operator rollouts..."
+for dep in klados-controller-manager web api billing worker staging-redis; do
   kubectl -n staging rollout status "deployment/${dep}" --timeout=180s
 done
 
@@ -257,10 +254,8 @@ echo "==> [Nx Monorepo PR #42] Deploying multi-service preview (web + api -> exp
   --swap "web=klados-nx/web:pr-42" \
   --swap "api=klados-nx/api:pr-42" \
   --unified-subdomain \
-  --baggage \
   --rewrite-service-urls \
   --base-domain staging.local \
-  --proxy-domain preview.staging.local \
   --env "SWEEP_ENABLED=true" \
   --ttl 1h \
   --wait \
@@ -331,33 +326,9 @@ assert_contains "${WORKER_LOGS}" '"sweepEnabled":"false"' "worker locked SWEEP_E
 assert_contains "${WORKER_LOGS}" '"hasDatabaseURL":true' "worker DATABASE_URL"
 assert_contains "${WORKER_LOGS}" '"hasRedisURL":true' "worker REDIS_URL"
 
-echo "==> Verifying klados-proxy auth (401 without token, 200 with bearer token + W3C baggage injection & anti-spoofing)..."
-PROXY_401=$(port_forward_get "klados-proxy" 18083 "/" -H "Host: nx-pr-42.preview.staging.local")
-assert_contains "${PROXY_401}" "__HTTP_STATUS__:401" "klados-proxy rejects unauthenticated request"
-
-PROXY_200=$(port_forward_get "klados-proxy" 18083 "/" \
-  -H "Host: nx-pr-42.preview.staging.local" \
-  -H "Authorization: Bearer e2e-secret-token" \
-  -H "baggage: tenant=acme,klados-preview=spoofed-other")
-assert_contains "${PROXY_200}" "__HTTP_STATUS__:200" "klados-proxy authenticated 200"
-assert_contains "${PROXY_200}" "tenant=acme" "klados-proxy preserves existing baggage"
-assert_contains "${PROXY_200}" "klados-preview=${HEADER_VAL}" "klados-proxy injects real preview token"
-if printf '%s' "${PROXY_200}" | grep -qF "spoofed-other"; then
-  echo "FAIL: klados-proxy allowed spoofed baggage token through!" >&2
-  exit 1
-fi
-PROXY_WS=$(port_forward_get "klados-proxy" 18085 "/ws" -i -N --http1.1 --max-time 10 \
-  -H "Host: nx-pr-42.preview.staging.local" \
-  -H "Authorization: Bearer e2e-secret-token" \
-  -H "Connection: Upgrade" -H "Upgrade: websocket" \
-  -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" | tr -d '\0')
-assert_contains "${PROXY_WS}" "101 Switching Protocols" "WebSocket upgrade through klados-proxy"
-assert_contains "${PROXY_WS}" "websocket hello from web" "WebSocket message through klados-proxy"
-LAST_ACTIVE=$(kubectl -n staging get previewenvironment nx-pr-42 -o jsonpath='{.metadata.annotations.klados\.io/last-active-at}')
-if [ -z "${LAST_ACTIVE}" ]; then
-  echo "FAIL: expected klados-proxy to patch klados.io/last-active-at annotation" >&2
-  exit 1
-fi
+echo "==> Verifying subdomain HTTPRoute injects W3C baggage via RequestHeaderModifier..."
+SUB_BAGGAGE=$(kubectl -n staging get httproute web-route-sub-nx-pr-42 -o jsonpath='{.spec.rules[0].filters[0].requestHeaderModifier.set[0].value}')
+assert_contains "${SUB_BAGGAGE}" "klados-preview=${HEADER_VAL}" "subdomain HTTPRoute injects W3C baggage"
 
 echo "==> Verifying baseline web/api remain completely untouched..."
 BASE_WEB=$(port_forward_get "web" 18084 "/")
@@ -453,7 +424,7 @@ kubectl -n staging create service clusterip cleanup-allowed --tcp=80:80
 kubectl -n staging delete job -l klados.io/environment=bad-cleanup
 ./bin/klados down bad-cleanup --namespace staging --wait --timeout 120s
 
-echo "==> [Durable data] Verifying that a database with TLS sleeps with its preview and keeps its data..."
+echo "==> [Durable data] Verifying that a database with TLS keeps its data across pod restarts..."
 kubectl apply -f - <<'EOF'
 apiVersion: klados.io/v1alpha1
 kind: PreviewEnvironment
@@ -462,7 +433,6 @@ metadata:
   namespace: staging
 spec:
   baseNamespace: staging
-  idleSleepAfter: 40s
   services:
     - targetService: web
       image: klados-nx/web:pr-42
@@ -475,12 +445,10 @@ wait_for_field '{.status.phase}' "Ready" "durable preview" "previewenvironment/d
 DURABLE_URL=$(kubectl -n staging get secret prev-durable-secrets -o jsonpath='{.data.DATABASE_URL}' | base64 -d)
 assert_contains "${DURABLE_URL}" "sslmode=require" "TLS in DATABASE_URL"
 kubectl -n staging exec statefulset/db-durable -- psql "${DURABLE_URL}" -v ON_ERROR_STOP=1 -c "CREATE TABLE kept AS SELECT 'still here' AS msg;"
-wait_for_field '{.status.phase}' "Sleeping" "idle preview sleeps" "previewenvironment/durable"
-wait_for_field '{.spec.replicas}' "0" "Postgres sleeps with the preview" "statefulset/db-durable"
-./bin/klados renew durable --namespace staging
-wait_for_field '{.status.phase}' "Ready" "preview wakes with its datastores" "previewenvironment/durable"
+kubectl -n staging rollout restart statefulset/db-durable
+kubectl -n staging rollout status statefulset/db-durable --timeout=120s
 KEPT=$(kubectl -n staging exec statefulset/db-durable -- psql "${DURABLE_URL}" -tAc "SELECT msg FROM kept;")
-assert_contains "${KEPT}" "still here" "data survives sleep"
+assert_contains "${KEPT}" "still here" "data survives restart"
 ./bin/klados down durable --namespace staging --wait --timeout 120s
 
 echo "==> [Shared servers] Verifying postgres-branch (P14), postgres-copy (P16) and redis-shared-db against servers of the baseline..."

@@ -2,20 +2,17 @@ IMG ?= klados:dev
 KIND_CLUSTER ?= klados
 COVER_DIR ?= .coverage
 
-.PHONY: all build build-manager build-cli build-proxy build-substrate-router build-tunnel test test-integration cover-unit cover-integration cover-all vet fmt docker-build install-crd deploy generate-install kind-up kind-down
+.PHONY: all build build-manager build-cli build-substrate-router build-tunnel test test-integration cover-unit cover-integration cover-all vet fmt docker-build install-crd deploy generate-install kind-up kind-down
 
 all: build
 
-build: build-manager build-cli build-proxy build-substrate-router build-tunnel
+build: build-manager build-cli build-substrate-router build-tunnel
 
 build-manager:
 	go build -o bin/klados-operator ./cmd/manager
 
 build-cli:
 	go build -o bin/klados ./cmd/klados
-
-build-proxy:
-	go build -o bin/klados-proxy ./cmd/proxy
 
 build-substrate-router:
 	go build -o bin/klados-substrate-router ./cmd/substrate-router
