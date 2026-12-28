@@ -21,11 +21,10 @@ spec:
     - targetService: background-worker                       # Baseline Service is optional for workers
       image: registry.example.com/org/worker:pr-42-a1b2c3d
   routing:
-    mode: proxy                                              # header, subdomain, both, or proxy
-    useBaggage: true                                         # Match and propagate W3C baggage (for OTel and GAMMA)
-    baggageKey: klados-preview                               # default: klados-preview
+    mode: both                                               # header, subdomain, or both (default: both)
+    baggageKey: klados-preview                               # W3C baggage key (default: klados-preview)
     randomHeaderValue: true                                  # Unguessable random token stored on the CR
-    proxyBaseDomain: preview.example.com                     # Served by klados-proxy; forwards through the baseline Gateway
+    baseDomain: staging.example.com                          # Subdomain HTTPRoutes inject baggage via RequestHeaderModifier
   resources:                                                 # Databases, caches, queues, ...; see resources.md
     - name: db
       class: postgres                                        # A ResourceClass
@@ -51,8 +50,7 @@ spec:
     postReady:                                               # Runs after every workload is up, for example, seed data
       - name: seed
         image: registry.example.com/org/seed:v1
-  idleSleepAfter: 30m                                        # Scale workloads to 0 when idle; woken by klados-proxy
-  ttl: 24h                                                   # Measured from last update, renewal, or proxy activity
+  ttl: 24h                                                   # Measured from last update or renewal
 ```
 
 ### Services that policy refuses
@@ -145,7 +143,7 @@ spec:
         continueOnFailure: true
 ```
 
-The preview is `Ready` only after its `postReady` hooks finish, and a failed one fails the preview. `klados-proxy` already lets requests through while they run.
+The preview is `Ready` only after its `postReady` hooks finish, and a failed one fails the preview.
 
 ---
 
@@ -208,10 +206,10 @@ Creates or updates a `PreviewEnvironment` (waiting for any terminating preview o
 
 **Common flags:**
 
-- `--routing-mode`: Routing mode (`header`, `subdomain`, `both`, or `proxy`).
-- `--baggage` and `--baggage-key`: Match and propagate routing context with the W3C `baggage` header (`klados-preview=<token>`).
-- `--random-header`: Generate a random, unguessable header or baggage token stored on the custom resource.
-- `--proxy-domain`: Wildcard domain served by `klados-proxy` in `proxy` mode.
+- `--routing-mode`: Routing mode (`header`, `subdomain`, or `both`).
+- `--baggage-key`: W3C `baggage` member key matched and injected on preview routes (default `klados-preview`).
+- `--random-header`: Generate a random, unguessable W3C `baggage` token stored on the custom resource.
+- `--base-domain`: Base domain for subdomain `HTTPRoute`s (which also inject `baggage` via `RequestHeaderModifier`).
 - `--unified-subdomain` and `--subdomain-prefix`: Share one preview origin across services in `subdomain` or `both` mode.
 - `--rewrite-service-urls`: Rewrite plain environment variables pointing at swapped baseline services (mesh-free alternative).
 - `--resource`: Repeatable resource: `<name>=<class>[,<param>=<value>][,env.<VAR>=<output>][,service=<svc>]`, or `<name>=StatefulSet/<name>[,data=snapshot]` for a copy. Without `=<class>`, it refers to a resource of a `ServiceProfile`, for example `--resource db,service=worker`.
@@ -222,7 +220,6 @@ Creates or updates a `PreviewEnvironment` (waiting for any terminating preview o
 - `--on-refused-service`: `fail` (default), or `skip` services that policy refuses.
 - `--pin-baseline`: Keep services on the baseline they were first copied from.
 - `--dry-run`: Print the changes and check the preview without creating it.
-- `--idle-sleep-after`: Idle duration before scaling workloads to `0` replicas (for example, `30m`).
 - `--wait --json`: Wait for the current generation to reach `Ready` and emit machine-readable JSON.
 
 **Dry run:**

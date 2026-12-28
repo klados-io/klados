@@ -158,7 +158,6 @@ spec:
         <ul>
           <li><strong>Network identity:</strong> Klados also clones the headless Service that <code>spec.serviceName</code> names, as <code>&lt;target&gt;-&lt;preview&gt;</code>.</li>
           <li><strong>Volumes:</strong> The clone keeps every entry of <code>volumeClaimTemplates</code>, unless a <code>volumeOverride</code> replaces it. Its pods get new, empty volumes. Klados deletes them with the preview, and not before.</li>
-          <li><strong>Sleep:</strong> With <code>idleSleepAfter</code>, the clone stops when nobody uses the preview, and starts again on the next request through <code>klados-proxy</code> or with <code>klados renew</code>.</li>
         </ul>
       </section>
 

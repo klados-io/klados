@@ -169,7 +169,6 @@ function postgresHandshake(pgURL, timeoutMs = 4000) {
 function forwardPreviewHeaders(req) {
   const out = {};
   if (req.headers['baggage']) out['baggage'] = req.headers['baggage'];
-  if (req.headers['x-preview-id']) out['x-preview-id'] = req.headers['x-preview-id'];
   return out;
 }
 

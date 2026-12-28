@@ -29,7 +29,6 @@ const server = http.createServer(async (req, res) => {
     apiURL: API_URL,
     receivedHeaders: {
       baggage: req.headers['baggage'] || '',
-      previewId: req.headers['x-preview-id'] || '',
       forwardedHost: req.headers['x-forwarded-host'] || '',
     },
     api: apiResult,

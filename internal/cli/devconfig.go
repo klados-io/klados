@@ -18,13 +18,12 @@ import (
 
 // DevConfig is the repo-checked-in klados.yaml configuration for mixed-workload monorepos.
 type DevConfig struct {
-	Namespace      string                         `yaml:"namespace,omitempty"`
-	BaseNamespace  string                         `yaml:"baseNamespace,omitempty"`
-	TTL            string                         `yaml:"ttl,omitempty"`
-	IdleSleepAfter string                         `yaml:"idleSleepAfter,omitempty"`
-	Routing        *DevRoutingConfig              `yaml:"routing,omitempty"`
-	Resources      []previewv1alpha1.ResourceSpec `yaml:"resources,omitempty"`
-	Services       map[string]*DevServiceConfig   `yaml:"services,omitempty"`
+	Namespace     string                         `yaml:"namespace,omitempty"`
+	BaseNamespace string                         `yaml:"baseNamespace,omitempty"`
+	TTL           string                         `yaml:"ttl,omitempty"`
+	Routing       *DevRoutingConfig              `yaml:"routing,omitempty"`
+	Resources     []previewv1alpha1.ResourceSpec `yaml:"resources,omitempty"`
+	Services      map[string]*DevServiceConfig   `yaml:"services,omitempty"`
 
 	// rootDir is the directory containing klados.yaml (used to resolve relative service dirs).
 	rootDir string
@@ -32,10 +31,8 @@ type DevConfig struct {
 
 type DevRoutingConfig struct {
 	Mode               string `yaml:"mode,omitempty"`
-	ProxyDomain        string `yaml:"proxyDomain,omitempty"`
 	BaseDomain         string `yaml:"baseDomain,omitempty"`
 	HTTPRouteRef       string `yaml:"httpRouteRef,omitempty"`
-	Baggage            bool   `yaml:"baggage,omitempty"`
 	BaggageKey         string `yaml:"baggageKey,omitempty"`
 	RandomHeader       *bool  `yaml:"randomHeader,omitempty"`
 	RewriteServiceURLs bool   `yaml:"rewriteServiceUrls,omitempty"`

@@ -120,7 +120,7 @@
       <section id="routing-model" class="docs-section">
         <h2>Three-leg routing model</h2>
         <p>
-          Spawned actor sandboxes execute <strong>out-of-band</strong> (outside the user's inbound HTTP request), so they do not automatically carry <code>baggage</code> or <code>x-preview-id</code> headers. Klados routes each leg explicitly:
+          Spawned actor sandboxes execute <strong>out-of-band</strong> (outside the user's inbound HTTP request), so they do not automatically carry W3C <code>baggage</code> headers. Klados routes each leg explicitly:
         </p>
 
         <div class="table-wrap">
@@ -135,8 +135,8 @@
             <tbody>
               <tr>
                 <td><strong>1. Client → Preview app</strong><br />(North-south)</td>
-                <td><code>routing.mode: proxy</code> + <code>routing.useBaggage: true</code></td>
-                <td><code>klados-proxy</code> serves <code>https://&lt;preview&gt;.&lt;proxyBaseDomain&gt;</code>, injects <code>baggage: klados-preview=&lt;token&gt;</code>, and preserves baseline Gateway JWT/WAF rules.</td>
+                <td><code>routing.mode: both</code> (default) + <code>baseDomain</code></td>
+                <td>Subdomain <code>HTTPRoute</code>s serve <code>https://&lt;preview&gt;.&lt;baseDomain&gt;</code> and inject <code>baggage: klados-preview=&lt;token&gt;</code> via Gateway API <code>RequestHeaderModifier</code>; header routes match <code>baggage</code> directly on the baseline hostname.</td>
               </tr>
               <tr>
                 <td><strong>2. Preview app → Shared Substrate</strong><br />(Outbound)</td>
@@ -167,7 +167,7 @@
           <li>Point the gateway at <code>&lt;release fullname&gt;-substrate-router.&lt;release namespace&gt;.svc:50051</code> (<code>klados-substrate-router.&lt;release namespace&gt;.svc:50051</code> for release <code>klados</code>) in <code>credentialProvider.extraProviders</code>.</li>
           <li>At the same time, configure the shared service to accept <code>spiffe://cluster.local/ns/&lt;release namespace&gt;/sa/&lt;release fullname&gt;-substrate-router</code> as its client instead of the gateway. Preview copies inherit this setting.</li>
           <li>A preview's atespace must be <code>preview-</code> (<code>substrateRouter.atespacePrefix</code>) followed by the preview name. Set <code>substrateRouter.serviceDomainSuffix: svc.cluster.local</code> if backend serving certificates only list the full cluster FQDN.</li>
-          <li>Calls under <code>atespacePrefix</code> fail closed: unknown, deleted, terminating, sleeping, reconciling, or unready previews are refused and never fall back to the shared service.</li>
+          <li>Calls under <code>atespacePrefix</code> fail closed: unknown, deleted, terminating, reconciling, or unready previews are refused and never fall back to the shared service.</li>
         </ul>
       </section>
 
@@ -377,9 +377,7 @@ spec:
 klados up "pr-${PR_NUMBER}" -n staging \
   --swap api \
   --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/actor-runtime@${RUNTIME_DIGEST}" \
-  --routing-mode proxy \
-  --proxy-domain preview.staging.example.com \
-  --baggage \
+  --base-domain staging.example.com \
   --wait --json</pre>
           </div>
 
@@ -388,9 +386,7 @@ klados up "pr-${PR_NUMBER}" -n staging \
 klados up "pr-${PR_NUMBER}" -n staging \
   --swap "api=registry.example.com/org/api:pr-${PR_NUMBER}" \
   --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/actor-runtime@${RUNTIME_DIGEST}" \
-  --routing-mode proxy \
-  --proxy-domain preview.staging.example.com \
-  --baggage \
+  --base-domain staging.example.com \
   --wait --json</pre>
           </div>
         </div>
@@ -408,7 +404,6 @@ klados up "pr-${PR_NUMBER}" -n staging \
           <li><strong>The volume's own attributes:</strong> Some CSI drivers need more than the volume ID. The NFS driver, for example, reads <code>server</code>, <code>share</code>, and <code>subdir</code>. If your <code>setup.yaml</code> sets such attributes, read them from the same PV (<code>.spec.csi.volumeAttributes</code>) and replace all of them. With the new ID but the baseline's attributes, actors can mount the <strong>baseline's</strong> files, and a preview's cleanup can then delete them.</li>
           <li><strong>Services that share the session volume:</strong> If other swapped services mount the same files, set the same <code>pvc.sharedName</code> on each service's <code>ephemeralPVC</code> override. Otherwise each service gets its own empty volume.</li>
           <li><strong>StorageClass binding mode:</strong> If your default <code>StorageClass</code> uses <code>WaitForFirstConsumer</code>, set <code>volumeOverrides[].pvc.storageClassName</code> to an <code>Immediate</code>-binding <code>StorageClass</code> so <code>resolve-volume-id</code> can read the bound PV's <code>volumeHandle</code> before workloads start.</li>
-          <li><strong><code>idleSleepAfter</code> vs. direct callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running actors bypass the proxy and fail if <code>api-&lt;preview&gt;</code> scaled to <code>0</code>—set <code>idleSleepAfter</code> above max session duration or omit it.</li>
           <li><strong>Cleanup when a service is removed:</strong> Klados records the delete Job of the atespace in <code>status.resources</code>, so it still runs after <code>api</code>, its profile, or the class is gone.</li>
         </ul>
       </section>

@@ -203,7 +203,7 @@
         hops.push('auth (shared)');
         hops.push('pg:prev_pr_42');
         traceOut.innerHTML =
-          '<span class="trace-pill trace-pill-coral">x-preview-id: pr-42</span>' +
+          '<span class="trace-pill trace-pill-coral">baggage: klados-preview=pr-42</span>' +
           `<span>${hops.join(' → ')}</span>`;
       }
     }
@@ -338,7 +338,7 @@
     { title: 'Install klados-operator', page: 'Getting started', href: 'index.html#install', keywords: 'kubectl apply install.yaml helm oci ghcr klados-system crds' },
     { title: 'Install the klados CLI', page: 'Getting started', href: 'index.html#install-cli', keywords: 'install.sh curl macos linux binary --operator' },
     { title: 'Quickstart: first preview', page: 'Getting started', href: 'index.html#quickstart', keywords: 'klados up swap wait json down lifecycle' },
-    { title: 'Proxy, ServiceProfiles, and Policies', page: 'Architecture & routing', href: 'architecture.html#proxy-profiles', keywords: 'klados-proxy serviceprofile kladospolicy kladosclusterpolicy cel validatingadmissionpolicy hooks idleSleepAfter' },
+    { title: 'HTTPRoutes, ServiceProfiles, and Policies', page: 'Architecture & routing', href: 'architecture.html#proxy-profiles', keywords: 'httproute baggage requestheadermodifier serviceprofile kladospolicy kladosclusterpolicy cel validatingadmissionpolicy hooks' },
     { title: 'GAMMA service mesh and W3C baggage', page: 'Architecture & routing', href: 'architecture.html#mesh-requirements', keywords: 'gamma istio cilium linkerd httproute meshRouting baggage rewriteServiceUrls east-west' },
     { title: 'Why databases and caches use env injection', page: 'Architecture & routing', href: 'architecture.html#db-redis-why', keywords: 'database_url redis_url wire protocol tcp connection pool bullmq background worker' },
     { title: 'Safety, background sweeps & RBAC', page: 'Architecture & routing', href: 'architecture.html#safety', keywords: 'cloneable unsafe-to-clone background sweepers cronjob rbac same-namespace' },
@@ -386,7 +386,7 @@
     { title: 'GitHub Actions complete PR workflow', page: 'CI/CD · GitHub Actions', href: 'ci-github.html#workflow', keywords: 'pull_request opened synchronize closed deploy-preview teardown-preview sticky comment' },
     { title: 'GitHub Actions container image & security', page: 'CI/CD · GitHub Actions', href: 'ci-github.html#pr-comment', keywords: 'github-script updateComment environment url concurrency fork pull_request_target' },
     { title: 'GitLab CI integration', page: 'CI/CD · GitLab CI', href: 'ci-gitlab.html', keywords: 'gitlab ci merge_request_event environments on_stop auto_stop_in dotenv' },
-    { title: 'GitLab CI complete MR pipeline', page: 'CI/CD · GitLab CI', href: 'ci-gitlab.html#pipeline', keywords: 'gitlab-ci.yml docker build push deploy_preview stop_preview klados-proxy gateway' },
+    { title: 'GitLab CI complete MR pipeline', page: 'CI/CD · GitLab CI', href: 'ci-gitlab.html#pipeline', keywords: 'gitlab-ci.yml docker build push deploy_preview stop_preview gateway' },
     { title: 'GitLab Dynamic Environments & auto teardown', page: 'CI/CD · GitLab CI', href: 'ci-gitlab.html#environments', keywords: 'dotenv preview_url on_stop auto_stop_in allow_failure git_strategy none' },
     { title: 'Monorepo previews overview', page: 'Monorepo', href: 'monorepo.html', keywords: 'monorepo multi-service swap affected changed apps serviceprofile' },
     { title: 'Monorepo path filtering (GitHub Actions)', page: 'Monorepo', href: 'monorepo.html#path-filter', keywords: 'paths-filter dorny multi-service swap github actions' },
@@ -394,7 +394,7 @@
     { title: 'Nx GitLab CI drop-in template', page: 'Monorepo · Nx', href: 'monorepo-nx.html#gitlab-template', keywords: 'gitlab-ci.preview.yml nx show projects affected app_deployments_map include' },
     { title: 'Nx with GitHub Actions', page: 'Monorepo · Nx', href: 'monorepo-nx.html#github-nx', keywords: 'nx github actions affected fetch-depth swap' },
     { title: 'Runtimes & CRDs overview', page: 'Runtimes & CRDs', href: 'runtimes.html', keywords: 'runtimes crds operators control plane hooks configMapOverrides fqdn baseline image inheritance' },
-    { title: 'Cross-namespace runtime checklist', page: 'Runtimes & CRDs', href: 'runtimes.html#cross-namespace', keywords: 'cross-namespace fqdn svc.cluster.local networkpolicy idleSleepAfter callbacks' },
+    { title: 'Cross-namespace runtime checklist', page: 'Runtimes & CRDs', href: 'runtimes.html#cross-namespace', keywords: 'cross-namespace fqdn svc.cluster.local networkpolicy callbacks' },
     { title: 'Agent Substrate integration', page: 'Runtimes & CRDs · Agent Substrate', href: 'agent-substrate.html', keywords: 'agent substrate actor actortemplate in-cluster routing hooks serviceprofile' },
     { title: 'Agent Substrate three-leg routing model', page: 'Runtimes & CRDs · Agent Substrate', href: 'agent-substrate.html#routing-model', keywords: 'agent substrate routing proxy baggage fqdn callbacks rewriteServiceUrls' },
     { title: 'Actor & ActorTemplate-only PRs (baseline image)', page: 'Runtimes & CRDs · Agent Substrate', href: 'agent-substrate.html#actor-only-prs', keywords: 'actor actortemplate baseline image inheritance swap without image' },

@@ -17,10 +17,6 @@ const (
 	RoutingModeHeader    RoutingMode = "header"
 	RoutingModeSubdomain RoutingMode = "subdomain"
 	RoutingModeBoth      RoutingMode = "both"
-	// RoutingModeProxy routes preview subdomains through klados-proxy (share-ingress pattern),
-	// injecting the preview header/baggage and forwarding through the real staging Gateway so
-	// all external SecurityPolicy/WAF/JWT filters apply without cloning subdomain HTTPRoutes.
-	RoutingModeProxy RoutingMode = "proxy"
 )
 
 // WorkloadKind selects the Kubernetes workload controller type to clone.
@@ -38,7 +34,6 @@ const (
 	PhasePending      PreviewPhase = "Pending"
 	PhaseProvisioning PreviewPhase = "Provisioning"
 	PhaseReady        PreviewPhase = "Ready"
-	PhaseSleeping     PreviewPhase = "Sleeping"
 	PhaseFailed       PreviewPhase = "Failed"
 	PhaseTerminating  PreviewPhase = "Terminating"
 )
@@ -56,34 +51,26 @@ const (
 )
 
 // RoutingSpec configures Gateway API HTTPRoute generation for the preview.
+// Header and GAMMA mesh routing always use the standard W3C "baggage" header
+// (e.g. "baggage: klados-preview=<token>") for automatic OpenTelemetry propagation.
 type RoutingSpec struct {
-	// Mode controls whether routing uses HTTP headers, subdomains, or both.
+	// Mode controls whether routing uses W3C baggage headers, subdomains, or both.
 	// Defaults to "both".
 	// +optional
 	Mode RoutingMode `json:"mode,omitempty"`
 
-	// HeaderName is the HTTP header matched for header-based routing.
-	// Defaults to "x-preview-id".
-	// +optional
-	HeaderName string `json:"headerName,omitempty"`
-
-	// HeaderValue is the header value matched for header-based routing.
-	// Defaults to metadata.name (unless RandomHeaderValue is true).
+	// HeaderValue is the W3C baggage member value matched and injected for preview routing
+	// (e.g. "baggage: <baggageKey>=<headerValue>").
+	// Defaults to a random per-preview token (unless RandomHeaderValue is false, in which case metadata.name).
 	// +optional
 	HeaderValue string `json:"headerValue,omitempty"`
 
-	// UseBaggage matches and propagates the preview routing token via the standard W3C "baggage" header
-	// (e.g. "baggage: klados-preview=<token>") using Gateway API RegularExpression header matching,
-	// enabling automatic propagation with OpenTelemetry SDKs.
-	// +optional
-	UseBaggage bool `json:"useBaggage,omitempty"`
-
-	// BaggageKey is the W3C baggage member key used when UseBaggage is true.
+	// BaggageKey is the W3C baggage member key used for preview routing.
 	// Defaults to "klados-preview".
 	// +optional
 	BaggageKey string `json:"baggageKey,omitempty"`
 
-	// RandomHeaderValue generates a cryptographically random token for the routing header value
+	// RandomHeaderValue generates a cryptographically random token for the routing baggage value
 	// instead of using the guessable preview name (persisted across reconciles).
 	// Defaults to true when HeaderValue is omitted (S3).
 	// +optional
@@ -98,12 +85,6 @@ type RoutingSpec struct {
 	// BaseDomain is the base domain used for subdomain routing (e.g. staging.example.com).
 	// +optional
 	BaseDomain string `json:"baseDomain,omitempty"`
-
-	// ProxyBaseDomain is the wildcard base domain served by klados-proxy in "proxy" routing mode
-	// (e.g. preview.staging.example.com -> https://<preview>.preview.staging.example.com).
-	// Defaults to BaseDomain when omitted in proxy mode.
-	// +optional
-	ProxyBaseDomain string `json:"proxyBaseDomain,omitempty"`
 
 	// Scheme overrides the URL scheme ("http" or "https") reported in status.previewUrl.
 	// When omitted, Klados derives it from the parent Gateway listener (defaulting to "https").
@@ -492,11 +473,6 @@ type PreviewEnvironmentSpec struct {
 	// +optional
 	TTL string `json:"ttl,omitempty"`
 
-	// IdleSleepAfter is a Go duration string (e.g. "30m") after which an inactive preview's workloads
-	// are automatically scaled to 0 replicas (woken on demand by klados-proxy or klados renew).
-	// +optional
-	IdleSleepAfter string `json:"idleSleepAfter,omitempty"`
-
 	// EnvOverrides injects additional environment variables into all preview workloads.
 	// +optional
 	EnvOverrides []EnvVarOverride `json:"envOverrides,omitempty"`
@@ -605,7 +581,6 @@ type PreviewEnvironmentStatus struct {
 	Resources               []ResourceStatus         `json:"resources,omitempty"`
 	LastDeployedAt          *metav1.Time             `json:"lastDeployedAt,omitempty"`
 	LastActiveAt            *metav1.Time             `json:"lastActiveAt,omitempty"`
-	Sleeping                bool                     `json:"sleeping,omitempty"`
 	HookOutputKeys          []string                 `json:"hookOutputKeys,omitempty"`
 	CompletedHooks          []string                 `json:"completedHooks,omitempty"`
 	RegisteredTeardownHooks []RegisteredTeardownHook `json:"registeredTeardownHooks,omitempty"`
@@ -644,13 +619,6 @@ func (p *PreviewEnvironment) EffectiveRoutingMode() RoutingMode {
 	return p.Spec.Routing.Mode
 }
 
-func (p *PreviewEnvironment) EffectiveHeaderName() string {
-	if p.Spec.Routing == nil || p.Spec.Routing.HeaderName == "" {
-		return "x-preview-id"
-	}
-	return p.Spec.Routing.HeaderName
-}
-
 func (p *PreviewEnvironment) EffectiveHeaderValue() string {
 	if p.Spec.Routing != nil && p.Spec.Routing.HeaderValue != "" {
 		return p.Spec.Routing.HeaderValue
@@ -679,8 +647,8 @@ func (p *PreviewEnvironment) EffectiveBaggageKey() string {
 	return "klados-preview"
 }
 
-func (p *PreviewEnvironment) EffectiveUseBaggage() bool {
-	return p.Spec.Routing != nil && p.Spec.Routing.UseBaggage
+func (p *PreviewEnvironment) EffectiveBaggageMember() string {
+	return p.EffectiveBaggageKey() + "=" + p.EffectiveHeaderValue()
 }
 
 func (p *PreviewEnvironment) EffectiveTTL() string {

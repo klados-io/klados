@@ -13,7 +13,7 @@ Configure the following in **Settings → CI/CD → Variables** (mark `PREVIEW_K
 | Variable | Required | Description |
 | --- | --- | --- |
 | `PREVIEW_KUBECONFIG` | Yes | Base64-encoded kubeconfig bound to the least-privilege `klados-agent` Role (see [config/rbac/rbac.yaml](../config/rbac/rbac.yaml)). |
-| `PROXY_DOMAIN` / `BASE_DOMAIN` | Yes | Wildcard domain for `klados-proxy` (`preview.example.com`) or Gateway API subdomain routes (`staging.example.com`). |
+| `BASE_DOMAIN` | Yes | Base domain for Gateway API subdomain routes (`staging.example.com`). |
 
 ---
 
@@ -31,7 +31,7 @@ variables:
   PREVIEW_NAME: "mr-${CI_MERGE_REQUEST_IID}"
   PREVIEW_NAMESPACE: "staging"
   TARGET_SERVICE: "api-service"
-  PROXY_DOMAIN: "preview.example.com"
+  BASE_DOMAIN: "staging.example.com"
   PREVIEW_IMAGE: "${CI_REGISTRY_IMAGE}:${PREVIEW_NAME}-${CI_COMMIT_SHORT_SHA}"
 
 build_preview_image:
@@ -67,13 +67,10 @@ deploy_preview:
       OUT=$(klados up "${PREVIEW_NAME}" \
         --namespace "${PREVIEW_NAMESPACE}" \
         --swap "${TARGET_SERVICE}=${PREVIEW_IMAGE}" \
-        --routing-mode proxy \
-        --proxy-domain "${PROXY_DOMAIN}" \
-        --baggage \
+        --base-domain "${BASE_DOMAIN}" \
         --random-header \
         --resource db=postgres \
         --resource cache=redis \
-        --idle-sleep-after 30m \
         --ttl 24h \
         --wait \
         --json)

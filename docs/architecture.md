@@ -8,12 +8,12 @@ Klados creates isolated preview environments inside a shared baseline Kubernetes
 
 ```mermaid
 flowchart TD
-    Client["Client or coding agent (x-preview-id: pr-42)"] --> IngressGW["North-South Gateway (HTTPRoute)"]
-    IngressGW -->|"header or pr-42.example.com"| PrevAPI["Service: api-service-pr-42"]
+    Client["Client or coding agent (baggage: klados-preview=<token>)"] --> IngressGW["North-South Gateway (HTTPRoute)"]
+    IngressGW -->|"W3C baggage or pr-42.example.com (injects baggage)"| PrevAPI["Service: api-service-pr-42"]
     IngressGW -->|"default"| BaseAPI["Service: api-service"]
 
-    PrevAPI -->|"http://billing-service (with x-preview-id)"| MeshBilling["GAMMA Mesh HTTPRoute (parentRef: Service/billing-service)"]
-    MeshBilling -->|"header x-preview-id: pr-42"| PrevBilling["Service: billing-service-pr-42"]
+    PrevAPI -->|"http://billing-service (propagates baggage)"| MeshBilling["GAMMA Mesh HTTPRoute (parentRef: Service/billing-service)"]
+    MeshBilling -->|"baggage: klados-preview=<token>"| PrevBilling["Service: billing-service-pr-42"]
     MeshBilling -->|"default"| BaseBilling["Service: billing-service"]
 
     PrevAPI --> PrevRedis["Resource cache (cache-pr-42)"]
@@ -47,20 +47,13 @@ To support another tool, add a class. The code of Klados doesn't change.
 
 ---
 
-## Separate preview `HTTPRoute` resources, `klados-proxy`, and filter preservation
+## Separate preview `HTTPRoute` resources, W3C `baggage`, and filter preservation
 
-Klados doesn't modify baseline `HTTPRoute` resources. Instead, it supports two complementary north-south routing patterns:
+Klados doesn't modify baseline `HTTPRoute` resources. Instead, it creates dedicated preview `HTTPRoute` resources (`header`, `subdomain`, or `both`, defaulting to `both`) standardized on the **W3C `baggage` header** (`baggage: klados-preview=<token>`):
 
-- **`routing.mode: proxy` with `klados-proxy` (recommended for JWT, WAF, and `SecurityPolicy` parity and idle scale-to-zero):**
-  - Klados creates only the header-based preview `HTTPRoute` resource (`<route>-hdr-<preview>`) on the baseline Gateway, preserving all baseline `Matches`, `Filters`, and `BackendRef` ports.
-  - `klados-proxy` terminates `https://<preview>.<proxyBaseDomain>`, optionally authenticates callers (`--auth-forward-url` for oauth2-proxy/SSO, `--auth-bearer-token`, or `--auth-basic`) before preview lookup or wake-up, injects the preview's `x-preview-id` or W3C `baggage` token (overwriting any spoofed token while keeping other baggage items), wakes the preview automatically if it's sleeping (`idleSleepAfter`), and forwards requests to the baseline Gateway.
-  - External Gateway `SecurityPolicy` rules (JWT authentication, `X-Tenant-Id` injection, WAF, rate limits, and `/api/v1/internal` deny rules) and single-origin `/api` and `/` routing run identically to the baseline environment—with no browser extensions and no cloned subdomain routes.
-  - **The application needs `Authorization` itself:** Browsers and API clients send one `Authorization` header. If both the proxy and the application need it, set `--auth-cookie` (`proxy.auth.cookie` in the chart) so that the browser logs in to the proxy once and then sends a cookie, or `--auth-header` (`proxy.auth.header`) so that API clients send the proxy's credential in another header. The proxy removes only its own credential, cookie, and header from the request.
-  - **WebSockets and streams:** An open connection keeps the preview awake, and it also extends the TTL. Some Gateways pass a WebSocket upgrade only when the backend `Service` asks for it. For APISIX, set `proxy.service.appProtocol: kubernetes.io/ws`. In your own routes, the proxy's `Service` is `klados-controller-manager-proxy`, or `<fullnameOverride>-proxy` when you set `fullnameOverride`.
-- **Direct `header`, `subdomain`, or `both` `HTTPRoute` resources:**
-  - **Header route (`<route>-hdr-<preview>`):** Copies every baseline rule that routes to a swapped service—preserving all `Matches`, `Filters`, and `BackendRef` ports—and appends the preview header or W3C `baggage` regular expression match.
-  - **Subdomain route (`<route>-sub-<preview>` or `<route>-<svc>-sub-<preview>`):** Copies all baseline rules (including deny rules and unswapped backends) onto the preview hostname. Set `routing.unifiedSubdomain: true` (the default when multiple services share one baseline `HTTPRoute`) so frontend and API services share one origin, and use `routing.extraHttpRouteRefs` to mount additional unswapped baseline `HTTPRoute`s (such as `/api` when only the frontend is swapped) onto the preview subdomain.
-  - **Random tokens by default:** `routing.randomHeaderValue` defaults to `true` (`--random-header=true`), generating an unguessable per-preview routing token stored in `klados.io/header-token` unless you explicitly set `routing.headerValue` or `routing.randomHeaderValue: false`.
+- **Header route (`<route>-hdr-<preview>`):** Copies every baseline rule that routes to a swapped service—preserving all `Matches`, `Filters`, and `BackendRef` ports—and appends a Gateway API `RegularExpression` match on `baggage` (`klados-preview=<token>`).
+- **Subdomain route (`<route>-sub-<preview>` or `<route>-<svc>-sub-<preview>`):** Copies all baseline rules (including deny rules and unswapped backends) onto the preview hostname (`<preview>.<baseDomain>`) and attaches a Gateway API `RequestHeaderModifier` filter setting `baggage: klados-preview=<token>` on every backend-forwarding rule (merging cleanly into any existing `RequestHeaderModifier` filter). Browsers need no extensions, and downstream GAMMA mesh hops automatically receive the preview's W3C `baggage`. Set `routing.unifiedSubdomain: true` (the default when multiple services share one baseline `HTTPRoute`) so frontend and API services share one origin, and use `routing.extraHttpRouteRefs` to mount additional unswapped baseline `HTTPRoute`s (such as `/api` when only the frontend is swapped) onto the preview subdomain.
+- **Random tokens by default:** `routing.randomHeaderValue` defaults to `true` (`--random-header=true`), generating an unguessable per-preview routing token stored in `klados.io/header-token` unless you explicitly set `routing.headerValue` or `routing.randomHeaderValue: false`.
 
 ## Platform-owned `ServiceProfile`, `KladosPolicy`, and stateful hooks
 
@@ -75,13 +68,13 @@ Klados doesn't modify baseline `HTTPRoute` resources. Instead, it supports two c
 Your cluster needs a GAMMA-compliant service mesh only if you enable `meshRouting: true` for east-west (service-to-service) multi-hop preview routing.
 
 > [!IMPORTANT]
-> East-west GAMMA routing requires both a GAMMA-compliant service mesh installed in the cluster and outbound forwarding of the preview routing header (`baggage` or `x-preview-id`) by every application in the request path. Klados supplies neither.
+> East-west GAMMA routing requires both a GAMMA-compliant service mesh installed in the cluster and outbound forwarding of the W3C `baggage` header by every application in the request path. Klados supplies neither.
 >
 > **Mesh-free alternative (`routing.rewriteServiceUrls: true`):** If your cluster doesn't run a GAMMA mesh or your applications don't propagate headers, set `routing.rewriteServiceUrls: true` (or pass `--rewrite-service-urls`). Klados rewrites plain environment variables and `configMapOverrides` values in preview pods that point to swapped baseline services (for example, `http://api:8080` or `api.app.svc`) so they connect directly to the preview `Service` (`api-pr-42`).
 
 | Capability | Requires GAMMA mesh | Handled by |
 | --- | --- | --- |
-| North-south ingress (`httpRouteRef`, header, subdomain, or proxy routing) | No | Any Gateway API controller (Envoy Gateway, Cilium, NGINX Gateway Fabric, Traefik, or Istio Ingress) |
+| North-south ingress (`httpRouteRef`, header or subdomain routing) | No | Any Gateway API controller (Envoy Gateway, Cilium, NGINX Gateway Fabric, Traefik, or Istio Ingress) |
 | Databases, caches, and other resources | No | Klados |
 | Background workers (`worker-service` with no HTTP routing or `Service`) | No | Direct connection to the resources of the preview through environment variables |
 | Direct preview-to-preview calls (`routing.rewriteServiceUrls: true`) | No | Rewritten service URLs in preview pod environment variables |
@@ -126,7 +119,7 @@ For every workload with `meshRouting: true` in a cloneable `ServiceProfile`, Kla
 Mesh routing follows the header of an incoming request. Work that a copy starts by itself, such as a timer or a startup task, has no header and calls the baseline services. Set `routing.rewriteServiceUrls: true` as well, so the copies call each other directly, and the mesh covers the calls that go through services without a copy.
 
 > [!WARNING]
-> Services that forward `baggage` or `x-preview-id` should do so only for hosts inside the cluster. OpenTelemetry's baggage propagator adds the header to every outgoing request, so third parties also receive the preview's token.
+> Services that forward `baggage` should do so only for hosts inside the cluster. OpenTelemetry's baggage propagator adds the header to every outgoing request, so third parties also receive the preview's token.
 
 ---
 
@@ -159,7 +152,7 @@ Klados clones `Deployment` and `StatefulSet` resources (`workloadKind: Deploymen
 
 Klados connects preview workloads to databases and caches with environment variables such as `DATABASE_URL` and `REDIS_URL`, and not with mesh routing, for three reasons:
 
-1. **No HTTP headers in database or Redis wire protocols:** GAMMA `HTTPRoute` resources match HTTP L7 headers (such as `baggage` or `x-preview-id`). The PostgreSQL wire protocol and Redis RESP are raw TCP protocols without HTTP headers, so a mesh proxy can't inspect a SQL query or Redis command to determine its preview.
+1. **No HTTP headers in database or Redis wire protocols:** GAMMA `HTTPRoute` resources match HTTP L7 headers (such as W3C `baggage`). The PostgreSQL wire protocol and Redis RESP are raw TCP protocols without HTTP headers, so a mesh proxy can't inspect a SQL query or Redis command to determine its preview.
 2. **Persistent connection pools and background workers have no request context:** ORMs and Redis clients (`pg`, Prisma, TypeORM, and `ioredis`) maintain long-lived TCP connection pools. Background workers (BullMQ, Redis Streams `XREADGROUP`, and Redis Pub/Sub `SUBSCRIBE`) run pull or subscription loops outside any inbound HTTP request, so no routing header is attached to a queue poll.
 3. **Unchanged baseline services can't safely multiplex databases:** When `api-pr-42` calls an unchanged baseline service (for example, `auth`), that baseline pod serves baseline traffic and all other previews at the same time, so its connection pool stays on the baseline database and Redis instance. If a preview needs an unchanged service to read and write the preview database and Redis, include it in `spec.services` with its baseline image and `meshRouting: true`.
 

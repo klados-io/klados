@@ -165,9 +165,13 @@ func TestRouting_PreservesFiltersPathsDenyRulesPortsAndSharedRouteNoCollision(t 
 	gotPreview := &previewv1alpha1.PreviewEnvironment{}
 	_ = c.Get(ctx, req.NamespacedName, gotPreview)
 	expectedHdrVal := gotPreview.EffectiveHeaderValue()
+	expectedBaggage := "klados-preview=" + expectedHdrVal
 	apiRule := hdrRoute.Spec.Rules[0]
-	if *apiRule.Matches[0].Path.Value != "/api" || len(apiRule.Matches[0].Headers) != 1 || apiRule.Matches[0].Headers[0].Value != expectedHdrVal {
-		t.Fatalf("expected /api + x-preview-id=%s match (R2, S3), got %+v", expectedHdrVal, apiRule.Matches)
+	if *apiRule.Matches[0].Path.Value != "/api" || len(apiRule.Matches[0].Headers) != 1 ||
+		apiRule.Matches[0].Headers[0].Name != "baggage" ||
+		*apiRule.Matches[0].Headers[0].Type != gatewayv1.HeaderMatchRegularExpression ||
+		!strings.Contains(apiRule.Matches[0].Headers[0].Value, expectedBaggage) {
+		t.Fatalf("expected /api + baggage regex (%s) match (R2, S3), got %+v", expectedBaggage, apiRule.Matches)
 	}
 	if len(apiRule.Filters) != 1 || apiRule.Filters[0].RequestHeaderModifier.Set[0].Name != "X-Tenant-Id" {
 		t.Fatalf("expected X-Tenant-Id filter preserved (R1), got %+v", apiRule.Filters)
@@ -176,7 +180,8 @@ func TestRouting_PreservesFiltersPathsDenyRulesPortsAndSharedRouteNoCollision(t 
 		t.Fatalf("expected backend core-mr-12:8080 (R9), got %+v", apiRule.BackendRefs[0])
 	}
 
-	// Verify unified subdomain HTTPRoute (R3, R8) preserves ALL 3 rules including /api/v1/internal deny filter (R1)!
+	// Verify unified subdomain HTTPRoute (R3, R8) preserves ALL 3 rules including /api/v1/internal deny filter (R1),
+	// merges baggage RequestHeaderModifier into existing /api RequestHeaderModifier, and adds it to /!
 	subRoute := &gatewayv1.HTTPRoute{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "staging-ingress-sub-mr-12"}, subRoute); err != nil {
 		t.Fatalf("get unified subdomain route: %v", err)
@@ -187,8 +192,18 @@ func TestRouting_PreservesFiltersPathsDenyRulesPortsAndSharedRouteNoCollision(t 
 	if len(subRoute.Spec.Rules) != 3 {
 		t.Fatalf("expected all 3 baseline rules (including /api/v1/internal deny rule) on subdomain route (R1), got %d", len(subRoute.Spec.Rules))
 	}
-	if *subRoute.Spec.Rules[0].Matches[0].Path.Value != "/api/v1/internal" || len(subRoute.Spec.Rules[0].Filters) != 1 {
-		t.Fatalf("expected /api/v1/internal deny rule preserved on subdomain route (R1)")
+	if *subRoute.Spec.Rules[0].Matches[0].Path.Value != "/api/v1/internal" || len(subRoute.Spec.Rules[0].Filters) != 1 || subRoute.Spec.Rules[0].Filters[0].Type != gatewayv1.HTTPRouteFilterRequestRedirect {
+		t.Fatalf("expected /api/v1/internal deny rule preserved untouched on subdomain route (R1), got %+v", subRoute.Spec.Rules[0].Filters)
+	}
+	if len(subRoute.Spec.Rules[1].Filters) != 1 || len(subRoute.Spec.Rules[1].Filters[0].RequestHeaderModifier.Set) != 2 ||
+		subRoute.Spec.Rules[1].Filters[0].RequestHeaderModifier.Set[0].Name != "X-Tenant-Id" ||
+		subRoute.Spec.Rules[1].Filters[0].RequestHeaderModifier.Set[1].Name != "baggage" ||
+		subRoute.Spec.Rules[1].Filters[0].RequestHeaderModifier.Set[1].Value != expectedBaggage {
+		t.Fatalf("expected /api subdomain rule to merge baggage into existing RequestHeaderModifier, got %+v", subRoute.Spec.Rules[1].Filters)
+	}
+	if len(subRoute.Spec.Rules[2].Filters) != 1 || subRoute.Spec.Rules[2].Filters[0].Type != gatewayv1.HTTPRouteFilterRequestHeaderModifier ||
+		subRoute.Spec.Rules[2].Filters[0].RequestHeaderModifier.Set[0].Value != expectedBaggage {
+		t.Fatalf("expected / subdomain rule to inject baggage via RequestHeaderModifier, got %+v", subRoute.Spec.Rules[2].Filters)
 	}
 	if string(subRoute.Spec.Rules[1].BackendRefs[0].Name) != "core-mr-12" || string(subRoute.Spec.Rules[2].BackendRefs[0].Name) != "web-mr-12" {
 		t.Fatalf("expected both backends rewritten on unified subdomain route")

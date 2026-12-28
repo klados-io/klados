@@ -349,25 +349,19 @@ spec:
                   properties:
                     mode:
                       type: string
-                      enum: [header, subdomain, both, proxy]
+                      enum: [header, subdomain, both]
                       default: both
-                    headerName:
-                      type: string
-                      default: x-preview-id
                     headerValue:
                       type: string
-                      description: Defaults to metadata.name (unless randomHeaderValue is true).
-                    useBaggage:
-                      type: boolean
-                      default: false
-                      description: "Match and propagate preview token via W3C baggage header (baggage: klados-preview=<token>)."
+                      description: W3C baggage routing value (defaults to a random token unless randomHeaderValue is false).
                     baggageKey:
                       type: string
                       default: klados-preview
+                      description: "W3C baggage member key matched and injected on preview routes (baggage: <baggageKey>=<value>)."
                     randomHeaderValue:
                       type: boolean
                       default: true
-                      description: Generate a cryptographically random routing header token instead of using the preview name.
+                      description: Generate a cryptographically random routing token instead of using the preview name.
                     extraHttpRouteRefs:
                       type: array
                       items:
@@ -376,9 +370,6 @@ spec:
                     baseDomain:
                       type: string
                       description: e.g. staging.example.com
-                    proxyBaseDomain:
-                      type: string
-                      description: Wildcard domain served by klados-proxy in proxy mode (e.g. preview.staging.example.com).
                     scheme:
                       type: string
                       enum: [http, https]
@@ -483,10 +474,6 @@ spec:
                   default: 24h
                   pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
                   description: Go duration string before automatic deletion.
-                idleSleepAfter:
-                  type: string
-                  pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
-                  description: Scale preview workloads to 0 replicas after this idle duration (woken by klados-proxy).
                 envOverrides:
                   type: array
                   items:
@@ -835,8 +822,6 @@ spec:
                 lastActiveAt:
                   type: string
                   format: date-time
-                sleeping:
-                  type: boolean
                 hookOutputKeys:
                   type: array
                   items:

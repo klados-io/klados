@@ -131,7 +131,7 @@
               <tr>
                 <td><code>spec.routing</code></td>
                 <td><code>RoutingSpec</code></td>
-                <td><code>mode</code> (<code>header</code>, <code>subdomain</code>, <code>both</code>, or <code>proxy</code>), <code>useBaggage</code>, <code>baggageKey</code>, <code>randomHeaderValue</code>, <code>proxyBaseDomain</code>, <code>unifiedSubdomain</code>, <code>rewriteServiceUrls</code>, and <code>httpRouteOverrides[]</code>.</td>
+                <td><code>mode</code> (<code>header</code>, <code>subdomain</code>, or <code>both</code>), <code>baggageKey</code>, <code>headerValue</code>, <code>randomHeaderValue</code>, <code>baseDomain</code>, <code>unifiedSubdomain</code>, <code>rewriteServiceUrls</code>, and <code>httpRouteOverrides[]</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.resources[]</code></td>
@@ -164,9 +164,9 @@
                 <td><code>maxRestarts</code> and <code>imagePullTimeout</code>: when to fail a preview whose pods can't start. A pod that waits for a node doesn't fail it.</td>
               </tr>
               <tr>
-                <td><code>spec.ttl</code> and <code>spec.idleSleepAfter</code></td>
-                <td><code>string</code> (<code>ttl</code> defaults to <code>24h</code>)</td>
-                <td><code>ttl</code> extends automatically on updates, renewals, or proxy activity; <code>idleSleepAfter</code> scales idle workloads to <code>0</code> replicas until <code>klados-proxy</code> wakes them.</td>
+                <td><code>spec.ttl</code></td>
+                <td><code>string</code> (defaults to <code>24h</code>)</td>
+                <td>Preview expiration duration; extends automatically on updates or <code>klados renew</code>.</td>
               </tr>
             </tbody>
           </table>
@@ -190,10 +190,9 @@ spec:
     - targetService: background-worker
       image: registry.example.com/org/worker:pr-42-a1b2c3d
   routing:
-    mode: proxy
-    useBaggage: true
+    mode: both
     randomHeaderValue: true
-    proxyBaseDomain: preview.example.com
+    baseDomain: staging.example.com
   resources:
     - name: db
       class: postgres
@@ -204,7 +203,6 @@ spec:
       from: {kind: StatefulSet, name: ledger}
       data: snapshot
       env: {LEDGER_ADDRESS: address}
-  idleSleepAfter: 30m
   ttl: 24h</pre>
         </div>
       </section>
@@ -333,19 +331,19 @@ spec:
             <tbody>
               <tr>
                 <td><code>--routing-mode</code></td>
-                <td>Routing mode: <code>header</code>, <code>subdomain</code>, <code>both</code>, or <code>proxy</code>.</td>
+                <td>Routing mode: <code>header</code>, <code>subdomain</code>, or <code>both</code>.</td>
               </tr>
               <tr>
-                <td><code>--baggage</code>, <code>--baggage-key</code></td>
-                <td>Match and propagate routing context with W3C <code>baggage</code> (default key: <code>klados-preview</code>).</td>
+                <td><code>--baggage-key</code></td>
+                <td>W3C <code>baggage</code> member key matched and injected on preview routes (default: <code>klados-preview</code>).</td>
               </tr>
               <tr>
                 <td><code>--random-header</code></td>
-                <td>Generate an unguessable random header/baggage token stored on the custom resource.</td>
+                <td>Generate an unguessable random W3C <code>baggage</code> token stored on the custom resource.</td>
               </tr>
               <tr>
-                <td><code>--proxy-domain</code>, <code>--base-domain</code></td>
-                <td>Wildcard domain served by <code>klados-proxy</code> (<code>proxy</code> mode) or Gateway API subdomain routes.</td>
+                <td><code>--base-domain</code></td>
+                <td>Base domain for Gateway API subdomain routes (which also inject <code>baggage</code> via <code>RequestHeaderModifier</code>).</td>
               </tr>
               <tr>
                 <td><code>--rewrite-service-urls</code></td>
@@ -376,8 +374,8 @@ spec:
                 <td>Print the changes and check the preview against the schema, admission policies, profiles, policies, the quota, and its baselines, without creating it. It can't see limits set with operator flags, and it needs read access to profiles, policies, and workloads.</td>
               </tr>
               <tr>
-                <td><code>--ttl</code>, <code>--idle-sleep-after</code></td>
-                <td>Preview expiry duration (default <code>24h</code>) and idle scale-to-zero threshold (e.g. <code>30m</code>).</td>
+                <td><code>--ttl</code></td>
+                <td>Preview expiry duration (default <code>24h</code>).</td>
               </tr>
               <tr>
                 <td><code>--wait</code>, <code>--json</code></td>
@@ -393,14 +391,13 @@ spec:
             <span>klados up, status, renew, list, logs, and down</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre># Deploy with klados-proxy, W3C baggage, PostgreSQL, Redis, and idle sleep
+          <pre># Deploy with W3C baggage, unified subdomain routing, PostgreSQL, and Redis
 klados up pr-42 -n app \
   --swap api-service=registry.example.com/org/api-service:pr-42 \
   --swap web-app=registry.example.com/org/web-app:pr-42 \
-  --routing-mode proxy --proxy-domain preview.example.com \
-  --baggage --random-header \
+  --base-domain staging.example.com --unified-subdomain --random-header \
   --resource db=postgres --resource cache=redis \
-  --idle-sleep-after 30m --wait --json
+  --wait --json
 
 # Deploy with GAMMA east-west mesh routing
 klados up pr-42 -n app \

@@ -108,7 +108,7 @@
       <section id="overview" class="docs-section">
         <h2>How Klados works</h2>
         <p>
-          Klados is an open-source Kubernetes operator (<code>klados.io/v1alpha1</code>), share-ingress reverse proxy (<code>klados-proxy</code>), and CLI (<code>klados</code>) that creates isolated preview environments inside a shared baseline cluster.
+          Klados is an open-source Kubernetes operator (<code>klados.io/v1alpha1</code>) and CLI (<code>klados</code>) that creates isolated preview environments inside a shared baseline cluster.
           Instead of duplicating an entire namespace for every pull request, Klados clones only the changed <code>Deployment</code>, <code>StatefulSet</code>, and <code>Service</code> resources, gives them <a href="stateful-services.html">resources</a> of their own, such as a database and a cache, and routes preview traffic with standard Gateway API <code>HTTPRoute</code> resources.
         </p>
         <ul>
@@ -150,7 +150,7 @@ kubectl apply -f https://klados.io/classes.yaml   # postgres, redis, and other c
         </div>
 
         <p>
-          Use the Helm chart when you want to enable <code>klados-proxy</code>, configure policy flags (such as <code>--allowed-image-registries</code> or <code>--watch-namespace</code>), or install the CEL <code>ValidatingAdmissionPolicy</code>. The chart installs the <a href="stateful-services.html#classes-that-klados-ships">resource classes</a> too, unless you set <code>resourceClasses.install=false</code>.
+          Use the Helm chart when you want to configure policy flags (such as <code>--allowed-image-registries</code> or <code>--watch-namespace</code>), or install the CEL <code>ValidatingAdmissionPolicy</code>. The chart installs the <a href="stateful-services.html#classes-that-klados-ships">resource classes</a> too, unless you set <code>resourceClasses.install=false</code>.
         </p>
         <p>
           <code>helm upgrade</code> doesn't update CRDs. Before you upgrade the chart, run <code>helm show crds oci://ghcr.io/klados-io/charts/klados | kubectl apply --server-side -f -</code>.
@@ -205,10 +205,9 @@ kubectl apply -f https://klados.io/classes.yaml   # postgres, redis, and other c
 klados up pr-42 -n staging \
   --swap api-service=ghcr.io/org/api-service:pr-42 \
   --swap web-app=ghcr.io/org/web-app:pr-42 \
-  --routing-mode proxy --proxy-domain preview.example.com \
-  --baggage --random-header \
+  --base-domain staging.example.com --unified-subdomain --random-header \
   --resource db=postgres --resource cache=redis \
-  --idle-sleep-after 30m --wait
+  --wait
 
 # Inspect status, stream logs, or extend TTL
 klados status pr-42 -n staging
@@ -232,7 +231,7 @@ klados down pr-42 -n staging --wait</pre>
           <a class="doc-card" href="architecture.html">
             <span class="doc-card-kicker">Core concepts</span>
             <span class="doc-card-title">Architecture &amp; routing</span>
-            <span class="doc-card-desc">Learn how <code>klados-proxy</code>, <code>ServiceProfile</code>, <code>KladosPolicy</code>, and GAMMA mesh routing work.</span>
+            <span class="doc-card-desc">Learn how Gateway API <code>HTTPRoute</code>s, W3C <code>baggage</code>, <code>ServiceProfile</code>, <code>KladosPolicy</code>, and GAMMA mesh routing work.</span>
           </a>
           <a class="doc-card" href="helm-and-manifests.html">
             <span class="doc-card-kicker">Core concepts</span>

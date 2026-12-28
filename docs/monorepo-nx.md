@@ -81,11 +81,9 @@ How the template works:
     klados up "pr-${{ github.event.pull_request.number }}" \
       --namespace "${PREVIEW_NAMESPACE}" \
       ${{ steps.nx.outputs.swaps }} \
-      --routing-mode proxy \
-      --proxy-domain "${PROXY_DOMAIN}" \
-      --baggage --random-header \
+      --base-domain "${BASE_DOMAIN}" \
+      --unified-subdomain --random-header \
       --resource db=postgres --resource cache=redis \
-      --idle-sleep-after 30m \
       --wait --json
 ```
 

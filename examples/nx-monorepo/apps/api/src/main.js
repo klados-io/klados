@@ -42,7 +42,6 @@ const server = http.createServer(async (req, res) => {
     billing,
     receivedHeaders: {
       baggage: req.headers['baggage'] || '',
-      previewId: req.headers['x-preview-id'] || '',
     },
   };
 

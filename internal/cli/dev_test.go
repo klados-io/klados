@@ -27,9 +27,9 @@ func TestLoadDevConfigAndPlanGeneration(t *testing.T) {
 	cfgYAML := `
 namespace: staging
 routing:
-  mode: proxy
-  proxyDomain: preview.example.com
-  baggage: true
+  mode: both
+  baseDomain: preview.example.com
+  baggageKey: klados-preview
 resources:
   - name: bus
     from: {kind: StatefulSet, name: kafka}
@@ -124,7 +124,7 @@ services:
 		devCfg: cfg,
 		plans:  plans,
 	})
-	if spec.Routing == nil || spec.Routing.Mode != previewv1alpha1.RoutingModeProxy || !spec.Routing.UseBaggage {
+	if spec.Routing == nil || spec.Routing.Mode != previewv1alpha1.RoutingModeBoth || spec.Routing.BaseDomain != "preview.example.com" || spec.Routing.BaggageKey != "klados-preview" {
 		t.Fatalf("unexpected routing spec: %+v", spec.Routing)
 	}
 	// Without web, which is not part of this session.

@@ -2,7 +2,7 @@
 
 `klados dev` gives you sub-second local hot reload against a real, isolated Klados preview environment—**no Docker builds, no registry pushes, no privileged pods, no `LD_PRELOAD` or macOS SIP patching, and no `sudo` VPN daemons**.
 
-It is designed for **mixed-workload monorepos** (Node/TypeScript frontends and APIs, Go/Python/Rust services, background workers, and Linux-only services) sharing one isolated preview database, the other [resources](resources.md) of the preview, and one shareable preview URL (`https://<preview>.<proxyBaseDomain>`).
+It is designed for **mixed-workload monorepos** (Node/TypeScript frontends and APIs, Go/Python/Rust services, background workers, and Linux-only services) sharing one isolated preview database, the other [resources](resources.md) of the preview, and one shareable preview URL (`https://<preview>.<baseDomain>`).
 
 ---
 
@@ -17,8 +17,8 @@ Klados supports two unified local development modes inside any `PreviewEnvironme
 
 ```mermaid
 flowchart LR
-    Browser["Browser / Curl<br/>https://alice.preview.example.com"] --> Proxy["klados-proxy + Gateway<br/>(W3C baggage / WebSocket HMR / SSE)"]
-    Proxy --> PrevSvc["Preview Service<br/>api-alice:8080"]
+    Browser["Browser / Curl<br/>https://alice.staging.example.com"] --> GW["Gateway API HTTPRoute<br/>(W3C baggage / WebSocket HMR / SSE)"]
+    GW --> PrevSvc["Preview Service<br/>api-alice:8080"]
     PrevSvc --> TunnelPod["klados-tunnel Pod<br/>(non-root stub, full preview env & NetworkPolicy)"]
 
     TunnelPod <-->|"yamux over K8s API port-forward<br/>(127.0.0.1:49152 + 256-bit token)"| CLI["klados dev (laptop)"]
@@ -38,9 +38,8 @@ Check a `klados.yaml` into your monorepo root. `klados dev` automatically discov
 ```yaml
 namespace: staging
 routing:
-  mode: proxy
-  proxyDomain: preview.example.com
-  baggage: true
+  mode: both
+  baseDomain: staging.example.com
 resources:
   - name: db
     class: postgres
@@ -157,7 +156,7 @@ In `tunnel` mode, `klados dev` pulls the **exact resolved environment** from the
 3. **Materializes mounted ConfigMap/file volumes** into a private `0700` temporary directory (cleaned up on exit) and rewrites env vars pointing to those container paths (skip with `--no-mount-files`).
 4. **Starts a local cluster-aware HTTP `CONNECT` + SOCKS5 proxy** (exposed as `KLADOS_PROXY_ADDR`, and optionally injected into `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` with `--proxy-env`) that routes `*.svc` hosts through the preview pod and public hosts directly.
 5. **Buffers hot-reload restarts (`--reload-grace 3s`)** so requests arriving during a 200ms `tsx watch` / `air` restart wait briefly instead of flashing `502`/`503`.
-6. **Auto-reconnects & keeps `idleSleepAfter` awake:** If your laptop sleeps or Wi-Fi drops, `klados dev` transparently reconnects `portforward` + `yamux` while keeping all local `127.0.0.1:<port>` listeners bound on the same ports, and updates `klados.io/last-active-at` periodically so active dev sessions are never scaled to zero.
+6. **Auto-reconnects seamlessly:** If your laptop sleeps or Wi-Fi drops, `klados dev` transparently reconnects `portforward` + `yamux` while keeping all local `127.0.0.1:<port>` listeners bound on the same ports.
 
 ---
 

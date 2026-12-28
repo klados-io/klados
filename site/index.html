@@ -454,7 +454,7 @@
           <!-- Live Trace + Savings Telemetry -->
           <div class="sim-footer">
             <div class="sim-trace" id="sim-trace-output">
-              <span class="trace-pill trace-pill-coral">x-preview-id: pr-42</span>
+              <span class="trace-pill trace-pill-coral">baggage: klados-preview=pr-42</span>
               <span>api-pr-42 → billing-pr-42 → auth (shared) → prev_pr_42</span>
             </div>
             <div class="sim-metrics">
@@ -589,7 +589,7 @@
 Preview:   <span class="tok-cmd">app/pr-42</span>
 Phase:     <span class="tok-key">Ready</span>
 URL:       <span class="tok-str">https://pr-42.preview.example.com</span>
-Header:    <span class="tok-flag">x-preview-id: pr-42</span>
+Header:    <span class="tok-flag">baggage: klados-preview=pr-42</span>
 Resources:
   - <span class="tok-key">db</span> <span class="tok-dim">(postgres) ready=true</span>
   - <span class="tok-key">cache</span> <span class="tok-dim">(redis) ready=true</span>
@@ -607,7 +607,7 @@ Expires:   <span class="tok-dim">2026-12-26T14:00:00Z</span></pre>
   <span class="tok-key">"namespace"</span>: <span class="tok-str">"app"</span>,
   <span class="tok-key">"phase"</span>: <span class="tok-str">"Ready"</span>,
   <span class="tok-key">"previewUrl"</span>: <span class="tok-str">"https://pr-42.preview.example.com"</span>,
-  <span class="tok-key">"routingHeader"</span>: <span class="tok-str">"x-preview-id: pr-42"</span>,
+  <span class="tok-key">"routingHeader"</span>: <span class="tok-str">"baggage: klados-preview=pr-42"</span>,
   <span class="tok-key">"resources"</span>: [{<span class="tok-key">"name"</span>: <span class="tok-str">"db"</span>, <span class="tok-key">"type"</span>: <span class="tok-str">"postgres"</span>, <span class="tok-key">"ready"</span>: true}],
   <span class="tok-key">"expiresAt"</span>: <span class="tok-str">"2026-12-26T14:00:00Z"</span>
 }</pre>

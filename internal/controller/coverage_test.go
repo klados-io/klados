@@ -105,19 +105,13 @@ func TestPolicy_ProfileAndTTL_EdgeBranches(t *testing.T) {
 	ctx := context.Background()
 	scheme := buildTestScheme(t)
 
-	// TTL & IdleSleep error cases
+	// TTL error cases
 	now := time.Now().UTC()
 	if _, _, _, err := EvaluateTTL(&previewv1alpha1.PreviewEnvironment{Spec: previewv1alpha1.PreviewEnvironmentSpec{TTL: "bad"}}, now); err == nil {
 		t.Fatal("expected invalid TTL error")
 	}
 	if _, _, _, err := EvaluateTTL(&previewv1alpha1.PreviewEnvironment{Spec: previewv1alpha1.PreviewEnvironmentSpec{TTL: "-1h"}}, now); err == nil {
 		t.Fatal("expected negative TTL error")
-	}
-	if _, _, err := EvaluateIdleSleep(&previewv1alpha1.PreviewEnvironment{Spec: previewv1alpha1.PreviewEnvironmentSpec{IdleSleepAfter: "bad"}}, now); err == nil {
-		t.Fatal("expected invalid IdleSleepAfter error")
-	}
-	if _, _, err := EvaluateIdleSleep(&previewv1alpha1.PreviewEnvironment{Spec: previewv1alpha1.PreviewEnvironmentSpec{IdleSleepAfter: "-5m"}}, now); err == nil {
-		t.Fatal("expected negative IdleSleepAfter error")
 	}
 
 	// Policy helpers: ParseCSVList, isServiceAllowed, Validate wrapper, ClusterPolicy
@@ -182,12 +176,6 @@ func TestRouting_HelpersSchemeTruncationAndCleanup(t *testing.T) {
 	if got := safeRouteName(strings.Repeat("route", 60)); len(got) > 253 {
 		t.Fatalf("safeRouteName len=%d > 253", len(got))
 	}
-	if effectiveProxyBaseDomain(&previewv1alpha1.PreviewEnvironment{}) != "" {
-		t.Fatal("expected empty proxy base domain")
-	}
-	if effectiveProxyBaseDomain(&previewv1alpha1.PreviewEnvironment{Spec: previewv1alpha1.PreviewEnvironmentSpec{Routing: &previewv1alpha1.RoutingSpec{BaseDomain: "b.local"}}}) != "b.local" {
-		t.Fatal("expected fallback to BaseDomain")
-	}
 
 	// deriveScheme: explicit scheme, Gateway HTTP, Gateway HTTPS, SectionName filter
 	httpSec := gatewayv1.SectionName("web-http")
@@ -231,9 +219,9 @@ func TestRouting_HelpersSchemeTruncationAndCleanup(t *testing.T) {
 	}
 
 	// upsertHeaderMatch replaces existing header match instead of duplicating
-	exact := gatewayv1.HeaderMatchExact
-	existing := []gatewayv1.HTTPHeaderMatch{{Type: &exact, Name: "x-preview-id", Value: "old"}}
-	updated := upsertHeaderMatch(existing, gatewayv1.HTTPHeaderMatch{Type: &exact, Name: "x-preview-id", Value: "new"})
+	regex := gatewayv1.HeaderMatchRegularExpression
+	existing := []gatewayv1.HTTPHeaderMatch{{Type: &regex, Name: "baggage", Value: "old"}}
+	updated := upsertHeaderMatch(existing, gatewayv1.HTTPHeaderMatch{Type: &regex, Name: "baggage", Value: "new"})
 	if len(updated) != 1 || updated[0].Value != "new" {
 		t.Fatalf("upsertHeaderMatch did not replace: %+v", updated)
 	}
