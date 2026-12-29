@@ -566,7 +566,7 @@ spec:
                       type: array
                       items:
                         type: string
-                      description: Additional baseline HTTPRoutes to mount on the preview subdomain hostname (routing unswapped backends to staging).
+                      description: Additional baseline HTTPRoutes to mount on the preview subdomain hostname. Routes that share a Gateway and a hostname with the routes of the swapped services are mounted without being listed here.
                     baseDomain:
                       type: string
                       description: e.g. staging.example.com

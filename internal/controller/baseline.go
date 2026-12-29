@@ -147,6 +147,23 @@ func (r *PreviewEnvironmentReconciler) unknownRouteFields(ctx context.Context, p
 	if preview.Spec.Routing != nil {
 		refs = append(refs, preview.Spec.Routing.ExtraHTTPRouteRefs...)
 	}
+	if servesSubdomain(preview) {
+		all := &gatewayv1.HTTPRouteList{}
+		if err := r.List(ctx, all, client.InNamespace(preview.Spec.BaseNamespace)); err != nil && !meta.IsNoMatchError(err) {
+			return nil, fmt.Errorf("list baseline HTTPRoutes: %w", err)
+		}
+		var baselines []gatewayv1.HTTPRoute
+		for _, route := range all.Items {
+			if slices.ContainsFunc(services, func(svc previewv1alpha1.ServiceOverride) bool {
+				return effectiveHTTPRouteRef(preview, svc) == route.Name
+			}) {
+				baselines = append(baselines, route)
+			}
+		}
+		for _, sibling := range siblingRoutes(all.Items, preview.Spec.BaseNamespace, baselines) {
+			refs = append(refs, sibling.Name)
+		}
+	}
 	slices.Sort(refs)
 	var out []string
 	for _, ref := range slices.Compact(refs) {

@@ -77,8 +77,8 @@ type RoutingSpec struct {
 	RandomHeaderValue *bool `json:"randomHeaderValue,omitempty"`
 
 	// ExtraHTTPRouteRefs lists additional baseline HTTPRoutes whose rules should also be mounted
-	// on the preview subdomain hostname (routing unswapped backends to staging so e.g. /api works
-	// on a web-only preview subdomain) (R8).
+	// on the preview subdomain hostname (R8). Routes that share a Gateway and a hostname with the routes
+	// of the swapped services are mounted without being listed here.
 	// +optional
 	ExtraHTTPRouteRefs []string `json:"extraHttpRouteRefs,omitempty"`
 

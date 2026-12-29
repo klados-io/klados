@@ -1152,7 +1152,8 @@ func (r *PreviewEnvironmentReconciler) mapBaselineRouteToPreviews(ctx context.Co
 		if p.Spec.BaseNamespace != obj.GetNamespace() {
 			continue
 		}
-		matched := false
+		// A preview hostname also serves the siblings of its routes, and a new or changed route can become one.
+		matched := servesSubdomain(p)
 		for _, svc := range p.EffectiveServices() {
 			if effectiveHTTPRouteRef(p, svc) == obj.GetName() {
 				matched = true

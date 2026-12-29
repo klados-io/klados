@@ -114,6 +114,10 @@
             Klados never mutates baseline <code>HTTPRoute</code>s. Header routes match <code>baggage: klados-preview=&lt;token&gt;</code> (using a random unguessable token by default), and subdomain routes (<code>&lt;preview&gt;.&lt;baseDomain&gt;</code>) preserve all baseline paths, filters, and deny rules while attaching a Gateway API <code>RequestHeaderModifier</code> filter setting <code>baggage: klados-preview=&lt;token&gt;</code> so downstream GAMMA hops route cleanly from any browser.
           </li>
           <li>
+            <strong>Sibling routes:</strong>
+            The preview hostname also gets a copy of every other baseline <code>HTTPRoute</code> in the same namespace that has the same Gateway and a hostname in common with a copied route, so an unswapped <code>/api</code>, or a deny rule in a route of its own, works there without extra settings. A route with a wider hostname, such as <code>*.example.com</code>, isn't copied. To add a route of another hostname or Gateway, list it in <code>routing.extraHttpRouteRefs</code>.
+          </li>
+          <li>
             <strong>Applications that need <code>Authorization</code> themselves:</strong>
             Set <code>--auth-cookie</code> (<code>proxy.auth.cookie</code> in the chart) so that the browser logs in to the proxy once and then sends a cookie, or <code>--auth-header</code> (<code>proxy.auth.header</code>) so that API clients send the proxy's credential in another header. The proxy removes only its own credential, cookie, and header from the request.
           </li>
