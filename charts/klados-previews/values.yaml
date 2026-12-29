@@ -1,0 +1,62 @@
+# Install this chart in the namespace of the services that previews copy. It needs the klados chart in the cluster.
+# Guide: https://klados.io/docs/previews-chart.html
+#
+# The chart writes profiles, policy, and extraObjects to the cluster as they are. Klados placeholders and
+# expressions such as '{{ .Baseline }}' work in them, and Helm expressions don't.
+
+# The services that previews may swap. Each entry is the name of a ServiceProfile and its spec. Example:
+#   api:
+#     workloads:
+#       - targetService: api
+#         httpRouteRef: api-route
+#     resources:
+#       - {name: cache, class: redis}
+# To leave out a profile that another values file sets, set it to null.
+profiles: {}
+
+# The spec of the KladosPolicy of this namespace. By default, previews may only swap the services above, and a pull
+# request can't bring its own resources, hooks, volumes, or references to Secrets. Set it to null for no policy.
+policy:
+  # The images that previews may use, for example ["ghcr.io/myorg/"]. Klados refuses every preview if this is empty
+  # here and in the klados chart. Hooks and params with an image need an entry too.
+  allowedImageRegistries: []
+  requireServiceProfile: true
+  blockCustomResources: true
+  blockCustomHooks: true
+  blockCustomVolumeOverrides: true
+  blockCallerSecretRefs: true
+  maxPreviewsPerNamespace: 10
+  maxTtl: 168h
+
+# One PostgreSQL server for the databases of all previews, for the resource class postgres-branch.
+postgres:
+  enabled: false
+  # Name of the Service: the param "host" of postgres-branch.
+  name: previews-postgres
+  # A Secret that you create, with the keys username and password: the param "adminSecret". The server reads it
+  # only at its first start. Keep the ending "-superuser", because pull requests can't use such Secrets.
+  secret: previews-postgres-superuser
+  image: postgres:18-alpine
+  # User ID of postgres in the image: 70 for Alpine, 999 for Debian.
+  uid: 70
+  # Settings of the server. Set one to null to remove it.
+  parameters:
+    # Copies a database in about a second on XFS, Btrfs, or ZFS. Set it to null for PostgreSQL 17 or older.
+    file_copy_method: clone
+    # All previews share these connections.
+    max_connections: 500
+  storage: 10Gi
+  # Empty uses the default StorageClass.
+  storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 2Gi
+  imagePullSecrets: []
+  nodeSelector: {}
+  tolerations: []
+
+# Other objects that the profiles need, such as a ServiceAccount for hooks or a ResourceClass of your own.
+extraObjects: []

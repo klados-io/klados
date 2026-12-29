@@ -1,0 +1,14 @@
+{{- range $name, $spec := .Values.profiles }}
+{{- if not (kindIs "invalid" $spec) }}
+---
+apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "klados-previews.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml $spec | nindent 2 }}
+{{- end }}
+{{- end }}

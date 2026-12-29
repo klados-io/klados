@@ -172,6 +172,9 @@ jobs:
             --set substrateRouter.enabled=true \
             --set substrateRouter.namespace=staging \
             --set substrateRouter.backendService=secrets >/dev/null
+          helm lint charts/klados-previews
+          helm template previews charts/klados-previews \
+            --set postgres.enabled=true >/dev/null
 
   docker:
     name: Build & push ${{ matrix.name }} image
@@ -320,7 +323,7 @@ jobs:
           KLADOS_IMAGE="ghcr.io/${REPO_LOWER}:${TAG}" \
             ./scripts/generate-install-manifest.sh dist/install.yaml
 
-      - name: Package and publish OCI Helm chart
+      - name: Package and publish OCI Helm charts
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -328,7 +331,7 @@ jobs:
           OWNER_LOWER: ${{ needs.prepare.outputs.owner_lower }}
         run: |
           set -euo pipefail
-          helm package charts/klados \
+          helm package charts/klados charts/klados-previews \
             --version "${VERSION}" \
             --app-version "${TAG}" \
             --destination dist
@@ -336,6 +339,7 @@ jobs:
           if [[ "${DRAFT}" != "true" ]]; then
             echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
             helm push "dist/klados-${VERSION}.tgz" "oci://ghcr.io/${OWNER_LOWER}/charts"
+            helm push "dist/klados-previews-${VERSION}.tgz" "oci://ghcr.io/${OWNER_LOWER}/charts"
           else
             echo "Draft release enabled; skipping OCI Helm chart push."
           fi

@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Set up with Helm — Klados Documentation</title>
+  <meta name="description" content="Set up the ServiceProfiles, the policy, and a PostgreSQL server for the previews of a namespace with the klados-previews Helm chart." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+          <a class="sidebar-link active" href="previews-chart.html">Set up with Helm</a>
+          <a class="sidebar-link" href="comparison.html">Comparison</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+          <a class="sidebar-link" href="helm-and-manifests.html">Helm &amp; manifest diffs</a>
+          <a class="sidebar-link" href="local-dev.html">Local hot-reload (klados dev)</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Resources</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+          <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
+          <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link" href="runtimes.html">Overview</a>
+          <a class="sidebar-link" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Getting started</span>
+        <span aria-hidden="true">/</span>
+        <span>Set up with Helm</span>
+      </nav>
+
+      <h1>Set up previews with Helm</h1>
+      <p class="docs-lead">The <code>klados</code> chart installs the operator, once per cluster. The <code>klados-previews</code> chart installs what a namespace needs so that its services can be previewed, all from one values file:</p>
+<ul>
+<li>a <a href="reference.html#serviceprofile"><code>ServiceProfile</code></a> for each service</li>
+<li>a <a href="reference.html#kladospolicy"><code>KladosPolicy</code></a> with safe defaults</li>
+<li>a PostgreSQL server for the databases of all previews (optional)</li>
+<li>other objects that your profiles need (optional)</li>
+</ul>
+
+      <section id="install" class="docs-section">
+        <h2>Install</h2>
+<ol type="1">
+<li><p>Install the <a href="index.html#install"><code>klados</code> chart</a>.</p></li>
+<li><p>Describe your services in <code>previews.yaml</code>. The names under <code>profiles</code> are the names that you pass to <code>--swap</code>:</p>
+<div class="terminal">
+<div class="terminal-bar">
+<span>YAML</span>
+<button class="copy-btn" type="button">Copy</button>
+</div>
+<pre>profiles:
+  web:
+    workloads:
+      - targetService: web
+        httpRouteRef: web-route
+  api:
+    workloads:                      # one service can have several Deployments
+      - targetService: api
+        httpRouteRef: api-route
+      - targetService: worker
+        envOverrides:
+          - {name: SCHEDULES_ENABLED, value: &quot;false&quot;}
+    resources:
+      - {name: db, class: postgres}
+      - {name: cache, class: redis}
+
+policy:
+  allowedImageRegistries: [ghcr.io/myorg/]</pre>
+</div></li>
+<li><p>Install the chart in the namespace where the services run:</p>
+<div class="terminal">
+<div class="terminal-bar">
+<span>Shell</span>
+<button class="copy-btn" type="button">Copy</button>
+</div>
+<pre>helm upgrade --install previews oci://ghcr.io/klados-io/charts/klados-previews \
+  --namespace staging -f previews.yaml</pre>
+</div></li>
+<li><p>Start a preview, for example <a href="ci.html">from CI</a>:</p>
+<div class="terminal">
+<div class="terminal-bar">
+<span>Shell</span>
+<button class="copy-btn" type="button">Copy</button>
+</div>
+<pre>klados up pr-42 -n staging --swap api=ghcr.io/myorg/api:pr-42 --wait</pre>
+</div></li>
+</ol>
+<p>To add a service later, add a profile and run <code>helm upgrade</code> again. Previews that exist get the change too.</p>
+      </section>
+
+      <section id="values" class="docs-section">
+        <h2>Values</h2>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>profiles</code></td>
+<td><code>{}</code></td>
+<td>Name and <code>spec</code> of each <code>ServiceProfile</code></td>
+</tr>
+<tr>
+<td><code>policy</code></td>
+<td>See below</td>
+<td><code>spec</code> of the <code>KladosPolicy</code>. <code>null</code> for no policy</td>
+</tr>
+<tr>
+<td><code>postgres</code></td>
+<td>Off</td>
+<td><a href="#one-postgresql-server-for-all-previews">The PostgreSQL server</a></td>
+</tr>
+<tr>
+<td><code>extraObjects</code></td>
+<td><code>[]</code></td>
+<td>Complete Kubernetes objects, such as a <code>ServiceAccount</code> for hooks or a <a href="stateful-services.html#write-a-class"><code>ResourceClass</code> of your own</a></td>
+</tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>Klados expressions work as they are.</strong> The chart doesn't run templates in <code>profiles</code>, <code>policy</code>, and <code>extraObjects</code>, so you can write <code>{{.PreviewName}}</code> or <a href="reference.html#edit-baseline-value"><code>{{ .Baseline }}</code></a>. Helm expressions such as <code>{{ .Release.Name }}</code> don't work there.</li>
+<li><strong>Several clusters:</strong> Put the profiles in one file and the differences in a second one, with <code>-f previews.yaml -f staging.yaml</code>. Helm merges maps, but it replaces lists such as <code>workloads</code> completely. To leave out a service, set its profile to <code>null</code>.</li>
+<li><strong>Look for warnings:</strong> Kubernetes ignores a misspelled field in a profile or in the policy. Helm then prints <code>unknown field</code> and continues.</li>
+<li><strong>As a dependency:</strong> You can also add <code>klados-previews</code> to the <code>dependencies</code> of a chart of your own, and set its values under the key <code>klados-previews</code>.</li>
+</ul>
+<h3 id="the-default-policy">The default policy</h3>
+<p>Previews can swap only services with a profile. A pull request can't bring its own resources, hooks, volumes, or references to Secrets. A namespace can have 10 previews, for up to 7 days each.</p>
+<p><code>allowedImageRegistries</code> is empty by default, and Klados then refuses every preview, unless the <code>klados</code> chart sets the list. Add an entry for the images of your hooks, and for images that you set in the <code>params</code> of a resource.</p>
+<p>To loosen a rule, set it to <code>false</code>. For example, <code>--jobs-as-hooks</code> needs <code>blockCustomHooks: false</code>.</p>
+      </section>
+
+      <section id="one-postgresql-server-for-all-previews" class="docs-section">
+        <h2>One PostgreSQL server for all previews</h2>
+<p>By default, a preview with the class <code>postgres</code> runs a server of its own. With the class <a href="postgres.html#a-branch-of-a-template-database-postgres-branch"><code>postgres-branch</code></a>, previews share one server, and each gets a copy of a template database. The chart can run that server:</p>
+<ol type="1">
+<li><p>Create the Secret of the admin user:</p>
+<div class="terminal">
+<div class="terminal-bar">
+<span>Shell</span>
+<button class="copy-btn" type="button">Copy</button>
+</div>
+<pre>kubectl create secret generic previews-postgres-superuser -n staging \
+  --from-literal=username=postgres --from-literal=password=&quot;$(openssl rand -hex 24)&quot;</pre>
+</div></li>
+<li><p>Turn on the server, and use it in your profiles:</p>
+<div class="terminal">
+<div class="terminal-bar">
+<span>YAML</span>
+<button class="copy-btn" type="button">Copy</button>
+</div>
+<pre>postgres:
+  enabled: true
+  storage: 50Gi
+  storageClass: fast-xfs             # optional
+
+profiles:
+  api:
+    resources:
+      - name: db
+        class: postgres-branch
+        params:
+          host: previews-postgres
+          adminSecret: previews-postgres-superuser
+          template: app_template
+          templateMaxAge: 24h        # Klados makes the template from this source
+          sourceHost: main-pg-ro
+          sourceDatabase: app
+          sourceSecret: main-pg-app</pre>
+</div></li>
+</ol>
+<ul>
+<li><p><strong>Speed:</strong> A copy takes about a second if the volume uses XFS with <code>reflink=1</code>, Btrfs, or ZFS. On another file system, PostgreSQL copies every block.</p></li>
+<li><p><strong>PostgreSQL 17 or older:</strong> Set <code>postgres.parameters.file_copy_method</code> to <code>null</code>, because the server doesn't know the setting.</p></li>
+<li><p><strong>Other images:</strong> Set <code>image</code> and <code>uid</code>. For TimescaleDB, also set these parameters, because PostgreSQL can't copy a template that a background worker is connected to:</p>
+<div class="terminal">
+<div class="terminal-bar">
+<span>YAML</span>
+<button class="copy-btn" type="button">Copy</button>
+</div>
+<pre>postgres:
+  parameters:
+    shared_preload_libraries: timescaledb
+    timescaledb.max_background_workers: 0</pre>
+</div></li>
+<li><p><strong>Access:</strong> A <code>NetworkPolicy</code> lets only previews and the Jobs of Klados connect.</p></li>
+<li><p><strong>The data is temporary.</strong> If you uninstall the chart or turn off <code>postgres</code>, the volume with all databases of the previews is deleted. Delete the previews first.</p></li>
+</ul>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="index.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Overview &amp; installation</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="comparison.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">Comparison</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#install">Install</a>
+      <a class="docs-toc-link" href="#values">Values</a>
+      <a class="docs-toc-link" href="#one-postgresql-server-for-all-previews">One PostgreSQL server for all previews</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

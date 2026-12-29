@@ -1,0 +1,11 @@
+{{- with .Values.policy }}
+apiVersion: klados.io/v1alpha1
+kind: KladosPolicy
+metadata:
+  name: {{ $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "klados-previews.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml . | nindent 2 }}
+{{- end }}

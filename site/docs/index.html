@@ -44,6 +44,7 @@
         <div class="sidebar-group">
           <div class="sidebar-title">Getting started</div>
           <a class="sidebar-link active" href="index.html">Overview &amp; installation</a>
+          <a class="sidebar-link" href="previews-chart.html">Set up with Helm</a>
           <a class="sidebar-link" href="comparison.html">Comparison</a>
         </div>
 
@@ -151,6 +152,9 @@ kubectl apply -f https://klados.io/classes.yaml   # postgres, redis, and other c
 
         <p>
           Use the Helm chart when you want to configure policy flags (such as <code>--allowed-image-registries</code> or <code>--watch-namespace</code>), or install the CEL <code>ValidatingAdmissionPolicy</code>. The chart installs the <a href="stateful-services.html#classes-that-klados-ships">resource classes</a> too, unless you set <code>resourceClasses.install=false</code>.
+        </p>
+        <p>
+          To set up the services that previews can swap, use the <a href="previews-chart.html"><code>klados-previews</code> chart</a>.
         </p>
         <p>
           <code>helm upgrade</code> doesn't update CRDs. Before you upgrade the chart, run <code>helm show crds oci://ghcr.io/klados-io/charts/klados | kubectl apply --server-side -f -</code>.
@@ -267,9 +271,9 @@ klados down pr-42 -n staging --wait</pre>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">
-        <a class="doc-pager-link doc-pager-next" href="comparison.html">
+        <a class="doc-pager-link doc-pager-next" href="previews-chart.html">
           <span class="doc-pager-label">Next →</span>
-          <span class="doc-pager-title">Comparison</span>
+          <span class="doc-pager-title">Set up with Helm</span>
         </a>
       </nav>
     </main>

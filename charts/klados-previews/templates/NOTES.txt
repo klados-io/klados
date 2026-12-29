@@ -1,0 +1,12 @@
+Previews in the namespace {{ .Release.Namespace }} can swap: {{ range $name, $spec := .Values.profiles }}{{ if not (kindIs "invalid" $spec) }}{{ $name }} {{ end }}{{ else }}nothing yet. Add services to "profiles".{{ end }}
+
+  klados up pr-42 -n {{ .Release.Namespace }} --swap <service>=<image> --wait
+{{- if .Values.postgres.enabled }}
+{{- if not (lookup "v1" "Secret" .Release.Namespace .Values.postgres.secret) }}
+
+The PostgreSQL server doesn't start until you create the Secret {{ .Values.postgres.secret }}:
+
+  kubectl create secret generic {{ .Values.postgres.secret }} -n {{ .Release.Namespace }} \
+    --from-literal=username=postgres --from-literal=password="$(openssl rand -hex 24)"
+{{- end }}
+{{- end }}
