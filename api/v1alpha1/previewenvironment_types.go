@@ -217,7 +217,8 @@ type SecretOverride struct {
 
 	// Data contains keys to add or override in the per-preview cloned Secret.
 	// Values support placeholders: {{.PreviewName}}, {{.BaseNamespace}}, {{.WorkloadName}},
-	// {{.TargetService}}, {{.HookOutput.<KEY>}} and {{.Resource.<NAME>.<OUTPUT>}}.
+	// {{.TargetService}}, {{.HookOutput.<KEY>}} and {{.Resource.<NAME>.<OUTPUT>}}. In a ServiceProfile they
+	// can also edit the baseline's value: {{ .Baseline | replace "old" "new" }}.
 	Data map[string]string `json:"data"`
 }
 

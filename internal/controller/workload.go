@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -491,7 +493,25 @@ func buildPreviewPodTemplateFull(
 	}
 	sort.Strings(secretEnvNames)
 
-	applyCallerOverride := func(envs []corev1.EnvVar, ov previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+	baselineSpec := &baselineTemplate.Spec
+	if fromManifest {
+		baselineSpec = nil
+	}
+	editor := newEnvEditor(c, preview, svc.TargetService, baselineSpec)
+	var editErr error
+	applyOverride := func(container string, envs []corev1.EnvVar, ov previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+		if editErr != nil {
+			return envs
+		}
+		ov, err := editor.render(ctx, container, ov)
+		if err != nil {
+			editErr = err
+			return envs
+		}
+		return applyEnvOverride(envs, ov)
+	}
+
+	applyCallerOverride := func(container string, envs []corev1.EnvVar, ov previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
 		// Never allow callers to overwrite or remove PREVIEW_ID (breaks $(PREVIEW_ID) isolation).
 		if ov.Name == "PREVIEW_ID" {
 			return envs
@@ -503,7 +523,7 @@ func buildPreviewPodTemplateFull(
 				return envs
 			}
 		}
-		return applyEnvOverride(envs, ov)
+		return applyOverride(container, envs, ov)
 	}
 
 	var hostEnvErr error
@@ -541,21 +561,21 @@ func buildPreviewPodTemplateFull(
 		return envs
 	}
 
-	applyPreviewEnvs := func(envs []corev1.EnvVar, envFrom []corev1.EnvFromSource, extraOverrides []previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+	applyPreviewEnvs := func(container string, envs []corev1.EnvVar, envFrom []corev1.EnvFromSource, extraOverrides []previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
 		envs = applyIsolationEnvs(envs, envFrom)
 		for _, ov := range preview.Spec.EnvOverrides {
-			envs = applyCallerOverride(envs, ov)
+			envs = applyCallerOverride(container, envs, ov)
 		}
 		for _, ov := range svc.EnvOverrides {
-			envs = applyCallerOverride(envs, ov)
+			envs = applyCallerOverride(container, envs, ov)
 		}
 		for _, ov := range extraOverrides {
-			envs = applyCallerOverride(envs, ov)
+			envs = applyCallerOverride(container, envs, ov)
 		}
 		// Locked ServiceProfile env overrides ALWAYS win last so callers cannot bypass them
 		// via services[].containers[].envOverrides (S7).
 		for _, ov := range lockedEnvs {
-			envs = applyEnvOverride(envs, ov)
+			envs = applyOverride(container, envs, ov)
 		}
 		return envs
 	}
@@ -570,16 +590,16 @@ func buildPreviewPodTemplateFull(
 			if co.Image != "" {
 				ctr.Image = co.Image
 			}
-			ctr.Env = applyPreviewEnvs(ctr.Env, ctr.EnvFrom, co.EnvOverrides)
+			ctr.Env = applyPreviewEnvs(ctr.Name, ctr.Env, ctr.EnvFrom, co.EnvOverrides)
 			if co.Resources != nil {
 				ctr.Resources = *co.Resources.DeepCopy()
 			}
 		} else if i == targetIdx {
-			ctr.Env = applyPreviewEnvs(ctr.Env, ctr.EnvFrom, nil)
+			ctr.Env = applyPreviewEnvs(ctr.Name, ctr.Env, ctr.EnvFrom, nil)
 		} else {
 			ctr.Env = applyIsolationEnvs(ctr.Env, ctr.EnvFrom)
 			for _, ov := range lockedEnvs {
-				ctr.Env = applyEnvOverride(ctr.Env, ov)
+				ctr.Env = applyOverride(ctr.Name, ctr.Env, ov)
 			}
 		}
 
@@ -607,7 +627,7 @@ func buildPreviewPodTemplateFull(
 			} else if updateInits && matchesBaselineImage(ic.Image) {
 				ic.Image = effectiveImage
 			}
-			ic.Env = applyPreviewEnvs(ic.Env, ic.EnvFrom, co.EnvOverrides)
+			ic.Env = applyPreviewEnvs(ic.Name, ic.Env, ic.EnvFrom, co.EnvOverrides)
 			if co.Resources != nil {
 				ic.Resources = *co.Resources.DeepCopy()
 			}
@@ -615,12 +635,18 @@ func buildPreviewPodTemplateFull(
 			if matchesBaselineImage(ic.Image) {
 				ic.Image = effectiveImage
 			}
-			ic.Env = applyPreviewEnvs(ic.Env, ic.EnvFrom, nil)
+			ic.Env = applyPreviewEnvs(ic.Name, ic.Env, ic.EnvFrom, nil)
 		}
 	}
 
 	if hostEnvErr != nil {
 		return corev1.PodTemplateSpec{}, hostEnvErr
+	}
+	if editErr == nil {
+		editErr = editor.check(svc.TargetService)
+	}
+	if editErr != nil {
+		return corev1.PodTemplateSpec{}, editErr
 	}
 
 	// Apply Volume overrides BEFORE ConfigMap/ESO/Secret rewiring so volumeOverrides referencing
@@ -1832,8 +1858,12 @@ func reconcileClonedConfigMap(
 	}
 
 	replacer := buildOverrideReplacer(preview, targetService, hookOutputs, extraTemplateVars)
-	for k, v := range ov.Data {
-		mergedData[k] = replacer.Replace(v)
+	vars := placeholderVars(preview, targetService, hookOutputs, extraTemplateVars)
+	for _, k := range slices.Sorted(maps.Keys(ov.Data)) {
+		current, found := baseCM.Data[k]
+		if mergedData[k], err = overrideValue(ctx, ov.Data[k], replacer, vars, current, found, false); err != nil {
+			return "", "", fmt.Errorf("configMapOverrides %s, key %s: %w", ov.Name, k, err)
+		}
 	}
 
 	// If routing.rewriteServiceUrls is enabled, also rewrite swapped service URLs inside ConfigMap values (R5).
@@ -2022,8 +2052,13 @@ func reconcileClonedSecret(
 	}
 
 	replacer := buildOverrideReplacer(preview, targetService, hookOutputs, extraTemplateVars)
-	for k, v := range ov.Data {
-		val := replacer.Replace(v)
+	vars := placeholderVars(preview, targetService, hookOutputs, extraTemplateVars)
+	for _, k := range slices.Sorted(maps.Keys(ov.Data)) {
+		current, found := mergedData[k]
+		val, err := overrideValue(ctx, ov.Data[k], replacer, vars, string(current), found, true)
+		if err != nil {
+			return "", "", fmt.Errorf("secretOverrides %s, key %s: %w", ov.Name, k, err)
+		}
 		if preview.Spec.Routing != nil && preview.Spec.Routing.RewriteServiceURLs && len(swappedSvcHosts) > 0 {
 			val = rewriteStringServiceURLs(val, ns, swappedSvcHosts)
 		}

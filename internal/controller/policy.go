@@ -229,7 +229,12 @@ func (p *PolicyConfig) ValidateResolved(
 		return reason, err
 	}
 
-	// 4. Enforce unconditional safety invariants on caller-supplied manifest overrides (PodSpecPatch, PodTemplate, HTTPRouteOverrides).
+	// 4. Callers must never run expressions in the operator.
+	if reason, err := validateNoCallerEdits(preview); err != nil {
+		return reason, err
+	}
+
+	// 5. Enforce unconditional safety invariants on caller-supplied manifest overrides (PodSpecPatch, PodTemplate, HTTPRouteOverrides).
 	blockSecretRefs := false
 	for _, pol := range policies {
 		if pol.BlockCallerSecretRefs {
