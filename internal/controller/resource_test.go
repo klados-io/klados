@@ -195,7 +195,7 @@ func (f *resourceFixture) finishJobs(outputs string) {
 	}
 	for i := range jobs.Items {
 		j := &jobs.Items[i]
-		if j.Status.Succeeded > 0 {
+		if j.Status.Succeeded > 0 || isHookJobFailed(j) {
 			continue
 		}
 		phase, _ := hookJobIdentity(j)

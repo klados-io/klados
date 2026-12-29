@@ -222,6 +222,11 @@ func (e *resourceEngine) reconcileOne(ctx context.Context, r resolvedResource, r
 	}
 	outputs, err := plan.outputs(jobOutputs)
 	if plan.create != nil && (!st.Created || err != nil) {
+		if plan.prepare != nil {
+			if msg, err := e.runPrepare(ctx, *plan.prepare); err != nil || msg != "" {
+				return msg, err
+			}
+		}
 		done, fresh, jobErr := e.runJob(ctx, r.Name, "create", *plan.create)
 		if jobErr != nil {
 			return "", jobErr
@@ -664,8 +669,12 @@ func (e *resourceEngine) runJob(ctx context.Context, resource, phase string, spe
 
 // podProblem says why a pod of the resource does not start, such as an image that does not exist.
 func (e *resourceEngine) podProblem(ctx context.Context, resource string) string {
+	return e.podProblemFor(ctx, e.labels(resource))
+}
+
+func (e *resourceEngine) podProblemFor(ctx context.Context, labels map[string]string) string {
 	list := &corev1.PodList{}
-	if err := e.List(ctx, list, client.InNamespace(e.namespace()), client.MatchingLabels(e.labels(resource))); err != nil {
+	if err := e.List(ctx, list, client.InNamespace(e.namespace()), client.MatchingLabels(labels)); err != nil {
 		return ""
 	}
 	var pods []*corev1.Pod

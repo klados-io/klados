@@ -1181,6 +1181,59 @@ spec:
                   items:
                     type: object
                     x-kubernetes-preserve-unknown-fields: true
+                prepare:
+                  description: Job that makes something previews share, such as a template database, before create runs.
+                  type: object
+                  required: [key, maxAge, job]
+                  properties:
+                    key:
+                      type: string
+                    maxAge:
+                      type: string
+                    job:
+                      type: object
+                      required: [image]
+                      properties:
+                        image:
+                          type: string
+                        command:
+                          type: array
+                          items:
+                            type: string
+                        args:
+                          type: array
+                          items:
+                            type: string
+                        env:
+                          type: array
+                          items:
+                            type: object
+                            required: [name]
+                            properties:
+                              name:
+                                type: string
+                              value:
+                                type: string
+                              valueFrom:
+                                type: object
+                                x-kubernetes-preserve-unknown-fields: true
+                        envFrom:
+                          type: array
+                          items:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                        serviceAccountName:
+                          type: string
+                        tokenAudience:
+                          type: string
+                        timeoutSeconds:
+                          type: integer
+                          format: int64
+                        backoffLimit:
+                          type: integer
+                          format: int32
+                        continueOnFailure:
+                          type: boolean
                 create:
                   description: Job that runs once, when the objects are ready.
                   type: object

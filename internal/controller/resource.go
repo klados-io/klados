@@ -80,9 +80,10 @@ var secretPickers = map[string]bool{
 
 // objectRenderer renders the strings of a Kubernetes object.
 type objectRenderer struct {
-	vars       vars
-	isSecret   bool // the object is a Secret, so it may contain secret values
-	checkImage func(image string) error
+	vars         vars
+	isSecret     bool // the object is a Secret, so it may contain secret values
+	rejectCaller bool // no placeholder may come from the preview (shared across previews)
+	checkImage   func(image string) error
 }
 
 func (r objectRenderer) render(node any, field string, picksSecret bool) (any, error) {
@@ -91,6 +92,9 @@ func (r objectRenderer) render(node any, field string, picksSecret bool) (any, e
 		val, err := r.vars.render(n)
 		if err != nil {
 			return nil, err
+		}
+		if r.rejectCaller && val.origin == fromCaller {
+			return nil, fmt.Errorf("%s uses a value from the preview, but all previews share the result; only a ServiceProfile may set it", field)
 		}
 		if val.secret && !r.isSecret {
 			return nil, fmt.Errorf("%s contains a secret value; use a secretKeyRef to {{.SecretName}} instead", field)
@@ -418,6 +422,7 @@ type resourcePlan struct {
 	// secret holds the generated values of the resource. The engine keeps it in the Secret {{.SecretName}}.
 	secret         map[string][]byte
 	create, delete *previewv1alpha1.HookJobSpec
+	prepare        *preparePlan
 	// outputs is called once the objects are ready and the create Job is done.
 	outputs func(jobOutputs map[string]string) (map[string]value, error)
 	env     map[string]string
@@ -501,6 +506,9 @@ func (e *resourceEngine) planClass(ctx context.Context, r resolvedResource, base
 			return nil, fmt.Errorf("ResourceClass %q: objects[%d] (%s): %w", r.Class, i, kind, err)
 		}
 		plan.objects = append(plan.objects, &unstructured.Unstructured{Object: rendered.(map[string]any)})
+	}
+	if plan.prepare, err = e.planPrepare(class, params); err != nil {
+		return nil, fmt.Errorf("ResourceClass %q: prepare: %w", r.Class, err)
 	}
 	if plan.create, err = e.renderJob(class.Spec.Create, all); err != nil {
 		return nil, fmt.Errorf("ResourceClass %q: create: %w", r.Class, err)
@@ -606,6 +614,10 @@ func (e *resourceEngine) storedSecret(ctx context.Context, resource string) (map
 }
 
 func (e *resourceEngine) renderJob(job *previewv1alpha1.HookJobSpec, v vars) (*previewv1alpha1.HookJobSpec, error) {
+	return e.renderJobWith(job, v, false)
+}
+
+func (e *resourceEngine) renderJobWith(job *previewv1alpha1.HookJobSpec, v vars, rejectCaller bool) (*previewv1alpha1.HookJobSpec, error) {
 	if job == nil {
 		return nil, nil
 	}
@@ -617,7 +629,7 @@ func (e *resourceEngine) renderJob(job *previewv1alpha1.HookJobSpec, v vars) (*p
 	if err := json.Unmarshal(raw, &node); err != nil {
 		return nil, err
 	}
-	rendered, err := objectRenderer{vars: v, checkImage: e.checkImage}.render(node, "", false)
+	rendered, err := objectRenderer{vars: v, rejectCaller: rejectCaller, checkImage: e.checkImage}.render(node, "", false)
 	if err != nil {
 		return nil, err
 	}

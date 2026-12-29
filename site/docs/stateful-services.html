@@ -456,6 +456,10 @@ spec:
                 <td>The Kubernetes objects to create in the baseline namespace. They must be namespaced, and they can't be Jobs.</td>
               </tr>
               <tr>
+                <td><code>prepare</code></td>
+                <td>A Job that makes something previews share, such as a <a href="postgres.html#let-klados-make-the-template">template database</a>, before <code>create</code> runs. It has a <code>key</code> that names the result, a <code>maxAge</code> that says how old it may get, and the <code>job</code>.</td>
+              </tr>
+              <tr>
                 <td><code>create</code></td>
                 <td>A Job that runs once after the objects are ready, for example to load data. It can return values as <code>KEY=value</code> lines in <code>$KLADOS_OUTPUT_FILE</code>.</td>
               </tr>

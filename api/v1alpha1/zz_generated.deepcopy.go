@@ -777,6 +777,11 @@ func (in *ResourceClassList) DeepCopyObject() runtime.Object {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *ResourceClassSpec) DeepCopyInto(out *ResourceClassSpec) {
 	*out = *in
+	if in.Prepare != nil {
+		in, out := &in.Prepare, &out.Prepare
+		*out = new(ResourcePrepare)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Params != nil {
 		in, out := &in.Params, &out.Params
 		*out = make(map[string]ResourceParam, len(*in))
@@ -832,6 +837,22 @@ func (in *ResourceClassSpec) DeepCopyInto(out *ResourceClassSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+}
+
+// DeepCopyInto copies the receiver into out.
+func (in *ResourcePrepare) DeepCopyInto(out *ResourcePrepare) {
+	*out = *in
+	in.Job.DeepCopyInto(&out.Job)
+}
+
+// DeepCopy creates a new ResourcePrepare.
+func (in *ResourcePrepare) DeepCopy() *ResourcePrepare {
+	if in == nil {
+		return nil
+	}
+	out := new(ResourcePrepare)
+	in.DeepCopyInto(out)
+	return out
 }
 
 // DeepCopy creates a new ResourceClassSpec.
