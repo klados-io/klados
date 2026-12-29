@@ -52,7 +52,10 @@ func TestOverrideValue(t *testing.T) {
 			"# volumes\nvolume: {id: old, since: 2026-01-31}\nmode: \"off\"\nswitch: off\nsize: 9007199254740993\n",
 			"mode: \"off\"\nsize: 9007199254740993\nswitch: \"off\"\nvolume:\n  id: vol-1\n  since: \"2026-01-31\"\n",
 		},
-		"jq returns a string": {"{{ .Baseline | jq `.url` }}", "url: http://a", "http://a"},
+		"jq returns a string":            {"{{ .Baseline | jq `.url` }}", "url: http://a", "http://a"},
+		"stray open before edit":         {"# syntax: {{ key\n{{ .Baseline }}", "ok", "# syntax: {{ key\nok"},
+		"stray open with quote":          {"echo \"{{\"\n{{ .Baseline }}", "ok", "echo \"{{\"\nok"},
+		"closed action with open string": {`{{ printf "{{" }} {{ .Baseline }}`, "ok", `{{ printf "{{" }} ok`},
 	} {
 		got, err := overrideValue(context.Background(), tc.value, placeholders, vars, tc.baseline, true, false)
 		if err != nil || got != tc.want {
@@ -64,17 +67,21 @@ func TestOverrideValue(t *testing.T) {
 		value, baseline, want string
 		missing, secret       bool
 	}{
-		"no baseline":         {value: "{{ .Baseline }}", missing: true, want: "no value to edit"},
-		"unknown field":       {value: "{{ .Baseline }}{{ replace .Nope .Baseline .Baseline }}", want: "Nope"},
-		"unknown function":    {value: "{{ .Baseline | nope }}", want: "nope"},
-		"a block":             {value: "{{ if .Baseline }}a{{ end }}", want: "unexpected EOF"},
-		"not closed":          {value: "{{ .Baseline | jq `.a }}", want: "unterminated"},
-		"jq syntax":           {value: "{{ .Baseline | jq `.[` }}", baseline: "{}", want: "jq"},
-		"jq without a result": {value: "{{ .Baseline | jq `empty` }}", baseline: "{}", want: "exactly one"},
-		"jq with two results": {value: "{{ .Baseline | jq `1, 2` }}", baseline: "{}", want: "exactly one"},
-		"several documents":   {value: "{{ .Baseline | jq `.` }}", baseline: "a: 1\n---\nb: 2\n", want: "several documents"},
-		"secret hidden":       {value: "{{ .Baseline | jq `.a.b` }}", baseline: `{"a":"hunter2"}`, secret: true, want: "left out"},
-		"password hidden":     {value: "{{ .Baseline | jq `.a + $klados` }}", baseline: `{"a":"hunter2"}`, want: "left out"},
+		"no baseline":             {value: "{{ .Baseline }}", missing: true, want: "no value to edit"},
+		"unknown field":           {value: "{{ .Baseline }}{{ replace .Nope .Baseline .Baseline }}", want: "Nope"},
+		"unknown function":        {value: "{{ .Baseline | nope }}", want: "nope"},
+		"a block":                 {value: "{{ if .Baseline }}a{{ end }}", want: "unexpected EOF"},
+		"not closed":              {value: "{{ .Baseline | jq `.a }}", want: "unterminated"},
+		"non-leading not closed":  {value: `{{ replace "a" "b" .Baseline`, want: "unclosed action"},
+		"non-leading bad quote":   {value: `{{ replace "a" "b .Baseline }}`, want: "unterminated"},
+		"jq syntax":               {value: "{{ .Baseline | jq `.[` }}", baseline: "{}", want: "jq"},
+		"jq without a result":     {value: "{{ .Baseline | jq `empty` }}", baseline: "{}", want: "exactly one"},
+		"jq with two results":     {value: "{{ .Baseline | jq `1, 2` }}", baseline: "{}", want: "exactly one"},
+		"several documents":       {value: "{{ .Baseline | jq `.` }}", baseline: "a: 1\n---\nb: 2\n", want: "several documents"},
+		"secret hidden":           {value: "{{ .Baseline | jq `.a.b` }}", baseline: `{"a":"hunter2"}`, secret: true, want: "left out"},
+		"password hidden":         {value: "{{ .Baseline | jq `.a + $klados` }}", baseline: `{"a":"hunter2"}`, want: "left out"},
+		"index secret hidden":     {value: `{{ .Baseline | jq (printf "%s + 1" (index . "HookOutput" "VOLUME")) }}`, baseline: `{"a":"hunter2"}`, want: "left out"},
+		"literal Resource unkept": {value: `{{ .Baseline | replace "Resource" .Nope }}`, baseline: "Resource", want: "Nope"},
 	} {
 		got, err := overrideValue(context.Background(), tc.value, placeholders, vars, tc.baseline, !tc.missing, tc.secret)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "hunter2") {
@@ -97,7 +104,7 @@ func TestEditBaselineValues(t *testing.T) {
 	}
 	objs := []client.Object{
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "staging"}, Data: map[string]string{"FROM_CM": "cm-shared", "app.yaml": "db: shared\n"}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "sec", Namespace: "staging"}, Data: map[string][]byte{"DSN": []byte("pw@shared")}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "sec", Namespace: "staging"}, Data: map[string][]byte{"DSN": []byte("pw@shared")}, StringData: map[string]string{"STR_DSN": "str@shared"}},
 	}
 	baseline := corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 		Containers: []corev1.Container{
@@ -161,10 +168,15 @@ func TestEditBaselineValues(t *testing.T) {
 		}
 	}
 
+	// The first env edit error is kept instead of being overwritten by a later error.
+	if _, _, err := build(previewv1alpha1.ServiceOverride{}, false, edit("DSN"), previewv1alpha1.EnvVarOverride{Name: "HOSTS", Value: "{{ .Baseline | nope }}"}); err == nil || !strings.Contains(err.Error(), "DSN") {
+		t.Errorf("first env error should win, got %v", err)
+	}
+
 	replace := `{{ .Baseline | replace "shared" "own" }}`
 	_, c, err := build(previewv1alpha1.ServiceOverride{
 		ConfigMapOverrides: []previewv1alpha1.ConfigMapOverride{{Name: "cfg", Data: map[string]string{"app.yaml": replace}}},
-		SecretOverrides:    []previewv1alpha1.SecretOverride{{Name: "sec", Data: map[string]string{"DSN": replace}}},
+		SecretOverrides:    []previewv1alpha1.SecretOverride{{Name: "sec", Data: map[string]string{"DSN": replace, "STR_DSN": replace}}},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -173,21 +185,21 @@ func TestEditBaselineValues(t *testing.T) {
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: safeResourceName("cfg", "api", "pr-1")}, cm); err != nil || cm.Data["app.yaml"] != "db: own\n" || cm.Data["FROM_CM"] != "cm-shared" {
 		t.Errorf("ConfigMap: %v, %v", cm.Data, err)
 	}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: safeResourceName("sec", "sec", "api", "pr-1")}, sec); err != nil || string(sec.Data["DSN"]) != "pw@own" {
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: safeResourceName("sec", "sec", "api", "pr-1")}, sec); err != nil || string(sec.Data["DSN"]) != "pw@own" || string(sec.Data["STR_DSN"]) != "str@own" {
 		t.Errorf("Secret: %v", err)
 	}
 
-	_, _, err = build(previewv1alpha1.ServiceOverride{ConfigMapOverrides: []previewv1alpha1.ConfigMapOverride{{Name: "cfg", Data: map[string]string{"new.yaml": replace}}}}, false)
-	if err == nil || !strings.Contains(err.Error(), "cfg, key new.yaml") {
-		t.Errorf("a key that the baseline lacks: %v", err)
+	_, _, err = build(previewv1alpha1.ServiceOverride{ConfigMapOverrides: []previewv1alpha1.ConfigMapOverride{{Name: "cfg", Data: map[string]string{"z.yaml": replace, "a.yaml": replace}}}}, false)
+	if err == nil || !strings.Contains(err.Error(), "cfg, key a.yaml") {
+		t.Errorf("a key that the baseline lacks (sorted): %v", err)
 	}
 }
 
 func TestCallersCannotEditBaselineValues(t *testing.T) {
 	const expr = "{{ .Baseline }}"
 	envs := []previewv1alpha1.EnvVarOverride{{Name: "A", Value: expr}}
-	configMaps := []previewv1alpha1.ConfigMapOverride{{Name: "cfg", Data: map[string]string{"a": expr}}}
-	secrets := []previewv1alpha1.SecretOverride{{Name: "app", Data: map[string]string{"a": expr}}}
+	configMaps := []previewv1alpha1.ConfigMapOverride{{Name: "cfg", Data: map[string]string{"z": expr, "a": expr}}}
+	secrets := []previewv1alpha1.SecretOverride{{Name: "app", Data: map[string]string{"z": expr, "a": expr}}}
 	for name, spec := range map[string]previewv1alpha1.PreviewEnvironmentSpec{
 		"env":               {EnvOverrides: envs},
 		"ConfigMap":         {ConfigMapOverrides: configMaps},
@@ -200,8 +212,12 @@ func TestCallersCannotEditBaselineValues(t *testing.T) {
 		preview := editPreview()
 		spec.BaseNamespace = "staging"
 		preview.Spec = spec
-		if reason, err := (&PolicyConfig{}).Validate(context.Background(), nil, preview); err == nil || reason != "BaselineEditDenied" {
+		reason, err := (&PolicyConfig{}).Validate(context.Background(), nil, preview)
+		if err == nil || reason != "BaselineEditDenied" {
 			t.Errorf("%s: got %q, %v", name, reason, err)
+		}
+		if (strings.Contains(name, "ConfigMap") || strings.Contains(name, "Secret")) && !strings.Contains(err.Error(), "key a ") {
+			t.Errorf("%s: expected deterministic first key 'a', got %v", name, err)
 		}
 	}
 }

@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -498,9 +500,13 @@ func buildPreviewPodTemplateFull(
 	editor := newEnvEditor(c, preview, svc.TargetService, baselineSpec)
 	var editErr error
 	applyOverride := func(container string, envs []corev1.EnvVar, ov previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+		if editErr != nil {
+			return envs
+		}
 		ov, err := editor.render(ctx, container, ov)
 		if err != nil {
 			editErr = err
+			return envs
 		}
 		return applyEnvOverride(envs, ov)
 	}
@@ -1853,9 +1859,9 @@ func reconcileClonedConfigMap(
 
 	replacer := buildOverrideReplacer(preview, targetService, hookOutputs, extraTemplateVars)
 	vars := placeholderVars(preview, targetService, hookOutputs, extraTemplateVars)
-	for k, v := range ov.Data {
+	for _, k := range slices.Sorted(maps.Keys(ov.Data)) {
 		current, found := baseCM.Data[k]
-		if mergedData[k], err = overrideValue(ctx, v, replacer, vars, current, found, false); err != nil {
+		if mergedData[k], err = overrideValue(ctx, ov.Data[k], replacer, vars, current, found, false); err != nil {
 			return "", "", fmt.Errorf("configMapOverrides %s, key %s: %w", ov.Name, k, err)
 		}
 	}
@@ -2047,9 +2053,9 @@ func reconcileClonedSecret(
 
 	replacer := buildOverrideReplacer(preview, targetService, hookOutputs, extraTemplateVars)
 	vars := placeholderVars(preview, targetService, hookOutputs, extraTemplateVars)
-	for k, v := range ov.Data {
-		current, found := baseSec.Data[k]
-		val, err := overrideValue(ctx, v, replacer, vars, string(current), found, true)
+	for _, k := range slices.Sorted(maps.Keys(ov.Data)) {
+		current, found := mergedData[k]
+		val, err := overrideValue(ctx, ov.Data[k], replacer, vars, string(current), found, true)
 		if err != nil {
 			return "", "", fmt.Errorf("secretOverrides %s, key %s: %w", ov.Name, k, err)
 		}

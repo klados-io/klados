@@ -166,9 +166,9 @@ workloads:
 | --- | --- |
 | `replace "old" "new"` | Replaces every `old` |
 | `regexReplace "pattern" "new"` | Replaces every match of a [Go regular expression](https://pkg.go.dev/regexp/syntax). `${1}` is the first group |
-| ``jq `program` `` | Runs a [jq](https://jqlang.org/manual/) program on a JSON or YAML value and keeps the format. The program must return one result. YAML comments and the order of keys are lost |
+| ``jq `program` `` | Runs a [jq](https://jqlang.org/manual/) program on a JSON or YAML value and keeps the format (a string result is returned raw, like `jq -r`). The program must return one result. YAML comments and the order of keys are lost |
 
-Expressions are [Go templates](https://pkg.go.dev/text/template), so functions such as `printf` work too. Inside an expression, write placeholders as fields: `.WorkloadName`, not `{{.WorkloadName}}`. In a jq program they are in `$klados`, for example `$klados.Resource["orders-db"].host`. Klados leaves `{{ ... }}` without `.Baseline` as it is, apart from its own placeholders.
+Expressions are [Go templates](https://pkg.go.dev/text/template), so functions such as `printf` work too. Inside an expression, write placeholders as fields: `.WorkloadName`, not `{{.WorkloadName}}` (for hyphenated resource names, use `(index .Resource "orders-db").host`). In a jq program they are in `$klados`, for example `$klados.Resource["orders-db"].host`. Klados leaves `{{ ... }}` without `.Baseline` as it is, apart from its own placeholders.
 
 - `.Baseline` is the live value of the baseline. Changes that a pull request makes to the same variable or key aren't in it.
 - The preview fails if the baseline doesn't have the variable or key. An expression that finds nothing to change isn't an error.

@@ -27,9 +27,8 @@ const maxJQTime = 5 * time.Second
 
 var (
 	baselineFieldRe = regexp.MustCompile(`\.Baseline\b`)
-	editStartRe     = regexp.MustCompile(`^\{\{-?\s*\.Baseline\b`)
 	// secretFieldRe finds the fields that can hold a password, also when jq gets all of $klados.
-	secretFieldRe = regexp.MustCompile(`\.(Resource|HookOutput)\b|\$klados([^.\w]|$)`)
+	secretFieldRe = regexp.MustCompile(`\.(Resource|HookOutput)\b|\bindex\s+\.\s+"(Resource|HookOutput)"|\$klados([^.\w]|$)`)
 )
 
 // splitEdits cuts value into plain text (even indexes) and the {{ ... }} expressions that use .Baseline
@@ -43,12 +42,13 @@ func splitEdits(value string) []string {
 			return append(parts, value[text:])
 		}
 		open += i
-		end := expressionEnd(value, open+2)
-		if end < 0 && editStartRe.MatchString(value[open:]) {
-			end = len(value) // not closed: the template parser reports it
-		}
-		if end < 0 || !baselineFieldRe.MatchString(value[open:end]) {
-			i = open + 2
+		end, closed := expressionEnd(value, open+2)
+		if !baselineFieldRe.MatchString(value[open:end]) {
+			if closed {
+				i = end
+			} else {
+				i = open + 2
+			}
 			continue
 		}
 		parts = append(parts, value[text:open], value[open:end])
@@ -56,30 +56,45 @@ func splitEdits(value string) []string {
 	}
 }
 
-// expressionEnd returns the index after the }} that closes an expression, or -1. A }} in a string doesn't
-// close it: jq programs have them.
-func expressionEnd(s string, i int) int {
+// expressionEnd returns where the {{ action starting at i ends and whether it closed with }}.
+// A }} in a string doesn't close it: jq programs have them. An unquoted {{ or a newline inside a
+// double-quoted string ends the candidate without closing so stray {{ in surrounding text don't
+// swallow a later .Baseline expression.
+func expressionEnd(s string, i int) (int, bool) {
 	for ; i < len(s); i++ {
 		switch s[i] {
 		case '}':
 			if strings.HasPrefix(s[i:], "}}") {
-				return i + 2
+				return i + 2, true
+			}
+		case '{':
+			if strings.HasPrefix(s[i:], "{{") {
+				return i, false
 			}
 		case '`':
 			n := strings.IndexByte(s[i+1:], '`')
 			if n < 0 {
-				return -1
+				return len(s), false
 			}
 			i += n + 1
 		case '"':
-			for i++; i < len(s) && s[i] != '"'; i++ {
-				if s[i] == '\\' {
+			for i++; i < len(s); i++ {
+				if s[i] == '"' {
+					break
+				}
+				if s[i] == '\n' {
+					return i, false
+				}
+				if s[i] == '\\' && i+1 < len(s) && s[i+1] != '\n' {
 					i++
 				}
 			}
+			if i >= len(s) {
+				return len(s), false
+			}
 		}
 	}
-	return -1
+	return len(s), false
 }
 
 func editsBaseline(value string) bool { return len(splitEdits(value)) > 1 }
@@ -218,6 +233,9 @@ func jsonToYAML(raw []byte) (string, error) {
 	if err := enc.Encode(v); err != nil {
 		return "", err
 	}
+	if err := enc.Close(); err != nil {
+		return "", err
+	}
 	return out.String(), nil
 }
 
@@ -250,6 +268,15 @@ func placeholderVars(preview *previewv1alpha1.PreviewEnvironment, targetService 
 	}
 }
 
+type envEditKey struct {
+	container, name, value string
+}
+
+type envEditResult struct {
+	ov  previewv1alpha1.EnvVarOverride
+	err error
+}
+
 // envEditor renders env overrides that edit the baseline's value of the variable.
 type envEditor struct {
 	baseline   hostEnvResolver     // without overrides, so it reads what the baseline reads
@@ -257,6 +284,7 @@ type envEditor struct {
 	vars       map[string]any      // no hook or resource outputs: they can be secret, and a pod spec isn't
 	unmatched  map[string]struct{} // edited variables that no container has
 	matched    map[string]struct{}
+	cache      map[envEditKey]envEditResult // avoids rendering locked overrides twice on the same container
 }
 
 func newEnvEditor(c client.Client, preview *previewv1alpha1.PreviewEnvironment, targetService string, baseline *corev1.PodSpec) *envEditor {
@@ -265,6 +293,7 @@ func newEnvEditor(c client.Client, preview *previewv1alpha1.PreviewEnvironment, 
 		vars:      placeholderVars(preview, targetService, nil, nil),
 		unmatched: map[string]struct{}{},
 		matched:   map[string]struct{}{},
+		cache:     map[envEditKey]envEditResult{},
 	}
 	delete(e.vars, "HookOutput")
 	delete(e.vars, "Resource")
@@ -280,29 +309,39 @@ func (e *envEditor) render(ctx context.Context, container string, ov previewv1al
 	if ov.Remove || ov.ValueFrom != nil || !editsBaseline(ov.Value) {
 		return ov, nil
 	}
+	key := envEditKey{container: container, name: ov.Name, value: ov.Value}
+	if cached, ok := e.cache[key]; ok {
+		return cached.ov, cached.err
+	}
+	res := e.renderUncached(ctx, container, ov)
+	e.cache[key] = res
+	return res.ov, res.err
+}
+
+func (e *envEditor) renderUncached(ctx context.Context, container string, ov previewv1alpha1.EnvVarOverride) envEditResult {
 	var value string
 	var found, secret bool
 	if i := slices.IndexFunc(e.containers, func(c corev1.Container) bool { return c.Name == container }); i >= 0 {
 		var err error
 		value, found, secret, err = e.baseline.lookup(ctx, ov.Name, e.containers[i].Env, e.containers[i].EnvFrom)
 		if err != nil {
-			return ov, fmt.Errorf("envOverrides %s: %w", ov.Name, err)
+			return envEditResult{ov: ov, err: fmt.Errorf("envOverrides %s: %w", ov.Name, err)}
 		}
 	}
 	if !found {
 		e.unmatched[ov.Name] = struct{}{}
-		return previewv1alpha1.EnvVarOverride{Name: ov.Name, Remove: true}, nil
+		return envEditResult{ov: previewv1alpha1.EnvVarOverride{Name: ov.Name, Remove: true}}
 	}
 	e.matched[ov.Name] = struct{}{}
 	if secret {
-		return ov, fmt.Errorf("envOverrides %s: the baseline's value comes from a Secret, so it can't be edited here; use secretOverrides", ov.Name)
+		return envEditResult{ov: ov, err: fmt.Errorf("envOverrides %s: the baseline's value comes from a Secret, so it can't be edited here; use secretOverrides", ov.Name)}
 	}
 	var err error
 	// An env override has no {{...}} placeholders, only $(VARIABLES).
 	if ov.Value, err = overrideValue(ctx, ov.Value, strings.NewReplacer(), e.vars, value, true, false); err != nil {
-		return ov, fmt.Errorf("envOverrides %s: %w", ov.Name, err)
+		return envEditResult{ov: ov, err: fmt.Errorf("envOverrides %s: %w", ov.Name, err)}
 	}
-	return ov, nil
+	return envEditResult{ov: ov}
 }
 
 // check fails when an edited variable is in no container, because the override then does nothing.
@@ -317,40 +356,56 @@ func (e *envEditor) check(targetService string) error {
 
 // validateNoCallerEdits allows .Baseline only in ServiceProfiles: the operator runs the expressions.
 func validateNoCallerEdits(preview *previewv1alpha1.PreviewEnvironment) (string, error) {
-	var where string
-	envs := func(source string, list []previewv1alpha1.EnvVarOverride) {
+	deny := func(where string) (string, error) {
+		return "BaselineEditDenied", fmt.Errorf("%s uses .Baseline, which only a ServiceProfile may do", where)
+	}
+	checkEnvs := func(list []previewv1alpha1.EnvVarOverride) string {
 		for _, ov := range list {
 			if editsBaseline(ov.Value) {
-				where = source + " " + ov.Name
+				return "envOverrides " + ov.Name
 			}
 		}
+		return ""
 	}
-	data := func(source, name string, values map[string]string) {
-		for key, value := range values {
-			if editsBaseline(value) {
-				where = fmt.Sprintf("%s %s, key %s", source, name, key)
+	checkData := func(source, name string, values map[string]string) string {
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			if editsBaseline(values[key]) {
+				return fmt.Sprintf("%s %s, key %s", source, name, key)
 			}
 		}
+		return ""
 	}
-	objects := func(configMaps []previewv1alpha1.ConfigMapOverride, secrets []previewv1alpha1.SecretOverride) {
+	checkObjects := func(configMaps []previewv1alpha1.ConfigMapOverride, secrets []previewv1alpha1.SecretOverride) string {
 		for _, ov := range configMaps {
-			data("configMapOverrides", ov.Name, ov.Data)
+			if where := checkData("configMapOverrides", ov.Name, ov.Data); where != "" {
+				return where
+			}
 		}
 		for _, ov := range secrets {
-			data("secretOverrides", ov.Name, ov.Data)
+			if where := checkData("secretOverrides", ov.Name, ov.Data); where != "" {
+				return where
+			}
 		}
+		return ""
 	}
-	envs("envOverrides", preview.Spec.EnvOverrides)
-	objects(preview.Spec.ConfigMapOverrides, preview.Spec.SecretOverrides)
+	if where := checkEnvs(preview.Spec.EnvOverrides); where != "" {
+		return deny(where)
+	}
+	if where := checkObjects(preview.Spec.ConfigMapOverrides, preview.Spec.SecretOverrides); where != "" {
+		return deny(where)
+	}
 	for _, svc := range preview.Spec.Services {
-		envs("envOverrides", svc.EnvOverrides)
-		objects(svc.ConfigMapOverrides, svc.SecretOverrides)
-		for _, co := range svc.Containers {
-			envs("envOverrides", co.EnvOverrides)
+		if where := checkEnvs(svc.EnvOverrides); where != "" {
+			return deny(where)
 		}
-	}
-	if where != "" {
-		return "BaselineEditDenied", fmt.Errorf("%s uses .Baseline, which only a ServiceProfile may do", where)
+		if where := checkObjects(svc.ConfigMapOverrides, svc.SecretOverrides); where != "" {
+			return deny(where)
+		}
+		for _, co := range svc.Containers {
+			if where := checkEnvs(co.EnvOverrides); where != "" {
+				return deny(where)
+			}
+		}
 	}
 	return "", nil
 }
