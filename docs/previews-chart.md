@@ -122,5 +122,6 @@ By default, a preview with the class `postgres` runs a server of its own. With t
       timescaledb.max_background_workers: 0
   ```
 
+- **Other defaults:** `postgres.name` defaults to `previews-postgres`, `secret` to `previews-postgres-superuser`, `image` to `postgres:18-alpine`, `uid` to `70` (`999` for Debian), `storage` to `10Gi`, `parameters.max_connections` to `500`, and `resources` to `100m`/`256Mi` requests (`2Gi` memory limit). You can also set `imagePullSecrets`, `nodeSelector`, and `tolerations`.
 - **Access:** A `NetworkPolicy` lets only previews and the Jobs of Klados connect.
 - **The data is temporary.** If you uninstall the chart or turn off `postgres`, the volume with all databases of the previews is deleted. Delete the previews first.

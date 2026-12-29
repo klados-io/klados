@@ -25,12 +25,12 @@ resources:
       sslmode: require       # default disable
 ```
 
-Klados runs one pod with a volume, a random password, and a `NetworkPolicy` that lets only the preview connect. The pod stops while the preview sleeps, and the data is there when it wakes.
+Klados runs one pod with a volume, a random password, and a `NetworkPolicy` that lets only the preview connect.
 
 | Param | Default | Meaning |
 | --- | --- | --- |
 | `image` | `postgres:18-alpine` | Any image with the variables of the official one, for example `pgvector/pgvector:pg18` with `uid: "999"` |
-| `uid` | `70` | The user ID of `postgres` in the image: `70` for Alpine, `999` for Debian |
+| `uid` | `70` | The user ID of `postgres` in the image: `70` for Alpine, `999` for Debian, `26` for CloudNativePG images |
 | `database` | `app` | Name of the database |
 | `storage`, `memory` | `1Gi`, `512Mi` | Size of the volume, and the memory limit |
 | `sslmode` | `disable` | Added to the URL. The server accepts TLS with a self-signed certificate, so `require` works and `verify-full` doesn't. For node-postgres, use `no-verify`. |
@@ -61,7 +61,7 @@ spec:
 ```
 
 - **`copy: schema`** copies the tables without their rows. It keeps the rows of the tables where migration tools remember what they did (Prisma, Drizzle, Knex, TypeORM, Flyway, Alembic, Goose, Django, Rails, Sequelize, and others), so your migrations continue from there. Name others in `migrationTables`, separated by commas.
-- **`copy: data`** copies the rows too. Limit it with `tables: tenants,plans`.
+- **`copy: data`** copies the rows too. Limit it to specific tables (schema and rows) with `tables: tenants,plans`.
 
 It also has the params of `postgres`. Klados loads the data under a temporary name and renames the database at the end, so your services never see half of it.
 
@@ -93,7 +93,7 @@ spec:
 
 Without these, the class works from PostgreSQL 15 on, but it copies every block. The log of the create Job then has a warning.
 
-All params that name the server are locked:
+Every param except `image` (default `postgres:18-alpine`) is locked—and when `templateMaxAge` is set, preview callers can't override `image` either—so configure them in a `ServiceProfile`:
 
 ```yaml
 resources: # in a ServiceProfile
@@ -102,7 +102,7 @@ resources: # in a ServiceProfile
     params:
       host: main-pg-rw
       adminSecret: main-pg-superuser   # keys username and password; may create databases and users
-      template: app_template
+      template: app_template           # default: app
 ```
 
 Nothing may be connected to the template while Klados copies it, so don't use the live database. You can make the template yourself, for example at the end of your deployment, or let Klados make it.
@@ -131,7 +131,7 @@ Klados makes the template when the first preview needs it, and again for the nex
 | Param | Default | Meaning |
 | --- | --- | --- |
 | `templateMaxAge` | empty | How old the template may get, as a duration such as `24h`. Empty means that you make the template yourself |
-| `sourceHost`, `sourceDatabase`, `sourceSecret` | none, `app`, none | The database to copy. Without `sourceHost`, the template has no tables, only the `extensions` |
+| `sourceHost`, `sourceDatabase`, `sourceSecret` | empty, `app`, `none` | The database to copy. Without `sourceHost`, the template has no tables, only the `extensions` |
 | `dataTables` | empty | Copy the rows of these tables only, for example `public.plans,catalog.*`. Include the table where your migration tool remembers what it did. Empty copies all rows |
 | `emptyTables` | empty | Tables to copy without their rows |
 | `extensions` | empty | Extensions to add, for those that the preview's user may not create |
@@ -162,7 +162,7 @@ A branch has every row of its template, and the preview acts on them as if they 
 
 When a preview starts, a Job does three things:
 
-1. It checks that the template exists and that nothing is connected to it. With `terminateConnections: "true"` it disconnects the others first. If the template uses TimescaleDB, set `timescaledb.max_background_workers=0` on the server so its background workers don't stay connected to the template.
+1. It checks that the template exists and that nothing is connected to it. With `terminateConnections: "true"` (default `"false"`) it disconnects the others first. If the template uses TimescaleDB, set `timescaledb.max_background_workers=0` on the server so its background workers don't stay connected to the template.
 2. It creates a user with a random password and without special rights, so the preview never sees the admin password.
 3. It copies the database and makes the user the owner of everything in it except what belongs to an extension, so migrations such as `ALTER TABLE` work.
 
@@ -193,7 +193,7 @@ With `data: snapshot`, you need a CSI driver that supports `VolumeSnapshot`, suc
 | `latestSnapshot: "true"` | The newest ready one with the label `cnpg.io/cluster: <name>`. A CloudNativePG `ScheduledBackup` with `method: volumeSnapshot` makes these. Backups to object storage don't. |
 | `snapshot`, `walSnapshot` | The ones you name |
 
-`database` (default `app`) sets the database name in the URL, and `snapshotClass` the class of a new snapshot. The preview logs in with the application user of the original, not as superuser.
+`database` (default `app`) sets the database name in the URL, and `snapshotClass` the class of a new snapshot. With `data: empty`, CloudNativePG generates fresh credentials for the copy (`<copy>-app`); with `data: snapshot`, Klados prefers the copy's or original's `-app` Secret (only a `ServiceProfile`-defined resource may fall back to the original's `-superuser` Secret).
 
 ---
 

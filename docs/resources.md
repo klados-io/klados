@@ -45,21 +45,21 @@ Klados creates the resources, waits until they are ready, passes their addresses
 
 ## Classes that Klados ships
 
-| Class | What a preview gets | Variables | Stops while the preview sleeps |
-| --- | --- | --- | --- |
-| `postgres` | An empty PostgreSQL | `DATABASE_URL` | Yes |
-| `postgres-copy` | A PostgreSQL filled with `pg_dump` from another one | `DATABASE_URL` | Yes |
-| `postgres-branch` | A copy of a template database on a server that you run | `DATABASE_URL` | Doesn't apply |
-| `postgres-shared` | The database that the baseline uses | `DATABASE_URL` | Doesn't apply |
-| `redis` | A Redis with a password | `REDIS_URL` | No, its data is in memory |
-| `redis-shared-db` | A numbered database on a Redis that you run | `REDIS_URL` | Doesn't apply |
-| `mysql` | An empty MySQL | `DATABASE_URL` | Yes |
-| `mongodb` | An empty MongoDB | `MONGODB_URL` | Yes |
-| `kafka` | A Redpanda, which speaks the Kafka protocol | `KAFKA_BROKERS` | Yes |
-| `opensearch` | An OpenSearch with one node | `OPENSEARCH_URL` | Yes |
-| `minio` | S3 storage with your buckets | `S3_ENDPOINT`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Yes |
-| `vault` | A HashiCorp Vault in dev mode | `VAULT_ADDR`, `VAULT_TOKEN` | No, its data is in memory |
-| `openbao` | An OpenBao in dev mode | `BAO_ADDR`, `BAO_TOKEN`, and the `VAULT_*` ones | No, its data is in memory |
+| Class | What a preview gets | Variables |
+| --- | --- | --- |
+| `postgres` | An empty PostgreSQL | `DATABASE_URL` |
+| `postgres-copy` | A PostgreSQL filled with `pg_dump` from another one | `DATABASE_URL` |
+| `postgres-branch` | A copy of a template database on a server that you run | `DATABASE_URL` |
+| `postgres-shared` | The database that the baseline uses | `DATABASE_URL` |
+| `redis` | A Redis with a password | `REDIS_URL` |
+| `redis-shared-db` | A numbered database on a Redis that you run | `REDIS_URL` |
+| `mysql` | An empty MySQL | `DATABASE_URL` |
+| `mongodb` | An empty MongoDB | `MONGODB_URL` |
+| `kafka` | A Redpanda, which speaks the Kafka protocol | `KAFKA_BROKERS` |
+| `opensearch` | An OpenSearch with one node | `OPENSEARCH_URL` |
+| `minio` | S3 storage with your buckets | `S3_ENDPOINT`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
+| `vault` | A HashiCorp Vault in dev mode | `VAULT_ADDR`, `VAULT_TOKEN` |
+| `openbao` | An OpenBao in dev mode | `BAO_ADDR`, `BAO_TOKEN`, and the `VAULT_*` ones |
 
 `kubectl get resourceclasses` lists the classes in your cluster, and `kubectl get resourceclass redis -o yaml` shows the params of one. The files are in [config/classes](../config/classes). More details: [PostgreSQL](postgres.md), [Redis](redis.md), [MinIO](minio.md), [Vault and OpenBao](vault-and-openbao.md).
 
@@ -100,7 +100,7 @@ resources:
     services: [insights]
 ```
 
-Other parts of the preview can use an output with `{{.Resource.<name>.<output>}}`: the `params` of other resources, `configMapOverrides`, and `secretOverrides`.
+Other parts of the preview can use an output with `{{.Resource.<name>.<output>}}`: the `params` of other resources, `configMapOverrides`, and `secretOverrides` (including inside `ServiceProfile` `{{ .Baseline | ... }}` edits on ConfigMaps and Secrets).
 
 ```yaml
 secretOverrides:
@@ -237,7 +237,6 @@ Apply it with `kubectl apply`, and any preview can use `--resource queue=rabbitm
 | `outputs` | The values that services and other resources can use. |
 | `env` | The default variables: a map from variable to output. |
 | `database` | `Own` or `Shared` for databases. Klados runs migration Jobs from a Helm chart only when all databases of the preview are its own. |
-| `sleep` | Stops the workloads while the preview sleeps. Leave it off when a restart would lose data. |
 | `networkPolicy` | Lets only pods of the same preview connect. Default `true`. |
 | `allowedNamespaces` | Other namespaces that can connect, for example the one of an operator. |
 
@@ -272,7 +271,7 @@ prepare:
     command: ["make-template", "{{.Param.template}}"]
 ```
 
-Klados runs `job` before the `create` Job of a resource, unless it already ran for the same `key` in the last `maxAge`. It runs again when the Job changes. With an empty `maxAge`, it never runs.
+Klados runs `job` before the `create` Job of a resource, unless it already ran for the same `key` in the last `maxAge` (at least `1m`). It runs again when the Job changes. With an empty `maxAge`, it never runs.
 
 - `job` accepts the same fields as `create`, but it can't return values. With `continueOnFailure: true`, previews go on with what an earlier run made.
 - Only `{{.BaseNamespace}}` and `{{.Param.<name>}}` work here. A param that the preview itself set is an error, because one preview must not decide what the others get.

@@ -35,7 +35,7 @@ spec:
             size: 2Gi
 ```
 
-- **Network identity:** Klados also clones the headless Service that `spec.serviceName` names, as `<target>-<preview>`.
+- **Network identity:** Klados clones the baseline `Service` (matching `serviceName`, or `targetService`, falling back to `spec.serviceName` when no `Service` with that name exists) as `<target>-<preview>` and sets `spec.serviceName` on the cloned `StatefulSet` to `<target>-<preview>`.
 - **Volumes:** The clone keeps every entry of `volumeClaimTemplates`, unless a `volumeOverride` replaces it. Its pods get new, empty volumes. Klados deletes them with the preview, and not before.
 
 ---
@@ -79,7 +79,7 @@ Klados refuses to copy a workload with the annotation `klados.io/cloneable: "fal
 
 | Mode | Behavior |
 | --- | --- |
-| `ephemeralPVC` | Pre-creates a per-preview PVC (optionally shared across multiple services in the same preview via `pvc.sharedName`) and exposes `KLADOS_PVC_<VOL>=<pvcName>` to `preProvision` / `postTeardown` hooks. |
+| `ephemeralPVC` | Pre-creates a per-preview PVC (optionally shared across multiple services in the same preview via `pvc.sharedName`) and exposes `KLADOS_PVC_<VOL>=<pvcName>` to `preProvision`, `postReady`, and `postTeardown` hooks. |
 | `emptyDir` | Replaces the baseline volume with an isolated pod-local `emptyDir`. |
 | `subPath` | Prefixes container `volumeMounts[].subPath` with `<subPathPrefix>/<previewName>` (or `<previewName>`) on a shared volume. |
 | `configMap` / `secret` | Replaces the volume with a specified `ConfigMap` or `Secret`. |

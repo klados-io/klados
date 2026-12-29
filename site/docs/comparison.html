@@ -182,7 +182,7 @@
               </tr>
               <tr>
                 <td><strong>Shareable URLs &amp; routing</strong></td>
-                <td class="col-klados">Standard Gateway API subdomain <code>HTTPRoute</code>s (<code>&lt;preview&gt;.&lt;baseDomain&gt;</code>) inject W3C <code>baggage</code> via <code>RequestHeaderModifier</code>, plus direct W3C <code>baggage</code> header routes on baseline hostnames</td>
+                <td class="col-klados">Standard Gateway API subdomain <code>HTTPRoute</code>s (<code>&lt;preview&gt;.&lt;baseDomain&gt;</code>) inject W3C <code>baggage</code> via <code>RequestHeaderModifier</code> and automatically mount sibling routes on the same Gateway/hostname, plus direct W3C <code>baggage</code> header routes on baseline hostnames</td>
                 <td><code>share-ingress</code> injects W3C <code>baggage</code> and forwards through baseline ingress <em>(Teams/Enterprise)</em></td>
                 <td>Hosted/cluster preview URLs + browser extension injecting routing key <em>(SaaS / Enterprise)</em></td>
                 <td>Host Ingress / Gateway rules per vCluster; separate from baseline Gateway policies</td>
@@ -198,7 +198,7 @@
               </tr>
               <tr>
                 <td><strong>Helm &amp; manifest diffs</strong></td>
-                <td class="col-klados"><span class="pill pill-green">First-class</span><br /><a href="helm-and-manifests.html"><code>klados diff</code></a> / <code>--helm-chart</code> / <code>--manifests</code>: <code>podSpecPatch</code>, new PR workloads, <code>ConfigMap</code>/<code>Service</code>/<code>HTTPRoute</code> diffs; reports unsupported RBAC/CRD/Secret diffs</td>
+                <td class="col-klados"><span class="pill pill-green">First-class</span><br /><a href="helm-and-manifests.html"><code>klados diff</code></a> / <code>--helm-chart</code> / <code>--manifests</code>: <code>podSpecPatch</code>, new PR workloads, <code>ConfigMap</code>/<code>Service</code>/<code>HTTPRoute</code> diffs, <code>--jobs-as-hooks</code>, <code>--dry-run</code>; reports unsupported RBAC/CRD/Secret diffs</td>
                 <td>Workload image/config swaps (<code>copy_target</code>); not a Helm chart diffing engine</td>
                 <td>Sandbox <code>customizations</code> (JSON patches &amp; env overrides) on forked workloads; not a Helm chart differ</td>
                 <td><span class="pill pill-green">Full native</span><br />Real Helm / ArgoCD / CRD / RBAC installs inside each virtual cluster</td>
@@ -206,7 +206,7 @@
               </tr>
               <tr>
                 <td><strong>PostgreSQL &amp; databases</strong></td>
-                <td class="col-klados"><a href="postgres.html"><strong>PostgreSQL</strong></a>: empty, <code>pg_dump</code> copy of the schema or data, sub-second copy-on-write branches (PostgreSQL 18), and CloudNativePG snapshots. MySQL and MongoDB: empty. Any <a href="statefulsets.html"><code>StatefulSet</code></a>: empty or from a volume snapshot. Others with your own <code>ResourceClass</code></td>
+                <td class="col-klados"><a href="postgres.html"><strong>PostgreSQL</strong></a>: empty, <code>pg_dump</code> copy of the schema or data, sub-second copy-on-write branches (PostgreSQL 18, with automatic template creation/refresh via <code>prepare</code> &amp; <a href="previews-chart.html"><code>klados-previews</code></a>), CloudNativePG snapshots, and <code>postgres-shared</code>. MySQL and MongoDB: empty. Any <a href="statefulsets.html"><code>StatefulSet</code></a>: empty or from a volume snapshot. Others with your own <code>ResourceClass</code></td>
                 <td><strong>Broad native <code>db_branches</code></strong> <em>(Teams/Enterprise)</em>: Postgres, MySQL, MariaDB, MongoDB, MSSQL, Redis, CockroachDB, ClickHouse, Spanner, DynamoDB, S3, generic</td>
                 <td><strong>Resource Plugins</strong> (declarative provision/teardown workflows passing outputs into sandboxes; BYO DB scripts/operators)</td>
                 <td>Full DBs inside vCluster, or shared host DB via <code>fromHost</code> (BYO schema isolation)</td>
@@ -214,7 +214,7 @@
               </tr>
               <tr>
                 <td><strong>Redis, secrets &amp; stateful deps</strong></td>
-                <td class="col-klados"><a href="stateful-services.html"><code>ResourceClass</code>es</a> for Redis, OpenBao, Vault, MinIO, Redpanda, and OpenSearch, or your own in YAML, copies of <a href="vault.html">ESO stores</a>, <code>secretOverrides</code>, <code>StatefulSet</code> cloning, hooks</td>
+                <td class="col-klados"><a href="stateful-services.html"><code>ResourceClass</code>es</a> for Redis, OpenBao, Vault, MinIO, Redpanda, and OpenSearch, or your own in YAML, copies of <a href="vault.html">ESO stores</a>, <code>secretOverrides</code>, in-place <code>{{ .Baseline | ... }}</code> edits, <code>volumeOverrides</code> (<code>data: copy</code>), <code>StatefulSet</code> cloning, <code>preProvision</code>/<code>postReady</code>/<code>postTeardown</code> hooks</td>
                 <td>Ephemeral Redis branch + <code>generic</code> branch pods <em>(Teams/Enterprise)</em>; reads target pod secrets/files via agent</td>
                 <td>Declarative <strong>Resource Plugins</strong> (any stateful or cloud dependency) + sandbox env/volume mounts</td>
                 <td>Native Kubernetes <code>StatefulSet</code>, Secrets, and operators inside each vCluster</td>
@@ -230,7 +230,7 @@
               </tr>
               <tr>
                 <td><strong>Governance &amp; policies</strong></td>
-                <td class="col-klados"><code>KladosPolicy</code> / <code>KladosClusterPolicy</code>, CEL <code>ValidatingAdmissionPolicy</code>, locked <code>ServiceProfile</code> blueprints, default registry allowlists, <code>redactDevEnvKeys</code></td>
+                <td class="col-klados"><code>KladosPolicy</code> / <code>KladosClusterPolicy</code>, CEL <code>ValidatingAdmissionPolicy</code>, locked <code>ServiceProfile</code> blueprints (or turnkey <a href="previews-chart.html"><code>klados-previews</code></a> chart), default registry allowlists, <code>redactDevEnvKeys</code></td>
                 <td><code>MirrordPolicy</code> / <code>MirrordClusterPolicy</code> <em>(Teams/Enterprise)</em> for targets, queue filters &amp; DB branching</td>
                 <td>SaaS RBAC, cluster policies, SSO/SCIM <em>(Business/Enterprise)</em></td>
                 <td>Kubernetes RBAC + host <code>NetworkPolicy</code> + Platform policies/SSO <em>(Enterprise)</em></td>
@@ -270,11 +270,11 @@
           </li>
           <li>
             <strong>Database branching &amp; queue splitting:</strong>
-            mirrord offers a broader built-in <code>db_branches</code> catalog (Postgres, MySQL, MariaDB, MongoDB, MSSQL, Redis, CockroachDB, ClickHouse, Spanner, DynamoDB, S3, generic) and wire-level <strong>Queue Splitting</strong> on shared brokers (Kafka, SQS, RabbitMQ, GCP Pub/Sub, Azure Service Bus, NATS, Redis Pub/Sub, Temporal, BullMQ). Klados uses one mechanism for all tools: a <code>ResourceClass</code> in YAML describes how to create and delete a database, cache, or queue, and what to give to the services. It ships 13 classes, copies any <code>StatefulSet</code> with its data, and goes deepest on PostgreSQL (schema copies that keep the migration history, sub-second copy-on-write branches with a user of their own, and CloudNativePG snapshots). It has no data branching for MySQL and MongoDB beyond snapshots of their volumes.
+            mirrord offers a broader built-in <code>db_branches</code> catalog (Postgres, MySQL, MariaDB, MongoDB, MSSQL, Redis, CockroachDB, ClickHouse, Spanner, DynamoDB, S3, generic) and wire-level <strong>Queue Splitting</strong> on shared brokers (Kafka, SQS, RabbitMQ, GCP Pub/Sub, Azure Service Bus, NATS, Redis Pub/Sub, Temporal, BullMQ). Klados uses one mechanism for all tools: a <code>ResourceClass</code> in YAML describes how to create and delete a database, cache, or queue, and what to give to the services. It ships 13 classes, copies any <code>StatefulSet</code> with its data, and goes deepest on PostgreSQL (schema copies that keep the migration history, sub-second copy-on-write branches with automatic template refresh and a user of their own, and CloudNativePG snapshots). It has no data branching for MySQL and MongoDB beyond snapshots of their volumes.
           </li>
           <li>
             <strong>Helm &amp; manifest diffs:</strong>
-            Klados natively diffs PR Helm charts and rendered Kubernetes manifests (<a href="helm-and-manifests.html"><code>klados diff</code> / <code>--helm-chart</code> / <code>--manifests</code></a>) to safely apply <code>PodSpec</code> patches, ConfigMaps, Service ports, <code>HTTPRoute</code> rules, and new PR workloads under strict admission guardrails.
+            Klados natively diffs PR Helm charts and rendered Kubernetes manifests (<a href="helm-and-manifests.html"><code>klados diff</code> / <code>--helm-chart</code> / <code>--manifests</code></a>) to safely apply <code>PodSpec</code> patches, ConfigMaps, Service ports, <code>HTTPRoute</code> rules, migration <code>Job</code>s (<code>--jobs-as-hooks</code>), and new PR workloads under strict admission guardrails.
           </li>
           <li>
             <strong>Open source vs. commercial tiers:</strong>
@@ -292,15 +292,15 @@
         <ul>
           <li>
             <strong>Self-hosted Apache-2.0 CRDs vs. SaaS control plane:</strong>
-            Signadot runs a commercial SaaS control plane (dashboard, API, preview URLs, Smart Tests) connected to an in-cluster operator, metered by monthly sandboxes, devboxes, clusters, and resource plugins (self-hosted control plane is Enterprise-only). Klados runs 100% inside your cluster as Apache-2.0 Kubernetes CRDs with no external control plane and no usage caps.
+            Signadot runs a commercial SaaS control plane (dashboard, API, preview URLs, Smart Tests) connected to an in-cluster operator, metered by monthly sandboxes, devboxes, clusters, and resource plugins (self-hosted control plane is Enterprise-only). Klados runs 100% inside your cluster as Apache-2.0 Kubernetes CRDs (<code>PreviewEnvironment</code>, <code>ServiceProfile</code>, <code>ResourceClass</code>, <code>KladosPolicy</code>, <code>KladosClusterPolicy</code>) with no external control plane and no usage caps.
           </li>
           <li>
             <strong>DevMesh &amp; RouteGroups vs. sidecar-free Gateway API / GAMMA:</strong>
-            Signadot's built-in <strong>DevMesh</strong> injects a lightweight Go destination-side proxy sidecar into baseline pods via mutating webhook so clusters without Istio or Cilium still get request-level routing (it also integrates with Istio classic/Ambient and Linkerd). Signadot also provides <strong>RouteGroups</strong> for composing multiple independent PR sandboxes dynamically and a <strong>Routes API</strong> for shared-broker Kafka/RabbitMQ consumer filtering. Klados never injects sidecars into baseline pods, relying on Gateway API / GAMMA or mesh-free <code>rewriteServiceUrls</code>.
+            Signadot's built-in <strong>DevMesh</strong> injects a lightweight Go destination-side proxy sidecar into baseline pods via mutating webhook so clusters without Istio or Cilium still get request-level routing (it also integrates with Istio classic/Ambient and Linkerd). Signadot also provides <strong>RouteGroups</strong> for composing multiple independent PR sandboxes dynamically and a <strong>Routes API</strong> for shared-broker Kafka/RabbitMQ consumer filtering. Klados never injects sidecars into baseline pods, relying on Gateway API / GAMMA or mesh-free <code>rewriteServiceUrls</code>. Multi-service previews are declared together in one <code>PreviewEnvironment</code> (or merged incrementally across terminals with <code>klados dev</code>).
           </li>
           <li>
             <strong>Resource classes vs. Resource Plugins:</strong>
-            Signadot handles databases and queues via declarative <strong>Resource Plugins</strong> (custom provision/teardown workflows). Klados has the same idea as a Kubernetes API: a <code>ResourceClass</code> has objects, a create Job, a delete Job, and outputs. Classes for the usual tools are included, and <code>preProvision</code>/<code>postTeardown</code> hooks cover steps of a single service.
+            Signadot handles databases and queues via declarative <strong>Resource Plugins</strong> (custom provision/teardown workflows). Klados has the same idea as a Kubernetes API: a <code>ResourceClass</code> has objects, an optional shared <code>prepare</code> Job, a <code>create</code> Job, a <code>delete</code> Job, and outputs. Classes for the usual tools are included, <code>preProvision</code>/<code>postReady</code>/<code>postTeardown</code> hooks cover steps of a single service, and <code>klados diff</code> adds changes from PR Helm charts.
           </li>
         </ul>
       </section>
@@ -322,11 +322,11 @@
           </li>
           <li>
             <strong>Where vCluster wins decisively—CRD, RBAC &amp; operator PRs:</strong>
-            Klados intentionally blocks PR manifest diffs that change <code>CRD</code>s, RBAC (<code>Role</code>/<code>ClusterRole</code>/<code>RoleBinding</code>), <code>ServiceAccount</code>s, or cluster-scoped operators. vCluster gives every PR a genuine Kubernetes API server so breaking CRD upgrades, custom controllers, admission webhooks, and full platform Helm stacks can be tested safely.
+            Klados intentionally blocks PR manifest diffs that change <code>CRD</code>s, RBAC (<code>Role</code>/<code>ClusterRole</code>/<code>RoleBinding</code>), <code>ServiceAccount</code>s, <code>Ingress</code>, or cluster-scoped operators (<code>--on-unsupported-diff</code>). vCluster gives every PR a genuine Kubernetes API server so breaking CRD upgrades, custom controllers, admission webhooks, and full platform Helm stacks can be tested safely.
           </li>
           <li>
             <strong>Included OSS capabilities:</strong>
-            Core vCluster is Apache-2.0 OSS, while <strong>Sleep Mode (auto-sleep/wake)</strong>, automated preview templates/UI, SSO, and enterprise snapshot/external-DB options require commercial <strong>vCluster Platform</strong>. Klados includes idle scale-to-zero, PostgreSQL/Redis/ESO branching, and <code>klados dev</code> hot reload in Apache-2.0 OSS.
+            Core vCluster is Apache-2.0 OSS, while <strong>Sleep Mode (auto-sleep/wake)</strong>, automated preview templates/UI, SSO, and enterprise snapshot/external-DB options require commercial <strong>vCluster Platform</strong>. Klados includes isolated databases, caches, and ESO stores, <code>klados dev</code> hot reload, and automatic TTL cleanup in Apache-2.0 OSS.
           </li>
         </ul>
       </section>
@@ -340,7 +340,7 @@
         <ul>
           <li>
             <strong>Local debugging tool vs. preview environment platform:</strong>
-            Telepresence connects your laptop to a cluster via <code>telepresence connect</code> and supports <code>intercept</code> (with OSS <code>--http-header</code> and <code>baggage[...]</code> filtering), <code>replace</code>, <code>wiretap</code> (non-destructive traffic mirroring), and <code>ingest</code>. It does not provision in-cluster PR previews, isolated PostgreSQL/Redis/OpenBao/MinIO/ESO state, Helm chart diffs, OSS shareable preview subdomains, TTL/idle scale-to-zero, or <code>ServiceProfile</code>/<code>KladosPolicy</code> guardrails.
+            Telepresence connects your laptop to a cluster via <code>telepresence connect</code> and supports <code>intercept</code> (with OSS <code>--http-header</code> and <code>baggage[...]</code> filtering), <code>replace</code>, <code>wiretap</code> (non-destructive traffic mirroring), and <code>ingest</code>. It does not provision in-cluster PR previews, isolated PostgreSQL/Redis/OpenBao/MinIO/ESO state, Helm chart diffs, OSS shareable preview subdomains, automatic TTL cleanup, or <code>ServiceProfile</code>/<code>KladosPolicy</code> guardrails.
           </li>
           <li>
             <strong>Zero-<code>sudo</code> tunnel/sync vs. Root Daemon &amp; Traffic Agent:</strong>
@@ -357,7 +357,7 @@
       <section id="when-to-choose" class="docs-section">
         <h2>Which tool should you choose?</h2>
         <div class="callout">
-          <strong>Choose Klados</strong> when you want <strong>100% Apache-2.0 open-source, self-hosted</strong> multi-service PR previews <em>and</em> local hot reload (<code>klados dev</code>) on a shared staging cluster—with zero privileged agents on baseline pods, Gateway API / GAMMA (or mesh-free <code>rewriteServiceUrls</code>), turnkey PostgreSQL/Redis/ESO/Vault/MinIO isolation, PR Helm/manifest diffing, idle scale-to-zero, and strict <code>ServiceProfile</code>/<code>KladosPolicy</code> governance.
+          <strong>Choose Klados</strong> when you want <strong>100% Apache-2.0 open-source, self-hosted</strong> multi-service PR previews <em>and</em> local hot reload (<code>klados dev</code>) on a shared staging cluster—with zero privileged agents on baseline pods, Gateway API / GAMMA (or mesh-free <code>rewriteServiceUrls</code>), isolated databases, caches, queues, and secrets, PR Helm/manifest diffing, and strict <code>ServiceProfile</code>/<code>KladosPolicy</code> governance.
         </div>
         <div class="callout callout-cyan">
           <strong>Choose mirrord</strong> when you have budget for mirrord for Teams/Enterprise and specifically need mesh-free socket interception without app propagation, <strong>wire-level Queue Splitting</strong> on shared Kafka/SQS/RabbitMQ/PubSub brokers, or turnkey automated <code>db_branches</code> for MySQL, MongoDB, MSSQL, ClickHouse, DynamoDB, or Spanner.

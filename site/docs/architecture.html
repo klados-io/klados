@@ -107,7 +107,7 @@
       </p>
 
       <!-- HTTPRoutes, ServiceProfiles, and Policies -->
-      <section id="proxy-profiles" class="docs-section">
+      <section id="routing-profiles" class="docs-section">
         <h2>Gateway API <code>HTTPRoute</code>s, <code>ServiceProfile</code>, and <code>KladosPolicy</code></h2>
         <ul>
           <li>
@@ -116,23 +116,15 @@
           </li>
           <li>
             <strong>Sibling routes:</strong>
-            The preview hostname also gets a copy of every other baseline <code>HTTPRoute</code> in the same namespace that has the same Gateway and a hostname in common with a copied route, so an unswapped <code>/api</code>, or a deny rule in a route of its own, works there without extra settings. A route with a wider hostname, such as <code>*.example.com</code>, isn't copied. To add a route of another hostname or Gateway, list it in <code>routing.extraHttpRouteRefs</code>.
-          </li>
-          <li>
-            <strong>Applications that need <code>Authorization</code> themselves:</strong>
-            Set <code>--auth-cookie</code> (<code>proxy.auth.cookie</code> in the chart) so that the browser logs in to the proxy once and then sends a cookie, or <code>--auth-header</code> (<code>proxy.auth.header</code>) so that API clients send the proxy's credential in another header. The proxy removes only its own credential, cookie, and header from the request.
-          </li>
-          <li>
-            <strong>WebSockets and streams:</strong>
-            An open connection keeps the preview awake, and it also extends the TTL. For Gateways that pass a WebSocket upgrade only when the backend <code>Service</code> asks for it, such as APISIX, set <code>proxy.service.appProtocol: kubernetes.io/ws</code>. In your own routes, the proxy's <code>Service</code> is <code>klados-controller-manager-proxy</code>, or <code>&lt;fullnameOverride&gt;-proxy</code> when you set <code>fullnameOverride</code>.
+            The preview hostname also gets a copy of every other baseline <code>HTTPRoute</code> in the same namespace that has the same Gateway and a hostname in common with a copied route, so an unswapped <code>/api</code>, or a deny rule in a route of its own, works there without extra settings. Klados follows these routes when they change. A route with a wider hostname, such as <code>*.example.com</code>, isn't copied. Where a sibling has the exact same match as a copied route, the copied route wins. To add a route of another hostname or Gateway, list it in <code>routing.extraHttpRouteRefs</code>.
           </li>
           <li>
             <strong><code>ServiceProfile</code> (<code>sp</code>):</strong>
-            Platform-owned blueprints that map logical apps (for example, <code>backend</code> to <code>api-server</code> or one-to-many Nx deployments) with locked <code>volumeOverrides</code> (<code>emptyDir</code>, <code>ephemeralPVC</code>, or <code>subPath</code>), <code>configMapOverrides</code>, environment variables that turn off background sweeps, resources such as databases and caches, <code>cloneable: false</code> guards, and stateful <code>preProvision</code> and <code>postTeardown</code> hooks that emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>.
+            Platform-owned blueprints that map logical apps (for example, <code>backend</code> to <code>api-server</code> or one-to-many Nx deployments) with locked <code>volumeOverrides</code> (<code>emptyDir</code>, <code>ephemeralPVC</code>, <code>subPath</code>, <code>configMap</code>, <code>secret</code>, or <code>replace</code>), <code>configMapOverrides</code> and <code>secretOverrides</code> (including in-place baseline edits with <code>{{ .Baseline | replace / regexReplace / jq }}</code>), environment variables that turn off background sweeps, resources such as databases and caches, <code>cloneable: false</code> guards, and stateful <code>preProvision</code>, <code>postReady</code>, and <code>postTeardown</code> hooks that emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>.
           </li>
           <li>
             <strong><code>KladosPolicy</code>, <code>KladosClusterPolicy</code>, and CEL <code>ValidatingAdmissionPolicy</code>:</strong>
-            Enforces <code>requireServiceProfile</code>, <code>blockCustomHooks</code>, <code>blockCustomVolumeOverrides</code>, image registry allowlists, <code>allowedResources</code>, <code>maxTtl</code>, namespace quotas, and same-namespace isolation at both admission and reconcile time.
+            Enforces <code>requireServiceProfile</code>, <code>blockCustomHooks</code>, <code>blockCustomResources</code>, <code>blockCustomVolumeOverrides</code>, <code>blockCallerSecretRefs</code>, <code>blockManifestOverrides</code>, <code>blockNewWorkloads</code>, <code>newWorkloadProfile</code>, <code>imageEnvVars</code>, dev-mode guardrails, image registry allowlists, <code>allowedResources</code>, <code>maxTtl</code>, namespace quotas, and same-namespace isolation at both admission and reconcile time.
           </li>
         </ul>
       </section>
@@ -145,7 +137,7 @@
         </p>
         <ul>
           <li><strong>A class or a copy only says what the objects are.</strong> A <code>ResourceClass</code> is a YAML file with templates. A copy reads the original, such as a <code>StatefulSet</code>, from the cluster.</li>
-          <li><strong>The engine does everything else, the same way for all tools.</strong> It applies the objects, marks them as belonging to the preview and the resource, waits until they are ready, runs the create Job, passes on the outputs, stops workloads while the preview sleeps, and removes objects that a resource no longer has.</li>
+          <li><strong>The engine does everything else, the same way for all tools.</strong> It applies the objects, marks them as belonging to the preview and the resource, waits until they are ready, runs any shared <code>prepare</code> Job and the resource's <code>create</code> Job, passes on the outputs, and removes objects that a resource no longer has.</li>
           <li><strong>Cleanup needs only the status.</strong> Klados records each object in <code>status.resources</code> before it creates it, and the delete Job before the create Job runs. It can therefore clean up after a class, a profile, or the original of a copy is gone.</li>
         </ul>
         <p>To support another tool, <a href="stateful-services.html#write-a-class">add a class</a>. The code of Klados doesn't change.</p>
@@ -181,7 +173,7 @@
               <tr>
                 <td>Background workers (<code>worker-service</code>)</td>
                 <td><span class="pill pill-green">No</span></td>
-                <td>Injected <code>DATABASE_URL</code> and <code>REDIS_URL</code> environment variables</td>
+                <td>Direct connection to the resources of the preview through environment variables</td>
               </tr>
               <tr>
                 <td>Direct preview-to-preview calls (<code>routing.rewriteServiceUrls: true</code>)</td>
@@ -218,6 +210,21 @@
           For every workload with <code>meshRouting: true</code> in a cloneable <code>ServiceProfile</code>, Klados also keeps a route that sends all calls to the baseline <code>Service</code>. A mesh such as Cilium cuts the open connections to a <code>Service</code> when its first route appears and when its last one goes. With the permanent route, previews come and go without that.
         </p>
 
+        <h3>Cilium</h3>
+        <ul>
+          <li>Calls to a routed <code>Service</code> pass through the node's Envoy, also outside previews. A call without any data for 300 seconds is cut. Send keep-alives on long streams, or raise <code>envoy.streamIdleTimeoutDurationSeconds</code> in the Cilium Helm chart.</li>
+          <li>Traffic that enters through a <code>Gateway</code> doesn't use mesh routes. Set <code>httpRouteRef</code> for it.</li>
+        </ul>
+
+        <h3>Combine mesh routing with URL rewriting</h3>
+        <p>
+          Mesh routing follows the header of an incoming request. Work that a copy starts by itself, such as a timer or a startup task, has no header and calls the baseline services. Set <code>routing.rewriteServiceUrls: true</code> as well, so the copies call each other directly, and the mesh covers the calls that go through services without a copy.
+        </p>
+
+        <div class="callout callout-amber">
+          <strong>Don't forward <code>baggage</code> to third parties:</strong> Services that forward <code>baggage</code> should do so only for hosts inside the cluster. OpenTelemetry's baggage propagator adds the header to every outgoing request, so third parties also receive the preview's token unless restricted to cluster-internal hosts.
+        </div>
+
         <h3>Generated GAMMA <code>HTTPRoute</code></h3>
         <div class="terminal">
           <div class="terminal-bar">
@@ -240,7 +247,7 @@ spec:
         - headers:
             - type: RegularExpression
               name: baggage
-              value: '(?:^|.*,)\s*klados-preview=pr-42(?:\s*[;,].*|$)'
+              value: '(?:^|.*,)\s*klados-preview=&lt;token&gt;(?:\s*[;,].*|$)'
       backendRefs:
         - name: billing-service-pr-42
           port: 80
@@ -249,7 +256,7 @@ spec:
           port: 80</pre>
         </div>
         <p>
-          Klados standardizes on the W3C <code>baggage</code> header with a Gateway API <code>RegularExpression</code> match so OpenTelemetry SDKs propagate preview context across services automatically.
+          Klados standardizes on the W3C <code>baggage</code> header with a Gateway API <code>RegularExpression</code> match so OpenTelemetry SDKs propagate preview context across services automatically. By default (<code>randomHeaderValue: true</code>), <code>&lt;token&gt;</code> is a generated random hex token unless you set <code>routing.headerValue</code> or <code>routing.randomHeaderValue: false</code>.
         </p>
       </section>
 
@@ -285,8 +292,11 @@ spec:
         <ul>
           <li><strong>Turn off background sweeps:</strong> Use <code>envOverrides</code> in a locked <code>ServiceProfile</code> (applied last so callers can't override them) to disable background sweepers in previews.</li>
           <li><strong>Mark services non-cloneable:</strong> Annotate a baseline <code>Deployment</code> or <code>StatefulSet</code> with <code>klados.io/cloneable: "false"</code> (or set <code>cloneable: false</code> on its <code>ServiceProfile</code>) so Klados refuses to clone it.</li>
+          <li><strong>Policy enforcement for <code>klados-agent</code>:</strong> Configure <code>policy.allowedImageRegistries</code>, <code>allowedServices</code> / <code>deniedServices</code>, and <code>maxPreviewsPerNamespace</code> (or a <code>KladosPolicy</code> / <code>KladosClusterPolicy</code>) whenever CI pipelines or AI agents use the <code>klados-agent</code> role, so untrusted images can't inherit baseline <code>ServiceAccount</code> or <code>Secret</code> resources.</li>
           <li><strong>Same-namespace isolation:</strong> Cross-namespace references where <code>spec.baseNamespace</code> differs from <code>metadata.namespace</code> are denied by default (<code>--allow-cross-namespace=false</code>).</li>
-          <li><strong>Supported workload kinds:</strong> Klados clones <code>Deployment</code> and <code>StatefulSet</code> resources. Use <code>spec.hooks.preProvision</code> and <code>spec.hooks.postTeardown</code> for one-off tasks instead of cloning baseline <code>CronJob</code> or <code>Job</code> objects.</li>
+          <li><strong>Who can create <code>ResourceClass</code>es:</strong> Klados creates the objects of a <code>ResourceClass</code> with its own permissions and trusts the images in it. Classes are cluster-scoped for this reason—let only cluster administrators change them.</li>
+          <li><strong>Operator <code>Secret</code> access:</strong> The operator requires <code>Secret</code> access in its watched namespace to read Secrets named by resource classes and copies, and to manage preview Secrets (<code>prev-*-secrets</code>, <code>klados-resource-*</code>, <code>prev-*-dev-auth</code>, and cloned <code>sec-*</code> Secrets). Scope the operator with <code>--watch-namespace=&lt;namespace&gt;</code> in multi-tenant clusters.</li>
+          <li><strong>Supported workload kinds:</strong> Klados clones <code>Deployment</code> and <code>StatefulSet</code> resources. Use <code>spec.hooks.preProvision</code>, <code>spec.hooks.postReady</code>, and <code>spec.hooks.postTeardown</code> (or <code>--jobs-as-hooks</code> for PR manifest Jobs) instead of cloning baseline <code>CronJob</code> or <code>Job</code> objects.</li>
         </ul>
       </section>
 
@@ -318,7 +328,7 @@ spec:
 
     <aside class="docs-toc" aria-label="On this page">
       <div class="docs-toc-title">On this page</div>
-      <a class="docs-toc-link active" href="#proxy-profiles">Proxy, profiles &amp; policies</a>
+      <a class="docs-toc-link active" href="#routing-profiles">Routing, profiles &amp; policies</a>
       <a class="docs-toc-link" href="#resources">Resources</a>
       <a class="docs-toc-link" href="#mesh-requirements">GAMMA mesh &amp; baggage</a>
       <a class="docs-toc-link" href="#db-redis-why">Why env injection for DB</a>

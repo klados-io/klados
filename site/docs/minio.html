@@ -157,7 +157,7 @@ spec:
       params:
         buckets: uploads,exports</pre>
         </div>
-        <p>Klados runs one pod with a volume, a random password, and a <code>NetworkPolicy</code> that lets only the preview connect. It creates the buckets, and sets <code>S3_ENDPOINT</code>, <code>AWS_ACCESS_KEY_ID</code>, and <code>AWS_SECRET_ACCESS_KEY</code>. The pod stops while the preview sleeps, and keeps its data. Port 9001 has the web console.</p>
+        <p>Klados runs one pod with a volume, a random password, and a <code>NetworkPolicy</code> that lets only the preview connect. It creates the buckets, and sets <code>S3_ENDPOINT</code>, <code>AWS_ACCESS_KEY_ID</code>, and <code>AWS_SECRET_ACCESS_KEY</code>. Port 9001 has the web console.</p>
         <div class="table-wrap">
           <table>
             <thead>
@@ -248,7 +248,7 @@ spec:
       <section id="policy" class="docs-section">
         <h2>Policy</h2>
         <ul>
-          <li><code>blockCustomResources: true</code> and <code>blockCustomHooks: true</code> let only a <code>ServiceProfile</code> add storage or use the Secret <code>staging-minio-admin</code>.</li>
+          <li><code>blockCustomResources: true</code>, <code>blockCustomHooks: true</code>, and <code>blockCallerSecretRefs: true</code> let only a <code>ServiceProfile</code> add storage or reference existing Secrets such as <code>staging-minio-admin</code>.</li>
           <li><code>allowedImageRegistries</code> applies to <code>image</code> and <code>mcImage</code> when a preview or profile sets them, and to the images of hooks.</li>
         </ul>
       </section>

@@ -43,7 +43,7 @@ variables:
 How the template works:
 
 1. `build_affected_apps` runs `npx --yes nx show projects --affected --type=app --json | jq -r '.[]'`, builds and pushes only affected images to `$CI_REGISTRY_IMAGE`, and passes `AFFECTED_APPS` via a `dotenv` artifact.
-2. `deploy_preview` runs in `ghcr.io/klados-io/klados-cli:latest`, expands each affected app via `APP_DEPLOYMENTS_MAP` (or cluster-side `ServiceProfile` CRDs), executes `klados up --wait --json`, and exports `PREVIEW_URL` in `deploy.env`.
+2. `deploy_preview` runs in `ghcr.io/klados-io/klados-cli:latest`, expands each affected app via `APP_DEPLOYMENTS_MAP` (or falls back to `INGRESS_APPS` → `,route=${app}${ROUTE_SUFFIX}`, `WORKER_APPS` → bare `--swap ${app}=${IMG}`, and all other apps → `,mesh=true`), executes `klados up --wait --json`, and exports `PREVIEW_URL` in `deploy.env`.
 3. `stop_preview` runs automatically via `on_stop` and `auto_stop_in: 24 hours` with `allow_failure: true` and `GIT_STRATEGY: none`.
 
 ---
@@ -82,7 +82,7 @@ How the template works:
       --namespace "${PREVIEW_NAMESPACE}" \
       ${{ steps.nx.outputs.swaps }} \
       --base-domain "${BASE_DOMAIN}" \
-      --unified-subdomain --random-header \
+      --unified-subdomain \
       --resource db=postgres --resource cache=redis \
       --wait --json
 ```
@@ -91,4 +91,4 @@ How the template works:
 
 ## `APP_DEPLOYMENTS_MAP` vs `ServiceProfile`
 
-If you define cluster-side `ServiceProfile` CRDs named after your Nx projects (for example, `ServiceProfile/backend` and `ServiceProfile/monitoring`), CI only needs to pass `--swap <app>=<image>` and doesn't need to maintain `APP_DEPLOYMENTS_MAP` JSON in CI variables.
+If you define cluster-side `ServiceProfile` CRDs named after your Nx projects (for example, `ServiceProfile/backend` and `ServiceProfile/monitoring`), CI only needs to pass bare `--swap <app>=<image>` and doesn't need to maintain `APP_DEPLOYMENTS_MAP` JSON in CI variables. When using `deploy/gitlab/.gitlab-ci.preview.yml` with `ServiceProfile`s instead of `APP_DEPLOYMENTS_MAP`, list those apps in `WORKER_APPS` so the template emits bare `--swap <app>=<image>` without appending `,route=...` or `,mesh=true`.

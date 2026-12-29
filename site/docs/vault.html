@@ -145,7 +145,7 @@
   - name: vault
     class: openbao # or vault</pre>
         </div>
-        <p>Klados runs one pod in dev mode: unsealed, with a random root token, and with an empty KV version 2 store at <code>secret/</code>. Services get <code>VAULT_ADDR</code> and <code>VAULT_TOKEN</code>, and with <code>openbao</code> also <code>BAO_ADDR</code> and <code>BAO_TOKEN</code>. The data is in memory only, so the pod keeps running while the preview sleeps.</p>
+        <p>Klados runs one pod in dev mode: unsealed, with a random root token, and with an empty KV version 2 store at <code>secret/</code>. Services get <code>VAULT_ADDR</code> and <code>VAULT_TOKEN</code>, and with <code>openbao</code> also <code>BAO_ADDR</code> and <code>BAO_TOKEN</code>. Params are <code>image</code> (default <code>hashicorp/vault:1.18</code> or <code>openbao/openbao:2.2.0</code>) and <code>memory</code> (default <code>256Mi</code>). Outputs are <code>url</code>, <code>token</code>, <code>host</code>, and <code>secretName</code>.</p>
         <p>Other pods can't connect, except those of the preview and of the namespace <code>external-secrets</code>. If ESO runs in another namespace, copy the class and change <code>allowedNamespaces</code>.</p>
         <h3 id="fill-it">Fill it</h3>
         <p>Copy the class under a new name, and add a Job that loads what your services expect. It runs once, before any service or hook starts:</p>
@@ -301,7 +301,7 @@ spec:
         </div>
         <p>Klados does this:</p>
         <ol>
-          <li>It creates a <code>SecretStore</code> for the preview from the settings of the original, with your <code>params</code> on top. It is always a namespaced store, even when the original is a <code>ClusterSecretStore</code>, so Klados needs no rights on cluster-wide stores.</li>
+          <li>It creates a <code>SecretStore</code> for the preview from the settings of the original, with your <code>params</code> on top (exporting the new store's name as the <code>name</code> output). It is always a namespaced store, even when the original is a <code>ClusterSecretStore</code>, so Klados needs only read-only (<code>get</code>/<code>list</code>/<code>watch</code>) rights on cluster-wide stores, never write rights.</li>
           <li>It finds the ExternalSecrets that use the original store and fill a Secret that the preview's pods read, and copies them. The copies read the same keys (<code>remoteRef</code>) from the new store. To choose them yourself, set <code>externalSecrets: "a,b"</code>. They must use the original store, and only a <code>ServiceProfile</code> can choose one that no service of the preview uses.</li>
           <li>It waits until the new store and each copy are <code>Ready</code>, and gives the pods of the preview the new Secrets instead of the old ones.</li>
         </ol>
@@ -324,7 +324,7 @@ spec:
         DATABASE_URL: "{{.Resource.db.url}}"
         REDIS_URL: "{{.Resource.cache.url}}"</pre>
         </div>
-        <p>Klados copies the Secret <code>app-secrets</code>, changes these keys, and gives the preview's containers and init containers the copy wherever they use the original: in volumes, <code>envFrom</code>, and <code>secretKeyRef</code>. If ESO also fills <code>app-secrets</code> through a copied store, the override applies on top of that Secret.</p>
+        <p>Klados copies the Secret <code>app-secrets</code>, changes these keys, and gives the preview's containers and init containers the copy wherever they use the original: in volumes, <code>envFrom</code>, and <code>secretKeyRef</code>. If ESO also fills <code>app-secrets</code> through a copied store, the override applies on top of that Secret. In a <code>ServiceProfile</code>, you can also edit a baseline key in place with <a href="reference.html#edit-baseline-value"><code>{{ .Baseline | replace ... }}</code> / <code>regexReplace</code> / <code>jq</code></a>.</p>
       </section>
 
       <section id="policy" class="docs-section">

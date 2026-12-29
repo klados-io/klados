@@ -124,7 +124,7 @@
       <section id="install" class="docs-section">
         <h2>Install <code>klados-operator</code></h2>
         <p>
-          Install the operator in your cluster using either the single-file manifest or the OCI Helm chart. Both create the <code>klados-system</code> namespace, all four CRDs (<code>PreviewEnvironment</code>, <code>ServiceProfile</code>, <code>KladosPolicy</code>, and <code>KladosClusterPolicy</code>), least-privilege RBAC, and the controller <code>Deployment</code>.
+          Install the operator in your cluster using either the single-file manifest or the OCI Helm chart. Both create the <code>klados-system</code> namespace, all five CRDs (<code>PreviewEnvironment</code>, <code>ServiceProfile</code>, <code>ResourceClass</code>, <code>KladosPolicy</code>, and <code>KladosClusterPolicy</code>), least-privilege RBAC, and the controller <code>Deployment</code>.
         </p>
 
         <div class="terminal" data-term-tabs>
@@ -146,15 +146,16 @@ kubectl apply -f https://klados.io/classes.yaml   # postgres, redis, and other c
 
           <div class="term-panel" data-term-panel="helm">
 <pre>helm install klados oci://ghcr.io/klados-io/charts/klados \
-  --namespace klados-system --create-namespace</pre>
+  --namespace klados-system --create-namespace \
+  --set 'policy.allowedImageRegistries={ghcr.io/myorg/}'</pre>
           </div>
         </div>
 
         <p>
-          Use the Helm chart when you want to configure policy flags (such as <code>--allowed-image-registries</code> or <code>--watch-namespace</code>), or install the CEL <code>ValidatingAdmissionPolicy</code>. The chart installs the <a href="stateful-services.html#classes-that-klados-ships">resource classes</a> too, unless you set <code>resourceClasses.install=false</code>.
+          The operator fails closed until an image registry allowlist is configured (via <code>policy.allowedImageRegistries</code> in Helm, a namespace <code>KladosPolicy</code>, or a <code>KladosClusterPolicy</code>; for a local single-user cluster you can pass <code>--set policy.requireImageAllowlist=false</code>). Use the Helm chart when you want to configure policy values (such as <code>policy.allowedImageRegistries</code> or <code>watchNamespace</code>), or install the CEL <code>ValidatingAdmissionPolicy</code> (<code>admissionPolicy.enabled=true</code>). The chart installs the <a href="stateful-services.html#classes-that-klados-ships">resource classes</a> too, unless you set <code>resourceClasses.install=false</code>.
         </p>
         <p>
-          To set up the services that previews can swap, use the <a href="previews-chart.html"><code>klados-previews</code> chart</a>.
+          To set up the services that previews can swap—along with a namespace <code>KladosPolicy</code> and optional shared PostgreSQL server—use the <a href="previews-chart.html"><code>klados-previews</code> chart</a>.
         </p>
         <p>
           <code>helm upgrade</code> doesn't update CRDs. Before you upgrade the chart, run <code>helm show crds oci://ghcr.io/klados-io/charts/klados | kubectl apply --server-side -f -</code>.
@@ -165,7 +166,7 @@ kubectl apply -f https://klados.io/classes.yaml   # postgres, redis, and other c
       <section id="install-cli" class="docs-section">
         <h2>Install the <code>klados</code> CLI</h2>
         <p>
-          Install the <code>klados</code> binary on macOS or Linux. Pass <code>--operator</code> to deploy the operator at the same time, or use the published <code>ghcr.io/klados-io/klados-cli:latest</code> container image in CI pipelines:
+          Install the <code>klados</code> binary on macOS or Linux. Pass <code>--operator</code> to deploy the operator and built-in resource classes at the same time, or use the published <code>ghcr.io/klados-io/klados-cli:latest</code> container image in CI pipelines:
         </p>
         <div class="terminal" data-term-tabs>
           <div class="terminal-bar">
@@ -198,7 +199,7 @@ kubectl apply -f https://klados.io/classes.yaml   # postgres, redis, and other c
       <section id="quickstart" class="docs-section">
         <h2>Spin up your first preview</h2>
         <p>
-          Use repeatable <code>--swap</code> flags to deploy every changed service into a single preview environment, wait for readiness, and tear it down when you're finished:
+          Once your namespace has an image registry allowlist (via Helm <code>policy.allowedImageRegistries</code> or a <code>KladosPolicy</code>), use repeatable <code>--swap</code> flags to deploy every changed service into a single preview environment, wait for readiness, and tear it down when you're finished (Klados generates a random W3C <code>baggage</code> routing token by default):
         </p>
         <div class="terminal">
           <div class="terminal-bar">
@@ -209,7 +210,7 @@ kubectl apply -f https://klados.io/classes.yaml   # postgres, redis, and other c
 klados up pr-42 -n staging \
   --swap api-service=ghcr.io/org/api-service:pr-42 \
   --swap web-app=ghcr.io/org/web-app:pr-42 \
-  --base-domain staging.example.com --unified-subdomain --random-header \
+  --base-domain staging.example.com --unified-subdomain \
   --resource db=postgres --resource cache=redis \
   --wait
 
@@ -227,6 +228,11 @@ klados down pr-42 -n staging --wait</pre>
       <section id="explore" class="docs-section">
         <h2>Explore the documentation</h2>
         <div class="doc-cards">
+          <a class="doc-card" href="previews-chart.html">
+            <span class="doc-card-kicker">Getting started</span>
+            <span class="doc-card-title">Set up with Helm</span>
+            <span class="doc-card-desc">Define <code>ServiceProfile</code>s, namespace <code>KladosPolicy</code>, and an optional shared PostgreSQL server in one <code>values.yaml</code>.</span>
+          </a>
           <a class="doc-card" href="comparison.html">
             <span class="doc-card-kicker">Getting started</span>
             <span class="doc-card-title">Comparison</span>
@@ -236,6 +242,11 @@ klados down pr-42 -n staging --wait</pre>
             <span class="doc-card-kicker">Core concepts</span>
             <span class="doc-card-title">Architecture &amp; routing</span>
             <span class="doc-card-desc">Learn how Gateway API <code>HTTPRoute</code>s, W3C <code>baggage</code>, <code>ServiceProfile</code>, <code>KladosPolicy</code>, and GAMMA mesh routing work.</span>
+          </a>
+          <a class="doc-card" href="zero-code.html">
+            <span class="doc-card-kicker">Core concepts</span>
+            <span class="doc-card-title">Zero-code integration</span>
+            <span class="doc-card-desc">Map custom database/cache variable names and propagate W3C <code>baggage</code> with OpenTelemetry or a preload script.</span>
           </a>
           <a class="doc-card" href="helm-and-manifests.html">
             <span class="doc-card-kicker">Core concepts</span>
@@ -260,7 +271,7 @@ klados down pr-42 -n staging --wait</pre>
           <a class="doc-card" href="runtimes.html">
             <span class="doc-card-kicker">Runtimes &amp; CRDs</span>
             <span class="doc-card-title">Agent Substrate &amp; custom runtimes</span>
-            <span class="doc-card-desc">Isolate CRD-driven control planes (like Agent Substrate <code>Actor</code>/<code>ActorTemplate</code>) with hooks, FQDN callbacks, and baseline-image cloning.</span>
+            <span class="doc-card-desc">Isolate CRD-driven control planes (like Agent Substrate <code>atespace</code>s) with <code>ResourceClass</code>es, hooks, FQDN callbacks, and baseline-image cloning.</span>
           </a>
           <a class="doc-card" href="reference.html">
             <span class="doc-card-kicker">Reference</span>

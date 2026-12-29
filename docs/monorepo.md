@@ -62,4 +62,18 @@ Klados is built for multi-service monorepos: detect which apps a pull request ac
       SWAPS="${SWAPS} --swap web-app=${IMG}"
     fi
     echo "swaps=${SWAPS}" >> "$GITHUB_OUTPUT"
+
+- name: Deploy multi-service preview
+  if: steps.build.outputs.swaps != ''
+  run: |
+    # shellcheck disable=SC2086
+    klados up "pr-${{ github.event.pull_request.number }}" \
+      --namespace "${PREVIEW_NAMESPACE}" \
+      ${{ steps.build.outputs.swaps }} \
+      --base-domain "${BASE_DOMAIN}" \
+      --unified-subdomain \
+      --resource db=postgres --resource cache=redis \
+      --wait --json
 ```
+
+> Bare `--swap api-service=${IMG}` and `--swap web-app=${IMG}` assume a `ServiceProfile` in the baseline namespace sets `httpRouteRef` (and any mesh/resource bindings). Without a `ServiceProfile`, append `,route=<httproute-name>` to ingress services.

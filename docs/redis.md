@@ -27,15 +27,13 @@ resources:
 
 Klados runs one pod with a random password and a `NetworkPolicy` that lets only the preview connect. Other params are `image` (default `redis:7-alpine`) and `memory`, the memory limit of the pod (default `256Mi`). Keep `memory` above `maxmemory`.
 
-Redis keeps its data in memory only. It therefore keeps running while the preview sleeps.
-
 The outputs are `url`, `host`, `port`, and `password`.
 
 ---
 
 ## A database on a shared Redis: `redis-shared-db`
 
-This class needs no pod per preview. Each preview gets one of the databases 1 to 15 of a Redis that you run. The params that name the server are locked, so they belong in a `ServiceProfile`:
+This class needs no pod per preview. Each preview gets one of the databases 1 to 15 of a Redis that you run. The params that name the server (`host`, `port`, `secret`, `secretKey`) are locked, so they belong in a `ServiceProfile`:
 
 ```yaml
 resources: # in a ServiceProfile
@@ -43,9 +41,12 @@ resources: # in a ServiceProfile
     class: redis-shared-db
     params:
       host: staging-redis
+      port: "6379"                 # default
       secret: staging-redis-auth   # leave it out when Redis has no password
       secretKey: password          # default
 ```
+
+Other params: `image` (default `redis:7-alpine`, used by the lease/cleanup Jobs). The outputs are `url`, `host`, `port`, and `db`.
 
 Redis itself keeps the list of databases in use, in the key `klados:databases` of database 0. Klados empties a database before a preview gets it and when the preview is deleted. If Redis can't be reached then, the preview is deleted anyway, and its database stays reserved until you remove it from the list with `HDEL klados:databases <number>`.
 

@@ -35,11 +35,11 @@ Instead, leave the shared runtime control plane running in its own namespace and
 Combine a platform-owned `ServiceProfile` (`lockOverrides: true`) with these features:
 
 1. **Lifecycle hooks (`hooks.preProvision` & `hooks.postTeardown`):**
-   - Run a short-lived Job with a profile-defined `serviceAccountName` granted RBAC on the target runtime's CRDs (caller hooks cannot set `serviceAccountName` under admission policy).
+   - Run a short-lived Job with a profile-defined `serviceAccountName` granted RBAC on the target runtime's CRDs (the operator unconditionally rejects caller hooks setting `serviceAccountName` or `tokenAudience`).
    - Hooks automatically receive `PREVIEW_ID`, `PREVIEW_NAMESPACE`, `BASE_NAMESPACE`, pre-created `KLADOS_PVC_<VOL>` names for `ephemeralPVC` volume overrides, and the variables of resources that profiles define. (For security, platform-owned `ServiceProfile` hooks ignore caller `spec.envOverrides` and reserved built-in variables—derive per-PR tags or manifests deterministically from `PREVIEW_ID`.)
    - Write dynamic names, tokens, or endpoints as `KEY=VALUE` or JSON to `$KLADOS_OUTPUT_FILE` (`/klados/outputs`, zero RBAC required) or `$KLADOS_OUTPUT_SECRET`. Klados persists those outputs in `prev-<preview>-secrets` and records completed `Once` hooks in `status.completedHooks`.
 2. **Templated `configMapOverrides` & `routing.rewriteServiceUrls`:**
-   - Clone and rewrite mounted setup/config files (such as `setup.yaml`) using `{{.PreviewName}}`, `{{.WorkloadName}}`, `{{.BaseNamespace}}`, `{{.TargetService}}`, and `{{.HookOutput.<KEY>}}`.
+   - Clone and rewrite mounted setup/config files (such as `setup.yaml`) using `{{.PreviewName}}`, `{{.WorkloadName}}`, `{{.BaseNamespace}}`, `{{.TargetService}}`, `{{.PreviewSecretName}}`, `{{.HookOutput.<KEY>}}`, and `{{.Resource.<name>.<output>}}`.
    - To change only a part of a file, [edit the baseline's value](crd-and-cli.md#edit-a-baseline-value) instead of supplying the whole file.
    - Enable `routing.rewriteServiceUrls: true` when setup files or environment variables also reference other swapped services in the same preview.
 3. **Direct preview `Service` FQDN callbacks:**

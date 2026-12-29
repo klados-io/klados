@@ -123,7 +123,7 @@
               <tr>
                 <td><code>PREVIEW_KUBECONFIG</code></td>
                 <td><span class="pill pill-purple">Required</span></td>
-                <td>Base64-encoded kubeconfig bound to the least-privilege <code>klados-agent</code> Role (see <a href="ci.html#rbac">CI RBAC setup</a>).</td>
+                <td>Base64-encoded kubeconfig bound to the least-privilege <code>klados-agent</code> <code>ClusterRole</code> (or namespace <code>Role</code>; see <a href="ci.html#rbac">CI RBAC setup</a>).</td>
               </tr>
               <tr>
                 <td><code>BASE_DOMAIN</code></td>
@@ -146,15 +146,15 @@
           <div class="terminal-bar">
             <div class="terminal-left">
               <div class="terminal-dots"><span></span><span></span><span></span></div>
-              <div class="term-tabs" role="tablist" aria-label="GitLab CI routing mode">
-                <button type="button" class="term-tab active" data-term="proxy" role="tab">Ephemeral Postgres (recommended)</button>
-                <button type="button" class="term-tab" data-term="gateway" role="tab">postgres-branch</button>
+              <div class="term-tabs" role="tablist" aria-label="GitLab CI configuration example">
+                <button type="button" class="term-tab active" data-term="profile" role="tab">With ServiceProfile (recommended)</button>
+                <button type="button" class="term-tab" data-term="explicit" role="tab">Explicit route &amp; flags</button>
               </div>
             </div>
             <button class="copy-btn" type="button">Copy</button>
           </div>
 
-          <div class="term-panel active" data-term-panel="proxy">
+          <div class="term-panel active" data-term-panel="profile">
 <pre>stages:
   - build
   - preview
@@ -201,7 +201,6 @@ deploy_preview:
         --namespace "${PREVIEW_NAMESPACE}" \
         --swap "${TARGET_SERVICE}=${PREVIEW_IMAGE}" \
         --base-domain "${BASE_DOMAIN}" \
-        --random-header \
         --resource db=postgres \
         --resource cache=redis \
         --ttl 24h \
@@ -233,13 +232,14 @@ stop_preview:
     - klados down "${PREVIEW_NAME}" --namespace "${PREVIEW_NAMESPACE}" --wait</pre>
           </div>
 
-          <div class="term-panel" data-term-panel="gateway">
-<pre>  script:
+          <div class="term-panel" data-term-panel="explicit">
+<pre>  # Use explicit ,route=... when you haven't defined a ServiceProfile with httpRouteRef:
+  script:
     - |
       OUT=$(klados up "${PREVIEW_NAME}" \
         --namespace "${PREVIEW_NAMESPACE}" \
         --swap "${TARGET_SERVICE}=${PREVIEW_IMAGE},route=${TARGET_SERVICE}-route" \
-        --base-domain "staging.example.com" \
+        --base-domain "${BASE_DOMAIN}" \
         --resource db=postgres \
         --resource cache=redis \
         --ttl 24h \
@@ -249,6 +249,17 @@ stop_preview:
       echo "PREVIEW_URL=$(echo "${OUT}" | jq -r '.previewUrl')" &gt; deploy.env</pre>
           </div>
         </div>
+        <p>
+          With a cluster-side <code>ServiceProfile</code> (or the <a href="previews-chart.html"><code>klados-previews</code> chart</a>), the profile supplies <code>httpRouteRef</code> and can also attach resources such as <code>postgres-branch</code> or <code>postgres</code> automatically so CI only passes <code>--swap</code>.
+        </p>
+      </section>
+
+      <!-- Helm chart & manifest diffs -->
+      <section id="helm-diffs" class="docs-section">
+        <h2>Helm chart &amp; manifest diffs</h2>
+        <p>
+          If merge requests also modify Helm charts or Kubernetes manifests (probes, args, sidecars, ConfigMaps, Service ports, HTTPRoutes, or brand-new services), pass <code>--helm-chart ./charts/app --helm-base-ref "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"</code> (or <code>--base-manifests</code> / <code>--manifests</code>) to <code>klados up</code>. See the dedicated <a href="helm-and-manifests.html">Helm &amp; manifest diffs guide</a>.
+        </p>
       </section>
 
       <!-- Dynamic Environments & Teardown tips -->
@@ -287,6 +298,7 @@ stop_preview:
       <div class="docs-toc-title">On this page</div>
       <a class="docs-toc-link active" href="#prerequisites">Prerequisites &amp; variables</a>
       <a class="docs-toc-link" href="#pipeline">Complete MR pipeline</a>
+      <a class="docs-toc-link" href="#helm-diffs">Helm &amp; manifest diffs</a>
       <a class="docs-toc-link" href="#environments">Dynamic Environments</a>
     </aside>
   </div>

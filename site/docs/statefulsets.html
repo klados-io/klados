@@ -157,7 +157,7 @@ spec:
             size: 2Gi</pre>
         </div>
         <ul>
-          <li><strong>Network identity:</strong> Klados also clones the headless Service that <code>spec.serviceName</code> names, as <code>&lt;target&gt;-&lt;preview&gt;</code>.</li>
+          <li><strong>Network identity:</strong> Klados clones the baseline <code>Service</code> (matching <code>serviceName</code>, or <code>targetService</code>, falling back to <code>spec.serviceName</code> when no <code>Service</code> with that name exists) as <code>&lt;target&gt;-&lt;preview&gt;</code> and sets <code>spec.serviceName</code> on the cloned <code>StatefulSet</code> to <code>&lt;target&gt;-&lt;preview&gt;</code>.</li>
           <li><strong>Volumes:</strong> The clone keeps every entry of <code>volumeClaimTemplates</code>, unless a <code>volumeOverride</code> replaces it. Its pods get new, empty volumes. Klados deletes them with the preview, and not before.</li>
         </ul>
       </section>
@@ -237,7 +237,7 @@ spec:
             <tbody>
               <tr>
                 <td><code>ephemeralPVC</code></td>
-                <td>Pre-creates a per-preview PVC (optionally shared across multiple services in the same preview via <code>pvc.sharedName</code>) and exposes <code>KLADOS_PVC_&lt;VOL&gt;=&lt;pvcName&gt;</code> to <code>preProvision</code> / <code>postTeardown</code> hooks.</td>
+                <td>Pre-creates a per-preview PVC (optionally shared across multiple services in the same preview via <code>pvc.sharedName</code>) and exposes <code>KLADOS_PVC_&lt;VOL&gt;=&lt;pvcName&gt;</code> to <code>preProvision</code>, <code>postReady</code>, and <code>postTeardown</code> hooks.</td>
               </tr>
               <tr>
                 <td><code>emptyDir</code></td>
@@ -260,13 +260,19 @@ spec:
         </div>
         <h3 id="start-with-the-files-of-the-baseline">Start with the files of the baseline</h3>
         <p>An <code>ephemeralPVC</code> volume starts empty. If the preview's database has rows that point to files, set <code>data: copy</code>:</p>
-        <pre>volumeOverrides:
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>volumeOverrides:
   - name: uploads # must be a PersistentVolumeClaim in the baseline
     mode: ephemeralPVC
     pvc:
       size: 5Gi # at least what the baseline uses
       accessModes: [ReadWriteMany]
       data: copy # empty (default) or copy</pre>
+        </div>
         <p>Before any hook or pod of the preview starts, a Job mounts the baseline's volume read-only and copies its files. It works without volume snapshots, so also on NFS and EFS.</p>
         <ul>
           <li>The copy is made once, when Klados creates the claim. Later pushes and later changes to <code>data</code> leave the files of the preview alone.</li>

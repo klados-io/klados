@@ -6,15 +6,15 @@ Deploy isolated Klados preview environments on every pull request with GitHub Ac
 
 ## Prerequisites & repository secrets
 
-1. **Create a least-privilege CI kubeconfig:** Bind a `ServiceAccount` in your staging namespace to the `klados-agent` `Role` (see [config/rbac/rbac.yaml](../config/rbac/rbac.yaml)) and save the base64-encoded kubeconfig as the repository secret `PREVIEW_KUBECONFIG` (or authenticate via AWS/GCP/Azure OIDC).
-2. **Enforce policy guardrails:** Apply a `KladosPolicy` in the target namespace with `allowedImageRegistries: ["ghcr.io/<your-org>/"]`, `blockCustomHooks: true`, `maxPreviewsPerNamespace`, and `maxTtl`.
+1. **Create a least-privilege CI kubeconfig:** Bind a `ServiceAccount` in your staging namespace to the `klados-agent` `ClusterRole` installed by the Helm chart / `install.yaml` (or namespace `Role` in [config/rbac/rbac.yaml](../config/rbac/rbac.yaml)) and save the base64-encoded kubeconfig as the repository secret `PREVIEW_KUBECONFIG` (or authenticate via AWS/GCP/Azure OIDC).
+2. **Enforce policy guardrails & service profiles:** Apply a `KladosPolicy` (and optional `ServiceProfile`s, or install the [`klados-previews` chart](previews-chart.md)) in the target namespace with `allowedImageRegistries: ["ghcr.io/<your-org>/"]`, `blockCustomHooks: true`, `maxPreviewsPerNamespace`, and `maxTtl`.
 3. **Grant `GITHUB_TOKEN` permissions:** Your workflow needs `contents: read`, `packages: write`, and `pull-requests: write`.
 
 ---
 
 ## Complete pull request workflow
 
-Save as `.github/workflows/preview.yml`:
+Save as `.github/workflows/preview.yml` (if you don't use a `ServiceProfile` that sets `httpRouteRef`, append `,route=${TARGET_SERVICE}-route` to `--swap`):
 
 ```yaml
 name: Preview Environment
@@ -77,7 +77,6 @@ jobs:
             --namespace "${PREVIEW_NAMESPACE}" \
             --swap "${TARGET_SERVICE}=${IMAGE}" \
             --base-domain "${BASE_DOMAIN}" \
-            --random-header \
             --resource db=postgres \
             --resource cache=redis \
             --ttl 24h \
@@ -93,6 +92,11 @@ jobs:
 
       - name: Post or update sticky PR comment
         uses: actions/github-script@v7
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+          PREVIEW_HEADER: ${{ steps.preview.outputs.header }}
+          PREVIEW_RESOURCES: ${{ steps.preview.outputs.resources }}
+          PREVIEW_EXPIRES: ${{ steps.preview.outputs.expires }}
         with:
           script: |
             const marker = '<!-- klados-preview -->';
@@ -102,10 +106,10 @@ jobs:
               '',
               `| Resource | Value |`,
               `| --- | --- |`,
-              `| **URL** | ${{ steps.preview.outputs.url }} |`,
-              `| **Routing header** | \`${{ steps.preview.outputs.header }}\` |`,
-              `| **Resources** | ${{ steps.preview.outputs.resources }} |`,
-              `| **Expires** | \`${{ steps.preview.outputs.expires }}\` |`,
+              `| **URL** | ${process.env.PREVIEW_URL} |`,
+              `| **Routing header** | \`${process.env.PREVIEW_HEADER}\` |`,
+              `| **Resources** | ${process.env.PREVIEW_RESOURCES} |`,
+              `| **Expires** | \`${process.env.PREVIEW_EXPIRES}\` |`,
             ].join('\n');
 
             const { data: comments } = await github.rest.issues.listComments({
@@ -166,5 +170,5 @@ For multi-service monorepo path filtering and Nx affected workflows, see the ded
 
 ## Container image & security notes
 
-- **Container image alternative:** Jobs that only run `klados` (such as `teardown-preview`) can use `container: ghcr.io/klados-io/klados-cli:latest`, which bundles `klados`, `jq`, and `curl`.
+- **Container image alternative:** Jobs that only run `klados` (such as `teardown-preview`) can use `container: ghcr.io/klados-io/klados-cli:latest`, which bundles `klados`, `jq`, `curl`, and `bash`.
 - **Fork pull requests:** Keep previews on `pull_request` (not `pull_request_target`) so repository secrets are never exposed to untrusted fork code.

@@ -20,7 +20,7 @@ resources:
     class: openbao # or vault
 ```
 
-Klados runs one pod in dev mode: unsealed, with a random root token, and with an empty KV version 2 store at `secret/`. Services get `VAULT_ADDR` and `VAULT_TOKEN`, and with `openbao` also `BAO_ADDR` and `BAO_TOKEN`. The data is in memory only, so the pod keeps running while the preview sleeps.
+Klados runs one pod in dev mode: unsealed, with a random root token, and with an empty KV version 2 store at `secret/`. Services get `VAULT_ADDR` and `VAULT_TOKEN`, and with `openbao` also `BAO_ADDR` and `BAO_TOKEN`. Params are `image` (default `hashicorp/vault:1.18` or `openbao/openbao:2.2.0`) and `memory` (default `256Mi`). Outputs are `url`, `token`, `host`, and `secretName`.
 
 Other pods can't connect, except those of the preview and of the namespace `external-secrets`. If ESO runs in another namespace, copy the class and change `allowedNamespaces`.
 
@@ -172,7 +172,7 @@ spec:
 
 Klados does this:
 
-1. It creates a `SecretStore` for the preview from the settings of the original, with your `params` on top. It is always a namespaced store, even when the original is a `ClusterSecretStore`, so Klados needs no rights on cluster-wide stores.
+1. It creates a `SecretStore` for the preview from the settings of the original, with your `params` on top (exporting the new store's name as the `name` output). It is always a namespaced store, even when the original is a `ClusterSecretStore`, so Klados needs only read-only (`get`/`list`/`watch`) rights on cluster-wide stores, never write rights.
 2. It finds the ExternalSecrets that use the original store and fill a Secret that the preview's pods read, and copies them. The copies read the same keys (`remoteRef`) from the new store. To choose them yourself, set `externalSecrets: "a,b"`. They must use the original store, and only a `ServiceProfile` can choose one that no service of the preview uses.
 3. It waits until the new store and each copy are `Ready`, and gives the pods of the preview the new Secrets instead of the old ones.
 
@@ -195,7 +195,7 @@ spec:
         REDIS_URL: "{{.Resource.cache.url}}"
 ```
 
-Klados copies the Secret `app-secrets`, changes these keys, and gives the preview's containers and init containers the copy wherever they use the original: in volumes, `envFrom`, and `secretKeyRef`. If ESO also fills `app-secrets` through a copied store, the override applies on top of that Secret.
+Klados copies the Secret `app-secrets`, changes these keys, and gives the preview's containers and init containers the copy wherever they use the original: in volumes, `envFrom`, and `secretKeyRef`. If ESO also fills `app-secrets` through a copied store, the override applies on top of that Secret. In a `ServiceProfile`, you can also edit a baseline key in place with [`{{ .Baseline | replace ... }}` / `regexReplace` / `jq`](crd-and-cli.md#edit-a-baseline-value).
 
 ---
 

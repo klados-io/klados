@@ -168,7 +168,7 @@
       storage: 5Gi           # default 1Gi
       sslmode: require       # default disable</pre>
         </div>
-        <p>Klados runs one pod with a volume, a random password, and a <code>NetworkPolicy</code> that lets only the preview connect. The pod stops while the preview sleeps, and the data is there when it wakes.</p>
+        <p>Klados runs one pod with a volume, a random password, and a <code>NetworkPolicy</code> that lets only the preview connect.</p>
         <div class="table-wrap">
           <table>
             <thead>
@@ -187,7 +187,7 @@
               <tr>
                 <td><code>uid</code></td>
                 <td><code>70</code></td>
-                <td>The user ID of <code>postgres</code> in the image: <code>70</code> for Alpine, <code>999</code> for Debian</td>
+                <td>The user ID of <code>postgres</code> in the image: <code>70</code> for Alpine, <code>999</code> for Debian, <code>26</code> for CloudNativePG images</td>
               </tr>
               <tr>
                 <td><code>database</code></td>
@@ -235,7 +235,7 @@ spec:
         </div>
         <ul>
           <li><strong><code>copy: schema</code></strong> copies the tables without their rows. It keeps the rows of the tables where migration tools remember what they did (Prisma, Drizzle, Knex, TypeORM, Flyway, Alembic, Goose, Django, Rails, Sequelize, and others), so your migrations continue from there. Name others in <code>migrationTables</code>, separated by commas.</li>
-          <li><strong><code>copy: data</code></strong> copies the rows too. Limit it with <code>tables: tenants,plans</code>.</li>
+          <li><strong><code>copy: data</code></strong> copies the rows too. Limit it to specific tables (schema and rows) with <code>tables: tenants,plans</code>.</li>
         </ul>
         <p>It also has the params of <code>postgres</code>. Klados loads the data under a temporary name and renames the database at the end, so your services never see half of it.</p>
       </section>
@@ -267,7 +267,7 @@ spec:
       file_copy_method: "clone"</pre>
         </div>
         <p>Without these, the class works from PostgreSQL 15 on, but it copies every block. The log of the create Job then has a warning.</p>
-        <p>All params that name the server are locked:</p>
+        <p>Every param except <code>image</code> (default <code>postgres:18-alpine</code>) is locked—and when <code>templateMaxAge</code> is set, preview callers can't override <code>image</code> either—so configure them in a <code>ServiceProfile</code>:</p>
         <div class="terminal">
           <div class="terminal-bar">
             <span>YAML</span>
@@ -279,7 +279,7 @@ spec:
     params:
       host: main-pg-rw
       adminSecret: main-pg-superuser   # keys username and password; may create databases and users
-      template: app_template</pre>
+      template: app_template           # default: app</pre>
         </div>
         <p>Nothing may be connected to the template while Klados copies it, so don't use the live database. You can make the template yourself, for example at the end of your deployment, or let Klados make it.</p>
         <h3 id="let-klados-make-the-template">Let Klados make the template</h3>
@@ -308,7 +308,7 @@ spec:
             <thead><tr><th>Param</th><th>Default</th><th>Meaning</th></tr></thead>
             <tbody>
               <tr><td><code>templateMaxAge</code></td><td>empty</td><td>How old the template may get, as a duration such as <code>24h</code>. Empty means that you make the template yourself</td></tr>
-              <tr><td><code>sourceHost</code>, <code>sourceDatabase</code>, <code>sourceSecret</code></td><td>none, <code>app</code>, none</td><td>The database to copy. Without <code>sourceHost</code>, the template has no tables, only the <code>extensions</code></td></tr>
+              <tr><td><code>sourceHost</code>, <code>sourceDatabase</code>, <code>sourceSecret</code></td><td>empty, <code>app</code>, <code>none</code></td><td>The database to copy. Without <code>sourceHost</code>, the template has no tables, only the <code>extensions</code></td></tr>
               <tr><td><code>dataTables</code></td><td>empty</td><td>Copy the rows of these tables only, for example <code>public.plans,catalog.*</code>. Include the table where your migration tool remembers what it did. Empty copies all rows</td></tr>
               <tr><td><code>emptyTables</code></td><td>empty</td><td>Tables to copy without their rows</td></tr>
               <tr><td><code>extensions</code></td><td>empty</td><td>Extensions to add, for those that the preview's user may not create</td></tr>
@@ -342,7 +342,7 @@ spec:
         </ul>
         <p>When a preview starts, a Job does three things:</p>
         <ol>
-          <li>It checks that the template exists and that nothing is connected to it. With <code>terminateConnections: "true"</code> it disconnects the others first. If the template uses TimescaleDB, set <code>timescaledb.max_background_workers=0</code> on the server so its background workers don't stay connected to the template.</li>
+          <li>It checks that the template exists and that nothing is connected to it. With <code>terminateConnections: "true"</code> (default <code>"false"</code>) it disconnects the others first. If the template uses TimescaleDB, set <code>timescaledb.max_background_workers=0</code> on the server so its background workers don't stay connected to the template.</li>
           <li>It creates a user with a random password and without special rights, so the preview never sees the admin password.</li>
           <li>It copies the database and makes the user the owner of everything in it except what belongs to an extension, so migrations such as <code>ALTER TABLE</code> work.</li>
         </ol>
@@ -390,7 +390,7 @@ spec:
             </tbody>
           </table>
         </div>
-        <p><code>database</code> (default <code>app</code>) sets the database name in the URL, and <code>snapshotClass</code> the class of a new snapshot. The preview logs in with the application user of the original, not as superuser.</p>
+        <p><code>database</code> (default <code>app</code>) sets the database name in the URL, and <code>snapshotClass</code> the class of a new snapshot. With <code>data: empty</code>, CloudNativePG generates fresh credentials for the copy (<code>&lt;copy&gt;-app</code>); with <code>data: snapshot</code>, Klados prefers the copy's or original's <code>-app</code> Secret (only a <code>ServiceProfile</code>-defined resource may fall back to the original's <code>-superuser</code> Secret).</p>
       </section>
 
       <section id="the-baseline-database-postgres-shared" class="docs-section">

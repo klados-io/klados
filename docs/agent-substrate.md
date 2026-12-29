@@ -44,7 +44,7 @@ Substrate's shared egress gateway calls one fixed service for credentials (`Fetc
 > [!WARNING]
 > Every credential the gateway fetches from this service passes through the router. Use it only in non-production clusters.
 
-1. Install the router. `backendService` is the service that previews swap as `targetService`:
+1. Install the router. `backendService` is the service that previews swap as `targetService` (`replicaCount` defaults to `2`, and `maxConnectionAge` defaults to `5m` so inbound HTTP/2 connections reconnect gracefully after CA rotations):
 
    ```yaml
    substrateRouter:
@@ -55,8 +55,8 @@ Substrate's shared egress gateway calls one fixed service for credentials (`Fetc
    ```
 
    The certificates come from Substrate's `servicedns` and `podidentity` pod certificate signers (overridable under `substrateRouter.podCertificates`), so the cluster needs Kubernetes pod certificates enabled, as Substrate does. Set `substrateRouter.serviceDomainSuffix: svc.cluster.local` if your `servicedns` serving certificates only include the full cluster FQDN.
-2. Point the gateway at `<release fullname>-substrate-router.<release namespace>.svc:50051` (`klados-substrate-router.<release namespace>.svc:50051` when the Helm release is named `klados`). In the Substrate chart, this is the provider's `address` in `credentialProvider.extraProviders`.
-3. Configure the shared service to accept `spiffe://cluster.local/ns/<release namespace>/sa/<release fullname>-substrate-router` as its client instead of the gateway. Preview copies inherit this setting. If a `NetworkPolicy` protects the service, allow the router's pods too.
+2. Point the gateway at `<routerName>.<release namespace>.svc:50051` in `credentialProvider.extraProviders`, where `<routerName>` is `klados-substrate-router` when the Helm release is named `klados` (`<release>-substrate-router` when the release name contains `klados`, `<release>-klados-substrate-router` otherwise, or `<fullnameOverride>-substrate-router`).
+3. Configure the shared service to accept `spiffe://cluster.local/ns/<release namespace>/sa/<routerName>` as its client instead of the gateway. Preview copies inherit this setting. If a `NetworkPolicy` protects the service, allow the router's pods too.
 
 Do steps 2 and 3 together: the service rejects calls from whichever client it isn't configured for.
 
@@ -181,7 +181,7 @@ Define the isolation blueprint once in `staging`. Setting `lockOverrides: true` 
 >
 > **The volume's own attributes:** Some CSI drivers need more than the volume ID. The NFS driver, for example, reads `server`, `share`, and `subdir` from the volume's attributes. If your `setup.yaml` sets such attributes, read them from the same PV (`.spec.csi.volumeAttributes`) and replace all of them. With the new ID but the baseline's attributes, actors can mount the **baseline's** files, and a preview's cleanup can then delete them. Check it once: write a file in a preview session, and make sure it isn't in the baseline's volume.
 >
-> **Whole-file `configMapOverrides`:** `configMapOverrides` replaces the entire `setup.yaml` key in the cloned ConfigMap, so the override must contain the **complete** `setup.yaml` (full `sharedVolumes` and `actorTemplate` definitions, not just the changed lines).
+> **Editing vs. replacing `setup.yaml`:** A plain `configMapOverrides` entry replaces the entire `setup.yaml` key (so you supply the full `sharedVolumes` and `actorTemplate` definitions, as below). To patch only `volumeId` and the callback URL without duplicating the rest of the file, edit the baseline's `setup.yaml` in place with [`{{ .Baseline | jq ... }}` or `replace`](crd-and-cli.md#edit-a-baseline-value).
 
 ```yaml
 apiVersion: klados.io/v1alpha1

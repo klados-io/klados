@@ -208,10 +208,13 @@
             --namespace "${PREVIEW_NAMESPACE}" \
             ${{ steps.build.outputs.swaps }} \
             --base-domain "${BASE_DOMAIN}" \
-            --unified-subdomain --random-header \
+            --unified-subdomain \
             --resource db=postgres --resource cache=redis \
             --wait --json</pre>
         </div>
+        <p>
+          Bare <code>--swap api-service=${IMG}</code> and <code>--swap web-app=${IMG}</code> assume a <code>ServiceProfile</code> in the baseline namespace sets <code>httpRouteRef</code> (and any mesh/resource bindings). Without a <code>ServiceProfile</code>, append <code>,route=&lt;httproute-name&gt;</code> to ingress services.
+        </p>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">

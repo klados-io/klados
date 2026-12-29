@@ -101,14 +101,14 @@
 
       <h1>Custom runtimes &amp; CRDs</h1>
       <p class="docs-lead">
-        Klados natively clones <code>Deployment</code> and <code>StatefulSet</code> workloads. For in-cluster CRD-driven control planes—such as agent runtimes, actor frameworks, workflow engines, or custom operators—keep the control plane shared and isolate per-preview custom resources safely.
+        Klados natively clones <code>Deployment</code> and <code>StatefulSet</code> workloads and gives each preview its own <a href="stateful-services.html">resources</a>, such as databases. For in-cluster CRD-driven control planes—such as agent runtimes, actor frameworks, workflow engines, or custom operators—keep the control plane shared and isolate per-preview custom resources safely.
       </p>
 
       <div class="doc-cards">
         <a class="doc-card" href="agent-substrate.html">
           <span class="doc-card-kicker">Runtime guide</span>
           <span class="doc-card-title">Agent Substrate →</span>
-          <span class="doc-card-desc">Shared in-cluster Substrate control plane, per-preview <code>Actor</code> / <code>ActorTemplate</code> hooks, baseline-image caller cloning, and cross-namespace FQDN callbacks.</span>
+          <span class="doc-card-desc">Shared in-cluster Substrate control plane, an atespace per preview from a <code>ResourceClass</code>, baseline-image caller cloning, and cross-namespace FQDN callbacks.</span>
         </a>
         <a class="doc-card" href="reference.html#serviceprofile">
           <span class="doc-card-kicker">Blueprint CRD</span>
@@ -116,6 +116,15 @@
           <span class="doc-card-desc">Lock lifecycle hooks, <code>configMapOverrides</code>, <code>volumeOverrides</code>, and mandatory environment variables once per service.</span>
         </a>
       </div>
+
+      <!-- Two tools -->
+      <section id="two-tools" class="docs-section">
+        <h2>Two tools: a class or hooks</h2>
+        <ul>
+          <li><strong>A <a href="stateful-services.html#write-a-class"><code>ResourceClass</code></a></strong> fits when each preview needs one thing in the runtime, such as a tenant, a namespace, a topic, or a custom resource. It says how to create and delete it, and gives its name to your services. Every profile can use it.</li>
+          <li><strong>Hooks</strong> fit steps that belong to one service.</li>
+        </ul>
+      </section>
 
       <!-- Rule 1: Shared control plane -->
       <section id="shared-control-plane" class="docs-section">
@@ -134,8 +143,8 @@
       <section id="primitives" class="docs-section">
         <h2>Four primitives for CRD-driven runtimes</h2>
         <ol class="step-list">
-          <li><strong><code>ServiceProfile</code> lifecycle hooks (<code>preProvision</code> &amp; <code>postTeardown</code>):</strong> Run a short-lived Job with a profile-owned <code>serviceAccountName</code> granted RBAC on the runtime's CRDs. Emit dynamic resource names, endpoints, or tokens to <code>$KLADOS_OUTPUT_FILE</code> (zero RBAC needed) or <code>$KLADOS_OUTPUT_SECRET</code>; Klados persists them in <code>prev-&lt;preview&gt;-secrets</code> and cleans up on teardown.</li>
-          <li><strong>Templated <code>configMapOverrides</code> &amp; <code>rewriteServiceUrls</code>:</strong> Clone and render mounted setup files (such as <code>setup.yaml</code>) with <code>{{.PreviewName}}</code>, <code>{{.WorkloadName}}</code>, <code>{{.BaseNamespace}}</code>, and <code>{{.HookOutput.&lt;KEY&gt;}}</code>, and optionally rewrite all swapped service hostnames automatically.</li>
+          <li><strong><code>ServiceProfile</code> lifecycle hooks (<code>preProvision</code> &amp; <code>postTeardown</code>):</strong> Run a short-lived Job with a profile-owned <code>serviceAccountName</code> granted RBAC on the runtime's CRDs (the operator unconditionally rejects caller hooks setting <code>serviceAccountName</code> or <code>tokenAudience</code>). Hooks receive <code>PREVIEW_ID</code>, <code>PREVIEW_NAMESPACE</code>, <code>BASE_NAMESPACE</code>, <code>KLADOS_PVC_&lt;VOL&gt;</code>, and profile resource variables, while ignoring caller <code>spec.envOverrides</code>. Emit dynamic names, endpoints, or tokens to <code>$KLADOS_OUTPUT_FILE</code> (zero RBAC needed) or <code>$KLADOS_OUTPUT_SECRET</code>; Klados persists them in <code>prev-&lt;preview&gt;-secrets</code> and cleans up on teardown.</li>
+          <li><strong>Templated <code>configMapOverrides</code> &amp; <code>rewriteServiceUrls</code>:</strong> Clone and render mounted setup files (such as <code>setup.yaml</code>) with <code>{{.PreviewName}}</code>, <code>{{.WorkloadName}}</code>, <code>{{.BaseNamespace}}</code>, <code>{{.TargetService}}</code>, <code>{{.PreviewSecretName}}</code>, <code>{{.HookOutput.&lt;KEY&gt;}}</code>, and <code>{{.Resource.&lt;name&gt;.&lt;output&gt;}}</code>, or <a href="reference.html#edit-baseline-value">edit only part of the baseline's file</a> with <code>{{ .Baseline | ... }}</code>. Optionally enable <code>routing.rewriteServiceUrls: true</code> to rewrite swapped service hostnames automatically.</li>
           <li><strong>Direct preview <code>Service</code> FQDN callbacks:</strong> Spawned sandboxes and async workers run outside any user HTTP request, so they don't carry W3C <code>baggage</code> headers. Route their callbacks directly to <code>http://&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local:&lt;port&gt;</code>.</li>
           <li><strong>Baseline-image caller cloning:</strong> When a PR only changes custom resources (such as an <code>ActorTemplate</code>) without modifying the calling app, omit <code>image</code> on <code>spec.services[]</code> (or run <code>--swap api</code> without <code>=&lt;image&gt;</code>). Klados clones the caller with its current baseline container image and injects the preview config—no baseline tag lookup needed in CI.</li>
         </ol>
@@ -167,7 +176,8 @@
 
     <aside class="docs-toc" aria-label="On this page">
       <div class="docs-toc-title">On this page</div>
-      <a class="docs-toc-link active" href="#shared-control-plane">Shared control plane</a>
+      <a class="docs-toc-link active" href="#two-tools">Class or hooks</a>
+      <a class="docs-toc-link" href="#shared-control-plane">Shared control plane</a>
       <a class="docs-toc-link" href="#primitives">Four primitives</a>
       <a class="docs-toc-link" href="#cross-namespace">Cross-namespace checklist</a>
     </aside>

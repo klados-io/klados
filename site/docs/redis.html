@@ -151,13 +151,12 @@
       maxmemoryPolicy: allkeys-lru # default noeviction, which never drops the jobs of a queue</pre>
         </div>
         <p>Klados runs one pod with a random password and a <code>NetworkPolicy</code> that lets only the preview connect. Other params are <code>image</code> (default <code>redis:7-alpine</code>) and <code>memory</code>, the memory limit of the pod (default <code>256Mi</code>). Keep <code>memory</code> above <code>maxmemory</code>.</p>
-        <p>Redis keeps its data in memory only. It therefore keeps running while the preview sleeps.</p>
         <p>The outputs are <code>url</code>, <code>host</code>, <code>port</code>, and <code>password</code>.</p>
       </section>
 
       <section id="a-database-on-a-shared-redis-redis-shared-db" class="docs-section">
         <h2>A database on a shared Redis: <code>redis-shared-db</code></h2>
-        <p>This class needs no pod per preview. Each preview gets one of the databases 1 to 15 of a Redis that you run. The params that name the server are locked, so they belong in a <code>ServiceProfile</code>:</p>
+        <p>This class needs no pod per preview. Each preview gets one of the databases 1 to 15 of a Redis that you run. The params that name the server (<code>host</code>, <code>port</code>, <code>secret</code>, <code>secretKey</code>) are locked, so they belong in a <code>ServiceProfile</code>:</p>
         <div class="terminal">
           <div class="terminal-bar">
             <span>YAML</span>
@@ -168,9 +167,11 @@
     class: redis-shared-db
     params:
       host: staging-redis
+      port: "6379"                 # default
       secret: staging-redis-auth   # leave it out when Redis has no password
       secretKey: password          # default</pre>
         </div>
+        <p>Other params: <code>image</code> (default <code>redis:7-alpine</code>, used by the lease/cleanup Jobs). The outputs are <code>url</code>, <code>host</code>, <code>port</code>, and <code>db</code>.</p>
         <p>Redis itself keeps the list of databases in use, in the key <code>klados:databases</code> of database 0. Klados empties a database before a preview gets it and when the preview is deleted. If Redis can't be reached then, the preview is deleted anyway, and its database stays reserved until you remove it from the list with <code>HDEL klados:databases &lt;number&gt;</code>.</p>
         <div class="callout callout-amber">
           <p>A Redis that loses its data on restart loses the list too, and could then give one database to two previews. Use the class <code>redis</code> for such a server.</p>

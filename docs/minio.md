@@ -31,7 +31,7 @@ spec:
         buckets: uploads,exports
 ```
 
-Klados runs one pod with a volume, a random password, and a `NetworkPolicy` that lets only the preview connect. It creates the buckets, and sets `S3_ENDPOINT`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY`. The pod stops while the preview sleeps, and keeps its data. Port 9001 has the web console.
+Klados runs one pod with a volume, a random password, and a `NetworkPolicy` that lets only the preview connect. It creates the buckets, and sets `S3_ENDPOINT`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY`. Port 9001 has the web console.
 
 | Param | Default | Meaning |
 | --- | --- | --- |
@@ -101,5 +101,5 @@ You can also put the two Jobs in a [class](resources.md#write-a-class) as `creat
 
 ## Policy
 
-- `blockCustomResources: true` and `blockCustomHooks: true` let only a `ServiceProfile` add storage or use the Secret `staging-minio-admin`.
+- `blockCustomResources: true`, `blockCustomHooks: true`, and `blockCallerSecretRefs: true` let only a `ServiceProfile` add storage or reference existing Secrets such as `staging-minio-admin`.
 - `allowedImageRegistries` applies to `image` and `mcImage` when a preview or profile sets them, and to the images of hooks.

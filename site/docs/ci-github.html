@@ -120,7 +120,11 @@
             <tbody>
               <tr>
                 <td><code>PREVIEW_KUBECONFIG</code></td>
-                <td>Base64-encoded kubeconfig bound to the least-privilege <code>klados-agent</code> Role (see <a href="ci.html#rbac">CI RBAC setup</a>). Alternatively, authenticate via AWS/GCP/Azure OIDC.</td>
+                <td>Base64-encoded kubeconfig bound to the least-privilege <code>klados-agent</code> <code>ClusterRole</code> (or namespace <code>Role</code>; see <a href="ci.html#rbac">CI RBAC setup</a>). Alternatively, authenticate via AWS/GCP/Azure OIDC.</td>
+              </tr>
+              <tr>
+                <td>Policy &amp; profiles</td>
+                <td>Apply a <code>KladosPolicy</code> (and optional <code>ServiceProfile</code>s, or install the <a href="previews-chart.html"><code>klados-previews</code> chart</a>) in the target namespace with <code>allowedImageRegistries</code>, <code>blockCustomHooks: true</code>, <code>maxPreviewsPerNamespace</code>, and <code>maxTtl</code>.</td>
               </tr>
               <tr>
                 <td><code>GITHUB_TOKEN</code> permissions</td>
@@ -146,15 +150,15 @@
           <div class="terminal-bar">
             <div class="terminal-left">
               <div class="terminal-dots"><span></span><span></span><span></span></div>
-              <div class="term-tabs" role="tablist" aria-label="Routing mode example">
-                <button type="button" class="term-tab active" data-term="proxy" role="tab">Ephemeral Postgres (recommended)</button>
-                <button type="button" class="term-tab" data-term="gateway" role="tab">postgres-branch</button>
+              <div class="term-tabs" role="tablist" aria-label="Workflow configuration example">
+                <button type="button" class="term-tab active" data-term="profile" role="tab">With ServiceProfile (recommended)</button>
+                <button type="button" class="term-tab" data-term="explicit" role="tab">Explicit route &amp; flags</button>
               </div>
             </div>
             <button class="copy-btn" type="button">Copy</button>
           </div>
 
-          <div class="term-panel active" data-term-panel="proxy">
+          <div class="term-panel active" data-term-panel="profile">
 <pre>name: Preview Environment
 
 on:
@@ -215,7 +219,6 @@ jobs:
             --namespace "${PREVIEW_NAMESPACE}" \
             --swap "${TARGET_SERVICE}=${IMAGE}" \
             --base-domain "${BASE_DOMAIN}" \
-            --random-header \
             --resource db=postgres \
             --resource cache=redis \
             --ttl 24h \
@@ -231,6 +234,11 @@ jobs:
 
       - name: Post or update sticky PR comment
         uses: actions/github-script@v7
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+          PREVIEW_HEADER: ${{ steps.preview.outputs.header }}
+          PREVIEW_RESOURCES: ${{ steps.preview.outputs.resources }}
+          PREVIEW_EXPIRES: ${{ steps.preview.outputs.expires }}
         with:
           script: |
             const marker = '&lt;!-- klados-preview --&gt;';
@@ -240,10 +248,10 @@ jobs:
               '',
               `| Resource | Value |`,
               `| --- | --- |`,
-              `| **URL** | ${{ steps.preview.outputs.url }} |`,
-              `| **Routing header** | \`${{ steps.preview.outputs.header }}\` |`,
-              `| **Resources** | ${{ steps.preview.outputs.resources }} |`,
-              `| **Expires** | \`${{ steps.preview.outputs.expires }}\` |`,
+              `| **URL** | ${process.env.PREVIEW_URL} |`,
+              `| **Routing header** | \`${process.env.PREVIEW_HEADER}\` |`,
+              `| **Resources** | ${process.env.PREVIEW_RESOURCES} |`,
+              `| **Expires** | \`${process.env.PREVIEW_EXPIRES}\` |`,
             ].join('\n');
 
             const { data: comments } = await github.rest.issues.listComments({
@@ -288,25 +296,41 @@ jobs:
             --wait</pre>
           </div>
 
-          <div class="term-panel" data-term-panel="gateway">
-<pre>      - name: Deploy preview with Gateway API
+          <div class="term-panel" data-term-panel="explicit">
+<pre>      # Use explicit ,route=... when you haven't defined a ServiceProfile with httpRouteRef:
+      - name: Deploy preview with explicit HTTPRoute
         id: preview
         run: |
           IMAGE="ghcr.io/${{ github.repository }}:pr-${{ github.event.pull_request.number }}-${{ github.sha }}"
           OUT=$(klados up "pr-${{ github.event.pull_request.number }}" \
             --namespace "${PREVIEW_NAMESPACE}" \
-            --swap "api-service=${IMAGE},route=api-service-route" \
-            --base-domain "staging.example.com" \
+            --swap "${TARGET_SERVICE}=${IMAGE},route=${TARGET_SERVICE}-route" \
+            --base-domain "${BASE_DOMAIN}" \
             --resource db=postgres \
             --resource cache=redis \
             --ttl 24h \
             --wait \
             --json)
           echo "${OUT}"
-          echo "url=$(echo "${OUT}" | jq -r '.previewUrl')" &gt;&gt; "$GITHUB_OUTPUT"
-          echo "header=$(echo "${OUT}" | jq -r '.routingHeader')" &gt;&gt; "$GITHUB_OUTPUT"</pre>
+          {
+            echo "url=$(echo "${OUT}" | jq -r '.previewUrl')"
+            echo "header=$(echo "${OUT}" | jq -r '.routingHeader')"
+            echo "resources=$(echo "${OUT}" | jq -r '[.resources[]? | "\(.name) (\(.type))"] | join(", ")')"
+            echo "expires=$(echo "${OUT}" | jq -r '.expiresAt // "-"')"
+          } &gt;&gt; "$GITHUB_OUTPUT"</pre>
           </div>
         </div>
+        <p>
+          With a cluster-side <code>ServiceProfile</code> (or the <a href="previews-chart.html"><code>klados-previews</code> chart</a>), the profile supplies <code>httpRouteRef</code> and can also attach resources such as <code>postgres-branch</code> or <code>postgres</code> automatically so CI only passes <code>--swap</code>.
+        </p>
+      </section>
+
+      <!-- Helm chart & manifest diffs -->
+      <section id="helm-diffs" class="docs-section">
+        <h2>Helm chart &amp; manifest diffs</h2>
+        <p>
+          If pull requests also modify Helm charts or Kubernetes manifests (probes, args, sidecars, ConfigMaps, Service ports, HTTPRoutes, or brand-new services), pass <code>--helm-chart</code> and <code>--helm-base-ref "origin/${{ github.base_ref }}"</code> (with <code>fetch-depth: 0</code> on <code>actions/checkout</code>) or <code>--base-manifests</code> / <code>--manifests</code> to <code>klados up</code>. See the dedicated <a href="helm-and-manifests.html">Helm &amp; manifest diffs guide</a>.
+        </p>
       </section>
 
       <!-- PR Comment & Environments & Security -->
@@ -314,7 +338,7 @@ jobs:
         <h2>Using the CLI container image &amp; security notes</h2>
         <ul>
           <li>
-            <strong>Alternative to <code>install.sh</code>:</strong> For the teardown job (or a separate deploy job after image builds), you can run directly inside <code>container: ghcr.io/klados-io/klados-cli:latest</code>, which already ships <code>klados</code>, <code>jq</code>, and <code>curl</code>.
+            <strong>Alternative to <code>install.sh</code>:</strong> For the teardown job (or a separate deploy job after image builds), you can run directly inside <code>container: ghcr.io/klados-io/klados-cli:latest</code>, which already ships <code>klados</code>, <code>jq</code>, <code>curl</code>, and <code>bash</code>.
           </li>
           <li>
             <strong>Fork pull requests:</strong> GitHub intentionally withholds repository secrets (like <code>PREVIEW_KUBECONFIG</code>) from <code>pull_request</code> workflows opened from forks. Keep previews triggered by <code>pull_request</code> rather than <code>pull_request_target</code> unless you explicitly review untrusted PRs before running.
@@ -345,6 +369,7 @@ jobs:
       <div class="docs-toc-title">On this page</div>
       <a class="docs-toc-link active" href="#prerequisites">Prerequisites &amp; secrets</a>
       <a class="docs-toc-link" href="#workflow">Complete PR workflow</a>
+      <a class="docs-toc-link" href="#helm-diffs">Helm &amp; manifest diffs</a>
       <a class="docs-toc-link" href="#pr-comment">Container image &amp; security</a>
     </aside>
   </div>

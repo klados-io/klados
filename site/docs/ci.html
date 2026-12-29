@@ -132,7 +132,7 @@
       <section id="rbac" class="docs-section">
         <h2>Least-privilege RBAC for CI (<code>klados-agent</code>)</h2>
         <p>
-          Your CI pipeline does <strong>not</strong> need <code>cluster-admin</code> or access to cluster Secrets, Deployments, or databases. Klados ships with a namespace-scoped <code>klados-agent</code> <code>Role</code> that only allows managing <code>PreviewEnvironment</code> resources and reading preview pod logs:
+          Your CI pipeline does <strong>not</strong> need <code>cluster-admin</code> or access to cluster Secrets, Deployments, or databases. The Helm chart and <code>install.yaml</code> ship a <code>klados-agent</code> <code>ClusterRole</code> (or you can apply it as a namespace-scoped <code>Role</code>) that only allows managing <code>PreviewEnvironment</code> resources and reading preview pod logs—bind it per namespace with a <code>RoleBinding</code>:
         </p>
         <div class="terminal">
           <div class="terminal-bar">
@@ -146,19 +146,6 @@ metadata:
   namespace: staging
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: klados-agent
-  namespace: staging
-rules:
-  - apiGroups: ["klados.io"]
-    resources: ["previewenvironments"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["pods", "pods/log"]
-    verbs: ["get", "list", "watch"]
----
-apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: klados-ci-agent
@@ -169,7 +156,7 @@ subjects:
     namespace: staging
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: Role
+  kind: ClusterRole    # installed by Helm / install.yaml (use Role if applying config/rbac/rbac.yaml)
   name: klados-agent</pre>
         </div>
 
@@ -216,7 +203,7 @@ EOF</pre>
       <section id="guardrails" class="docs-section">
         <h2>Lock down CI with <code>KladosPolicy</code></h2>
         <p>
-          Because preview pods inherit the baseline workload's <code>ServiceAccount</code> and environment configuration, always pair CI access with a <code>KladosPolicy</code> (or operator flags such as <code>--allowed-image-registries</code>) so pipelines can only deploy images from your trusted registry and stay within namespace quotas:
+          Because preview pods inherit the baseline workload's <code>ServiceAccount</code> and environment configuration, always pair CI access with a <code>KladosPolicy</code> (or install the <a href="previews-chart.html"><code>klados-previews</code> Helm chart</a>, which ships a hardened policy by default) so pipelines can only deploy images from your trusted registry and stay within namespace quotas:
         </p>
         <div class="terminal">
           <div class="terminal-bar">

@@ -151,10 +151,10 @@ Pass `--replace` to overwrite `spec.services` instead, or `--down` to delete the
 
 In `tunnel` mode, `klados dev` pulls the **exact resolved environment** from the preview pod (including the variables of its resources, `secretOverrides`, `preProvision` hook outputs, and locked `ServiceProfile` overrides) and automatically:
 
-1. **Rewrites cluster-internal URLs** (`postgres://`, `postgresql://`, `redis://`, `rediss://`, `http://`, `https://`, `amqp://`, `mongodb://`, `nats://`, `kafka://`, `grpc://`) pointing at single-label service names or `*.svc` / `*.svc.cluster.local` to deduplicated local `127.0.0.1:<port>` forwarders backed by `klados-tunnel`. External internet URLs (such as `https://api.stripe.com`) and wildcard hosts (`https://*:443`) are never touched. List a variable in `skipEnvRewrite` to pass it through unchanged.
-2. **Rewrites split host/port variables** (`DB_HOST`/`DB_PORT`, `PGHOST`/`PGPORT`, `REDIS_HOST`/`REDIS_PORT`, etc.) and comma-separated broker lists (`KAFKA_BROKERS`).
-3. **Materializes mounted ConfigMap/file volumes** into a private `0700` temporary directory (cleaned up on exit) and rewrites env vars pointing to those container paths (skip with `--no-mount-files`).
-4. **Starts a local cluster-aware HTTP `CONNECT` + SOCKS5 proxy** (exposed as `KLADOS_PROXY_ADDR`, and optionally injected into `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` with `--proxy-env`) that routes `*.svc` hosts through the preview pod and public hosts directly.
+1. **Rewrites cluster-internal URLs** (`http://`, `https://`, `ws://`, `wss://`, `postgres://`, `postgresql://`, `redis://`, `rediss://`, `mysql://`, `mariadb://`, `mongodb://`, `amqp://`, `amqps://`, `nats://`, `kafka://`, `grpc://`, `grpcs://`, `clickhouse://`, `memcached://`) pointing at single-label service names, `*.<baseNamespace>`, `*.svc`, `*.svc.cluster.local`, or `*.cluster.local` to deduplicated local `127.0.0.1:<port>` forwarders backed by `klados-tunnel`. External internet URLs (such as `https://api.stripe.com`) and wildcard hosts (`https://*:443`) are never touched. List a variable in `skipEnvRewrite` to pass it through unchanged.
+2. **Rewrites split host/port variables** (`DB_HOST`/`DB_PORT`, `PGHOST`/`PGPORT`, `REDIS_HOST`/`REDIS_PORT`, etc.) and bare `host:port` / comma-separated broker lists on keys ending in `_ADDR`, `_ADDRESS`, `_ENDPOINT`, `_BROKERS`, `_SERVERS`, or `_HOST_PORT`.
+3. **Materializes mounted `ConfigMap` volumes** into a private `0700` temporary directory (cleaned up on exit) and rewrites env vars pointing to those container paths (skip with `--no-mount-files`). Kubernetes `Secret`, projected `ServiceAccountToken`, `emptyDir`, and `PVC` mounts are **never** exported to developer laptops.
+4. **Starts a local cluster-aware HTTP `CONNECT` + SOCKS5 proxy** (exposed as `KLADOS_PROXY_ADDR`, and optionally injected into `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` with `--proxy-env`) that routes cluster-internal hosts (single-label names, `*.<baseNamespace>`, `*.svc`, `*.svc.cluster.local`, and `*.cluster.local`) through the preview pod and public hosts directly.
 5. **Buffers hot-reload restarts (`--reload-grace 3s`)** so requests arriving during a 200ms `tsx watch` / `air` restart wait briefly instead of flashing `502`/`503`.
 6. **Auto-reconnects seamlessly:** If your laptop sleeps or Wi-Fi drops, `klados dev` transparently reconnects `portforward` + `yamux` while keeping all local `127.0.0.1:<port>` listeners bound on the same ports.
 
@@ -164,7 +164,7 @@ In `tunnel` mode, `klados dev` pulls the **exact resolved environment** from the
 
 Multiple developers can run `klados dev` simultaneously against the same shared staging cluster without stepping on each other:
 
-- **Isolated preview slice per developer:** When Alice runs `klados dev alice -s api` and Bob runs `klados dev bob -s api`, Klados creates separate stub Deployments/Services (`api-alice` vs `api-bob`), separate auth Secrets (`prev-alice-dev-auth` vs `prev-bob-dev-auth`), separate URLs (`https://alice.preview.example.com` vs `https://bob.preview.example.com`), separate random W3C `baggage` tokens, and separate branched Postgres/Redis instances. Baseline `api` is never modified.
+- **Isolated preview slice per developer:** When Alice runs `klados dev alice -s api` and Bob runs `klados dev bob -s api`, Klados creates separate stub Deployments/Services (`api-alice` vs `api-bob`), separate auth Secrets (`prev-alice-dev-auth` vs `prev-bob-dev-auth`), separate URLs (`https://alice.staging.example.com` vs `https://bob.staging.example.com`), separate random W3C `baggage` tokens, and separate branched Postgres/Redis instances. Baseline `api` is never modified.
 - **No laptop port conflicts:** Local ports bind only on each developer's own laptop, so Alice and Bob can both run `api` on `localhost:3000` at the same time.
 - **Per-developer preview naming:** Each `klados-tunnel` pod holds one active `yamux` client session (new authenticated connections replace stale ones for instant reconnect), so give each developer or branch its own preview name (`alice`, `bob-billing`). Two developers *can* intentionally share one preview when attaching to *different* services (`api` vs `web`).
 
@@ -176,7 +176,8 @@ Local dev mode enforces the same zero-privilege, fail-closed security model as t
 
 - **Non-root, read-only stub container:** `klados-tunnel` runs on `gcr.io/distroless/static:nonroot` (`USER 65532:65532`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, all capabilities dropped).
 - **Loopback-only control plane + 256-bit token:** The control port (`127.0.0.1:49152`) is never bound on `0.0.0.0` or exposed on a Kubernetes `Service`. Attaching requires Kubernetes `pods/portforward` RBAC **and** the per-preview 256-bit token from `Secret/prev-<name>-dev-auth`.
-- **Operator-controlled tunnel image:** Callers cannot override `--tunnel-image` (`helperPodDefaults.tunnelImage` in Helm); `dev.sync.image` is validated against `allowedImageRegistries` and `ServiceProfile.spec.allowedImageRegistries`.
+- **Operator-controlled tunnel image & validated sync paths:** Callers cannot override `--tunnel-image` (`helperPodDefaults.tunnelImage` in Helm); `dev.sync.image` is validated against `allowedImageRegistries` and `ServiceProfile.spec.allowedImageRegistries`, and `dev.sync.workDir` rejects `/` and system/secret paths (`/proc`, `/sys`, `/dev`, `/run/secrets`, `/var/run/secrets`).
+- **Pod-level redaction & ConfigMap-only export:** Variables matching `redactDevEnvKeys` are stripped from the stub PodSpec itself (so kubelet `$(VAR)` expansion cannot leak them or the tunnel auth token), and only `ConfigMap` volumes are ever exported (`blockDevFileExport: true` disables even those).
 - **Policy controls** in `KladosPolicy` / `KladosClusterPolicy` and operator flags:
 
 ```yaml
@@ -188,8 +189,8 @@ metadata:
 spec:
   allowDevMode: true              # Set false in production-like clusters
   blockDevSyncMode: false         # Set true to permit tunnel mode only
-  blockDevFileExport: false       # Set true to block reading mounted files onto laptops
-  redactDevEnvKeys:               # Strip sensitive env vars before export to laptops
+  blockDevFileExport: false       # Set true to block reading mounted ConfigMap files onto laptops
+  redactDevEnvKeys:               # Strip sensitive env vars from the stub pod and laptop export
     - "*_MASTER_KEY"
     - "AWS_SECRET_*"
 ```

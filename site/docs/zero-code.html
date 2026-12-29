@@ -138,7 +138,7 @@
         JOBS_REDIS_URL: url</pre>
         </div>
         <p>
-          The variables of resources and hook outputs also apply to init containers automatically, so schema migration init containers run against the preview database.
+          The variables of resources and hook outputs also apply to init containers automatically, so schema migration init containers run against the preview database. You can also unset baseline variables (<code>remove: true</code>) or inject <code>Secret</code> or <code>ConfigMap</code> references (<code>valueFrom</code>) with <code>envOverrides</code>.
         </p>
       </section>
 
@@ -152,9 +152,12 @@
           </li>
           <li>
             <strong>Mesh-free service URL rewriting:</strong>
-            If you don't run a GAMMA mesh, set <code>routing.rewriteServiceUrls: true</code> (<code>--rewrite-service-urls</code>) so Klados rewrites plain environment variables and <code>configMapOverrides</code> values referencing swapped baseline services (for example, <code>http://billing:8080</code>) directly to their preview <code>Service</code> (<code>http://billing-pr-42:8080</code>).
+            If you don't run a GAMMA mesh, set <code>routing.rewriteServiceUrls: true</code> (<code>--rewrite-service-urls</code>) so Klados rewrites plain environment variables, comma-separated host lists, <code>configMapOverrides</code>, <code>secretOverrides</code>, and bare hostnames declared in <code>hostEnvVars</code> (including from ConfigMaps or Secrets) referencing swapped baseline services (for example, <code>http://billing:8080</code>) directly to their preview <code>Service</code> (<code>http://billing-pr-42:8080</code>).
           </li>
         </ul>
+        <div class="callout callout-amber">
+          <strong>Cluster-internal hosts only &amp; background work:</strong> Forward <code>baggage</code> only to hosts inside the cluster—OpenTelemetry's baggage propagator adds it to calls to third parties unless restricted. Work that starts without an inbound request has no header, so <a href="architecture.html#mesh-requirements">combine mesh routing with URL rewriting</a>.
+        </div>
       </section>
 
       <!-- Node preload -->
@@ -162,7 +165,7 @@
         <h2>Node.js <code>NODE_OPTIONS</code> preload script</h2>
         <p>
           For Node.js services without OpenTelemetry, mount a short <code>AsyncLocalStorage</code> preload script from a <code>ConfigMap</code> and set
-          <code>NODE_OPTIONS="--require /etc/klados/propagate.cjs"</code> on your baseline <code>Deployment</code> resources (inherited automatically when Klados clones them):
+          <code>NODE_OPTIONS="--require /etc/klados/propagate.cjs"</code> on your baseline <code>Deployment</code> resources (inherited automatically when Klados clones them). It forwards <code>baggage</code> only to cluster-internal hosts:
         </p>
 
         <div class="terminal">
@@ -174,8 +177,14 @@
 const http = require('node:http');
 const https = require('node:https');
 
-const HEADER = (process.env.PREVIEW_HEADER || 'baggage').toLowerCase();
+const HEADER = 'baggage';
 const als = new AsyncLocalStorage();
+
+function isClusterHost(host) {
+  if (!host) return false;
+  const h = host.replace(/:\d+$/, '').toLowerCase();
+  return !h.includes('.') || h.endsWith('.svc') || h.endsWith('.svc.cluster.local') || h.endsWith('.cluster.local');
+}
 
 const origEmit = http.Server.prototype.emit;
 http.Server.prototype.emit = function (event, req, res) {
@@ -190,7 +199,10 @@ for (const mod of [http, https]) {
   mod.request = function (...args) {
     const val = als.getStore();
     const req = origRequest.apply(this, args);
-    if (val &amp;&amp; !req.getHeader(HEADER)) req.setHeader(HEADER, val);
+    const host = req.getHeader('host') || req.host;
+    if (val &amp;&amp; isClusterHost(String(host || '')) &amp;&amp; !req.getHeader(HEADER)) {
+      req.setHeader(HEADER, val);
+    }
     return req;
   };
 }</pre>

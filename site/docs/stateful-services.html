@@ -159,7 +159,6 @@ spec:
                 <th>Class</th>
                 <th>What a preview gets</th>
                 <th>Variables</th>
-                <th>Stops while the preview sleeps</th>
               </tr>
             </thead>
             <tbody>
@@ -167,79 +166,66 @@ spec:
                 <td><code>postgres</code></td>
                 <td>An empty PostgreSQL</td>
                 <td><code>DATABASE_URL</code></td>
-                <td>Yes</td>
               </tr>
               <tr>
                 <td><code>postgres-copy</code></td>
                 <td>A PostgreSQL filled with <code>pg_dump</code> from another one</td>
                 <td><code>DATABASE_URL</code></td>
-                <td>Yes</td>
               </tr>
               <tr>
                 <td><code>postgres-branch</code></td>
                 <td>A copy of a template database on a server that you run</td>
                 <td><code>DATABASE_URL</code></td>
-                <td>Doesn't apply</td>
               </tr>
               <tr>
                 <td><code>postgres-shared</code></td>
                 <td>The database that the baseline uses</td>
                 <td><code>DATABASE_URL</code></td>
-                <td>Doesn't apply</td>
               </tr>
               <tr>
                 <td><code>redis</code></td>
                 <td>A Redis with a password</td>
                 <td><code>REDIS_URL</code></td>
-                <td>No, its data is in memory</td>
               </tr>
               <tr>
                 <td><code>redis-shared-db</code></td>
                 <td>A numbered database on a Redis that you run</td>
                 <td><code>REDIS_URL</code></td>
-                <td>Doesn't apply</td>
               </tr>
               <tr>
                 <td><code>mysql</code></td>
                 <td>An empty MySQL</td>
                 <td><code>DATABASE_URL</code></td>
-                <td>Yes</td>
               </tr>
               <tr>
                 <td><code>mongodb</code></td>
                 <td>An empty MongoDB</td>
                 <td><code>MONGODB_URL</code></td>
-                <td>Yes</td>
               </tr>
               <tr>
                 <td><code>kafka</code></td>
                 <td>A Redpanda, which speaks the Kafka protocol</td>
                 <td><code>KAFKA_BROKERS</code></td>
-                <td>Yes</td>
               </tr>
               <tr>
                 <td><code>opensearch</code></td>
                 <td>An OpenSearch with one node</td>
                 <td><code>OPENSEARCH_URL</code></td>
-                <td>Yes</td>
               </tr>
               <tr>
                 <td><code>minio</code></td>
                 <td>S3 storage with your buckets</td>
                 <td><code>S3_ENDPOINT</code>, <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code></td>
-                <td>Yes</td>
               </tr>
               <tr>
                 <td><code>vault</code></td>
                 <td>A HashiCorp Vault in dev mode</td>
                 <td><code>VAULT_ADDR</code>, <code>VAULT_TOKEN</code></td>
-                <td>No, its data is in memory</td>
               </tr>
               <tr>
                 <td><code>openbao</code></td>
                 <td>An OpenBao in dev mode</td>
                 <td><code>BAO_ADDR</code>, <code>BAO_TOKEN</code>, and the <code>VAULT_*</code> ones</td>
-                <td>No, its data is in memory</td>
               </tr>
             </tbody>
           </table>
@@ -284,7 +270,7 @@ spec:
     class: postgres
     services: [insights]</pre>
         </div>
-        <p>Other parts of the preview can use an output with <code>{{.Resource.&lt;name&gt;.&lt;output&gt;}}</code>: the <code>params</code> of other resources, <code>configMapOverrides</code>, and <code>secretOverrides</code>.</p>
+        <p>Other parts of the preview can use an output with <code>{{.Resource.&lt;name&gt;.&lt;output&gt;}}</code>: the <code>params</code> of other resources, <code>configMapOverrides</code>, and <code>secretOverrides</code> (including inside <code>ServiceProfile</code> <code>{{ .Baseline | ... }}</code> edits on ConfigMaps and Secrets).</p>
         <div class="terminal">
           <div class="terminal-bar">
             <span>YAML</span>
@@ -458,7 +444,7 @@ spec:
               </tr>
               <tr>
                 <td><code>prepare</code></td>
-                <td>A Job that makes something previews share, such as a <a href="postgres.html#let-klados-make-the-template">template database</a>, before <code>create</code> runs. It has a <code>key</code> that names the result, a <code>maxAge</code> that says how old it may get, and the <code>job</code>.</td>
+                <td>A Job that makes something previews share, such as a <a href="postgres.html#let-klados-make-the-template">template database</a>, before <code>create</code> runs. It has a <code>key</code> that names the result, a <code>maxAge</code> that says how old it may get, and the <code>job</code>. See <a href="#share-a-result-between-previews">Share a result</a>.</td>
               </tr>
               <tr>
                 <td><code>create</code></td>
@@ -479,10 +465,6 @@ spec:
               <tr>
                 <td><code>database</code></td>
                 <td><code>Own</code> or <code>Shared</code> for databases. Klados runs migration Jobs from a Helm chart only when all databases of the preview are its own.</td>
-              </tr>
-              <tr>
-                <td><code>sleep</code></td>
-                <td>Stops the workloads while the preview sleeps. Leave it off when a restart would lose data.</td>
               </tr>
               <tr>
                 <td><code>networkPolicy</code></td>
@@ -546,6 +528,26 @@ spec:
           </table>
         </div>
         <p>A placeholder that Klados doesn't know is an error. Text without the dot, such as <code>{{username}}</code>, stays as it is.</p>
+        <h3 id="share-a-result-between-previews">Share a result between previews</h3>
+        <p>Some things take too long to make for every preview, for example a database dump. Let one Job make it for all of them:</p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>YAML</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>prepare:
+  key: "{{.Param.host}}/{{.Param.template}}"
+  maxAge: "{{.Param.templateMaxAge}}"
+  job:
+    image: "{{.Param.image}}"
+    command: ["make-template", "{{.Param.template}}"]</pre>
+        </div>
+        <p>Klados runs <code>job</code> before the <code>create</code> Job of a resource, unless it already ran for the same <code>key</code> in the last <code>maxAge</code> (at least <code>1m</code>). It runs again when the Job changes. With an empty <code>maxAge</code>, it never runs.</p>
+        <ul>
+          <li><code>job</code> accepts the same fields as <code>create</code>, but it can't return values. With <code>continueOnFailure: true</code>, previews go on with what an earlier run made.</li>
+          <li>Only <code>{{.BaseNamespace}}</code> and <code>{{.Param.&lt;name&gt;}}</code> work here. A param that the preview itself set is an error, because one preview must not decide what the others get.</li>
+          <li>The finished Job stays until it is <code>maxAge</code> old. No preview owns it. Previews may use the old result while a new one is made, so replace it in one step.</li>
+        </ul>
         <h3 id="use-another-operator">Use another operator</h3>
         <p>The objects can be of any kind. If your cluster has an operator for the tool, let it do the work. This class makes a topic on a shared Kafka that <a href="https://strimzi.io">Strimzi</a> runs:</p>
         <div class="terminal">

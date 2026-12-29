@@ -50,11 +50,11 @@ Forward the header only to hosts inside the cluster: the baggage propagator also
 
 ### Alternative: mesh-free service URL rewriting
 
-If your cluster doesn't run a GAMMA mesh or a subset of services doesn't propagate headers, set `routing.rewriteServiceUrls: true` (`--rewrite-service-urls`). Klados rewrites plain environment variables referencing swapped baseline `Service` resources (for example, `http://api-service:8080` or `api-service.app.svc`) directly to their preview `Service` (`api-service-pr-42`).
+If your cluster doesn't run a GAMMA mesh or a subset of services doesn't propagate headers, set `routing.rewriteServiceUrls: true` (`--rewrite-service-urls`). Klados rewrites plain environment variables, comma-separated host lists, `configMapOverrides`, `secretOverrides`, and bare hostnames declared in `hostEnvVars` (including from ConfigMaps or Secrets) that reference swapped baseline `Service` resources (for example, `http://api-service:8080` or `api-service.app.svc`) directly to their preview `Service` (`api-service-pr-42`).
 
 ### Alternative: Node.js `NODE_OPTIONS` preload script
 
-For Node.js services without OpenTelemetry, mount a preload script from a `ConfigMap` and set `NODE_OPTIONS="--require /etc/klados/propagate.cjs"` on your baseline `Deployment` resources (inherited automatically when Klados clones them):
+For Node.js services without OpenTelemetry, mount a preload script from a `ConfigMap` and set `NODE_OPTIONS="--require /etc/klados/propagate.cjs"` on your baseline `Deployment` resources (inherited automatically when Klados clones them). Forward `baggage` only to cluster-internal hosts so third-party APIs don't receive preview tokens:
 
 ```js
 // /etc/klados/propagate.cjs
@@ -62,8 +62,14 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const http = require('node:http');
 const https = require('node:https');
 
-const HEADER = (process.env.PREVIEW_HEADER || 'baggage').toLowerCase();
+const HEADER = 'baggage';
 const als = new AsyncLocalStorage();
+
+function isClusterHost(host) {
+  if (!host) return false;
+  const h = host.replace(/:\d+$/, '').toLowerCase();
+  return !h.includes('.') || h.endsWith('.svc') || h.endsWith('.svc.cluster.local') || h.endsWith('.cluster.local');
+}
 
 const origEmit = http.Server.prototype.emit;
 http.Server.prototype.emit = function (event, req, res) {
@@ -78,7 +84,8 @@ for (const mod of [http, https]) {
   mod.request = function (...args) {
     const val = als.getStore();
     const req = origRequest.apply(this, args);
-    if (val && !req.getHeader(HEADER)) {
+    const host = req.getHeader('host') || req.host;
+    if (val && isClusterHost(String(host || '')) && !req.getHeader(HEADER)) {
       req.setHeader(HEADER, val);
     }
     return req;

@@ -213,8 +213,10 @@ spec:
   imageEnvVars: ["SANDBOX_IMAGE"]                            # Variables that hold an image: check them against the allowlist
   allowedImageRegistries:
     - registry.example.com/org/
+  allowedServices: []                                        # Optional allowlist of service names (or "ns/service")
   deniedServices:
     - iam
+  allowCrossNamespace: false                                 # Permit spec.baseNamespace != metadata.namespace when true
   allowedResources:                                          # Classes, kinds to copy, or single objects to copy
     - postgres
     - redis
@@ -230,31 +232,37 @@ spec:
 
 ## `klados` CLI reference
 
+**Global flags** (all subcommands): `-n`/`--namespace` (default `staging`), `--kubeconfig` (defaults to `$KUBECONFIG`), and `--json` (machine-readable output).
+
 ### `klados up <name>`
 
 Creates or updates a `PreviewEnvironment` (waiting for any terminating preview of the same name to finish deleting first). When `--wait` is set, the command waits until `status.observedGeneration >= generation` before reporting `Ready` or `Failed`.
 
 **`--swap` syntax:**
 
-`<service>=<image>[,route=<httpRouteRef>][,mesh[=true|false]][,container=<containerName>][,subdomain=<prefix>][,kind=Deployment|StatefulSet][,svc=<serviceName>][,profile=<serviceProfile>]`
+`<service>[=<image>][,route=<httpRouteRef>][,mesh[=true|false]][,container=<containerName>][,subdomain=<prefix>][,kind=Deployment|StatefulSet][,svc=<serviceName>][,profile=<serviceProfile>]`
 
 **Common flags:**
 
-- `--routing-mode`: Routing mode (`header`, `subdomain`, or `both`).
+- `--base-namespace`: Namespace of baseline workloads (defaults to `--namespace`).
+- `-s`/`--service`, `-i`/`--image`, `--container`, `--http-route`: Single-service shorthand (when `--swap` isn't used).
+- `--routing-mode`: Routing mode (`header`, `subdomain`, or `both`; default `both`).
 - `--baggage-key`: W3C `baggage` member key matched and injected on preview routes (default `klados-preview`).
-- `--random-header`: Generate a random, unguessable W3C `baggage` token stored on the custom resource.
+- `--header-value`: Explicit W3C `baggage` routing token value.
+- `--random-header`: Generate a random, unguessable W3C `baggage` token stored on the custom resource (default `true`; pass `--random-header=false` to use the preview name).
 - `--base-domain`: Base domain for subdomain `HTTPRoute`s (which also inject `baggage` via `RequestHeaderModifier`).
 - `--unified-subdomain` and `--subdomain-prefix`: Share one preview origin across services in `subdomain` or `both` mode.
 - `--rewrite-service-urls`: Rewrite plain environment variables pointing at swapped baseline services (mesh-free alternative).
 - `--resource`: Repeatable resource: `<name>=<class>[,<param>=<value>][,env.<VAR>=<output>][,service=<svc>]`, or `<name>=StatefulSet/<name>[,data=snapshot]` for a copy. Without `=<class>`, it refers to a resource of a `ServiceProfile`, for example `--resource db,service=worker`.
 - `--no-resource`: Repeatable name of a `ServiceProfile` resource that this preview doesn't need.
+- `--ttl`: Preview expiration duration (default `24h`).
 - `--env KEY=VALUE` and `--unset-env KEY`: Set or remove environment variables.
-- `--manifests`, `--base-manifests`, `--helm-chart`, `--helm-base-ref`, `--helm-base-chart`, `-f`/`--helm-values`, `--helm-set`, `--on-unsupported-diff`: Diff PR Helm charts or Kubernetes YAML against baseline and apply `PodSpec` patches, ConfigMap diffs, Service ports, HTTPRoute rules, and brand-new PR workloads (see [Helm chart & manifest diff support](helm-and-manifests.md)).
-- `--exclude-workload`, `--ignore-configmap`, `--max-diff-workloads`, `--jobs-as-hooks`: Control what a manifest diff adds to the preview (see [Control what a diff adds](helm-and-manifests.md#control-what-a-diff-adds)).
+- `--manifests`, `--base-manifests`, `--helm-chart`, `--helm-base-ref`, `--helm-base-chart`, `--helm-release`, `-f`/`--helm-values`, `--helm-base-values`, `--helm-set`, `--helm-base-set`, `--on-unsupported-diff`: Diff PR Helm charts or Kubernetes YAML against baseline and apply `PodSpec` patches, ConfigMap diffs, Service ports, HTTPRoute rules, and brand-new PR workloads (see [Helm chart & manifest diff support](helm-and-manifests.md)).
+- `--exclude-workload`, `--ignore-configmap`, `--max-diff-workloads`, `--jobs-as-hooks`: Control what a manifest diff adds to the preview (see [Control what a diff adds](helm-and-manifests.md#3-control-what-a-diff-adds)).
 - `--on-refused-service`: `fail` (default), or `skip` services that policy refuses.
 - `--pin-baseline`: Keep services on the baseline they were first copied from.
 - `--dry-run`: Print the changes and check the preview without creating it.
-- `--wait --json`: Wait for the current generation to reach `Ready` and emit machine-readable JSON.
+- `--wait`, `--timeout`: Wait for the current generation to reach `Ready` (default `--timeout` is `5m`; `3m` for `klados down`).
 
 **Dry run:**
 
@@ -268,7 +276,7 @@ The checks need to read `serviceprofiles`, `kladospolicies`, `kladosclusterpolic
 klados dev alice --services web,api,worker   # Local hot-reload against preview (tunnel + sync modes; see docs/local-dev.md)
 klados diff --helm-chart ./charts/app --helm-base-ref origin/main -f values-staging.yaml
 klados status pr-42 -n app --json
-klados renew pr-42 -n app --ttl 24h          # Extend TTL or wake a sleeping preview
+klados renew pr-42 -n app --ttl 24h          # Extend TTL from now (and optionally update spec.ttl)
 klados list -n app
 klados logs pr-42 -n app -s core --tail 100  # Newest running pod; also --all, --previous, and -c <container>
 klados down pr-42 -n app --wait

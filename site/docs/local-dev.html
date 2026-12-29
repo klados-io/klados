@@ -229,14 +229,14 @@ klados dev alice --services web,api,worker
 klados dev alice --all
 
 # Mix local services with an in-cluster PR or baseline swap
-klados dev alice --services api --swap worker=ghcr.io/org/worker:pr-42</pre>
+klados dev alice --services api --swap worker=ghcr.io/myorg/worker:pr-42</pre>
           </div>
 
           <div class="term-panel" data-term-panel="adhoc">
 <pre># No klados.yaml required
 klados dev alice -n staging -s api --port 8080:3000 -- pnpm --filter api dev
 
-# Attach a second service from another terminal (merges without clobbering api)
+# Attach a second service from another terminal (merges without clobbering api; pass --replace to overwrite)
 klados dev alice -n staging -s worker -- go run ./cmd/worker</pre>
           </div>
 
@@ -247,16 +247,16 @@ klados dev alice -n staging -s api --port 8080:3000 --env-file apps/api/.env.kla
         </div>
 
         <div class="callout">
-          <strong>Fast re-attach &amp; hot-reload grace:</strong> Pressing <code>Ctrl+C</code> detaches cleanly while keeping your preview DB/Redis warm for ~1s re-attach (pass <code>--down</code> to delete on exit). During local watcher restarts, <code>--reload-grace 3s</code> buffers transient <code>ECONNREFUSED</code> dials so browsers don't flash 502s.
+          <strong>Fast re-attach &amp; hot-reload grace:</strong> Pressing <code>Ctrl+C</code> detaches cleanly while keeping your preview DB/Redis warm for ~1s re-attach (pass <code>--down</code> to delete on exit, or <code>--replace</code> to overwrite <code>spec.services</code> instead of merging). During local watcher restarts, <code>--reload-grace 3s</code> buffers transient <code>ECONNREFUSED</code> dials so browsers don't flash 502s.
         </div>
       </section>
 
       <section id="env-and-networking" class="docs-section">
         <h2>Environment rewriting, config mounts &amp; proxy</h2>
         <ul>
-          <li><strong>Automatic URL &amp; split-host rewriting:</strong> Rewrites cluster-internal URLs (<code>postgres://</code>, <code>redis://</code>, <code>http://</code>, <code>amqp://</code>, <code>mongodb://</code>, <code>grpc://</code>, <code>kafka://</code>), split <code>*_HOST</code>/<code>*_PORT</code> pairs (<code>DB_HOST</code>/<code>DB_PORT</code>, <code>PGHOST</code>/<code>PGPORT</code>, <code>REDIS_HOST</code>/<code>REDIS_PORT</code>), and broker lists to deduplicated <code>127.0.0.1:&lt;port&gt;</code> forwarders. Public internet URLs (e.g. <code>https://api.stripe.com</code>) and wildcard hosts (<code>https://*:443</code>) are never rewritten; list a variable in <code>skipEnvRewrite</code> to pass it through unchanged.</li>
-          <li><strong>Mounted ConfigMap materialization:</strong> Exports non-system mounted config files to a private <code>0700</code> temp directory (removed on exit) and rewrites env vars pointing at those paths (opt out with <code>--no-mount-files</code>).</li>
-          <li><strong>Cluster-aware HTTP CONNECT + SOCKS5 proxy:</strong> Exposes <code>KLADOS_PROXY_ADDR</code> (and optionally <code>HTTP_PROXY</code>/<code>HTTPS_PROXY</code>/<code>ALL_PROXY</code> via <code>--proxy-env</code>), tunneling <code>*.svc</code> traffic through the preview pod and dialing public hosts directly.</li>
+          <li><strong>Automatic URL &amp; split-host rewriting:</strong> Rewrites cluster-internal URLs (<code>http://</code>, <code>https://</code>, <code>ws://</code>, <code>wss://</code>, <code>postgres://</code>, <code>postgresql://</code>, <code>redis://</code>, <code>rediss://</code>, <code>mysql://</code>, <code>mariadb://</code>, <code>mongodb://</code>, <code>amqp://</code>, <code>amqps://</code>, <code>nats://</code>, <code>kafka://</code>, <code>grpc://</code>, <code>grpcs://</code>, <code>clickhouse://</code>, <code>memcached://</code>) pointing at single-label service names, <code>*.&lt;baseNamespace&gt;</code>, <code>*.svc</code>, <code>*.svc.cluster.local</code>, or <code>*.cluster.local</code>, split <code>*_HOST</code>/<code>*_PORT</code> pairs (<code>DB_HOST</code>/<code>DB_PORT</code>, <code>PGHOST</code>/<code>PGPORT</code>, <code>REDIS_HOST</code>/<code>REDIS_PORT</code>), and bare address/broker keys (<code>*_ADDR</code>, <code>*_ADDRESS</code>, <code>*_ENDPOINT</code>, <code>*_BROKERS</code>, <code>*_SERVERS</code>, <code>*_HOST_PORT</code>) to deduplicated <code>127.0.0.1:&lt;port&gt;</code> forwarders. Public internet URLs (e.g. <code>https://api.stripe.com</code>) and wildcard hosts (<code>https://*:443</code>) are never rewritten; list a variable in <code>skipEnvRewrite</code> to pass it through unchanged.</li>
+          <li><strong>Mounted <code>ConfigMap</code> materialization:</strong> Exports mounted <code>ConfigMap</code> volumes to a private <code>0700</code> temp directory (removed on exit) and rewrites env vars pointing at those paths (opt out with <code>--no-mount-files</code>). Kubernetes <code>Secret</code>, projected <code>ServiceAccountToken</code>, <code>emptyDir</code>, and <code>PVC</code> mounts are never exported to developer laptops.</li>
+          <li><strong>Cluster-aware HTTP CONNECT + SOCKS5 proxy:</strong> Exposes <code>KLADOS_PROXY_ADDR</code> (and optionally <code>HTTP_PROXY</code>/<code>HTTPS_PROXY</code>/<code>ALL_PROXY</code> via <code>--proxy-env</code>), tunneling cluster-internal hosts (single-label names, <code>*.&lt;baseNamespace&gt;</code>, <code>*.svc</code>, <code>*.svc.cluster.local</code>, <code>*.cluster.local</code>) through the preview pod and dialing public hosts directly.</li>
           <li><strong>Auto-reconnect:</strong> Transparently reconnects across laptop sleep/Wi-Fi drops while keeping all local <code>127.0.0.1:&lt;port&gt;</code> listeners bound on the same ports.</li>
         </ul>
       </section>
@@ -267,7 +267,7 @@ klados dev alice -n staging -s api --port 8080:3000 --env-file apps/api/.env.kla
           Every developer gets an isolated <code>PreviewEnvironment</code>—so teams never conflict on a shared staging cluster:
         </p>
         <ul>
-          <li><strong>Separate stub pods, routes &amp; state:</strong> <code>klados dev alice -s api</code> creates <code>api-alice</code>, <code>https://alice.preview.example.com</code>, <code>prev-alice-dev-auth</code>, and Alice's own Postgres/Redis branch, completely isolated from Bob's <code>api-bob</code> and untouched baseline <code>api</code>.</li>
+          <li><strong>Separate stub pods, routes &amp; state:</strong> <code>klados dev alice -s api</code> creates <code>api-alice</code>, <code>https://alice.staging.example.com</code>, <code>prev-alice-dev-auth</code>, and Alice's own Postgres/Redis branch, completely isolated from Bob's <code>api-bob</code> and untouched baseline <code>api</code>.</li>
           <li><strong>No port collisions:</strong> Local ports bind only on each developer's laptop, so Alice and Bob can both run <code>api</code> on <code>localhost:3000</code> simultaneously.</li>
           <li><strong>Naming convention:</strong> Use per-developer or per-branch preview names (<code>alice</code>, <code>bob-billing</code>). Each <code>klados-tunnel</code> pod holds one active <code>yamux</code> session per service, though two developers can share one preview on <em>different</em> services via incremental merge.</li>
         </ul>
@@ -278,9 +278,28 @@ klados dev alice -n staging -s api --port 8080:3000 --env-file apps/api/.env.kla
         <ul>
           <li><strong>Zero privileges:</strong> <code>klados-tunnel</code> runs on <code>gcr.io/distroless/static:nonroot</code> (<code>USER 65532:65532</code>, <code>readOnlyRootFilesystem: true</code>, <code>allowPrivilegeEscalation: false</code>, all capabilities dropped).</li>
           <li><strong>Loopback-only control plane:</strong> Control port <code>127.0.0.1:49152</code> is never exposed on a ClusterIP Service; attaching requires Kubernetes <code>pods/portforward</code> RBAC plus the per-preview 256-bit token from <code>Secret/prev-&lt;name&gt;-dev-auth</code>.</li>
-          <li><strong>Operator-controlled tunnel image:</strong> Configured via <code>--tunnel-image</code> / Helm <code>helperPodDefaults.tunnelImage</code>; callers cannot spoof it. <code>dev.sync.image</code> must still satisfy <code>allowedImageRegistries</code>.</li>
-          <li><strong>Declarative policy controls:</strong> Configure <code>allowDevMode</code>, <code>blockDevSyncMode</code>, <code>blockDevFileExport</code>, and <code>redactDevEnvKeys</code> (e.g. <code>["*_MASTER_KEY", "AWS_SECRET_*"]</code>) in <code>KladosPolicy</code> / <code>KladosClusterPolicy</code> or operator flags.</li>
+          <li><strong>Operator-controlled tunnel image &amp; validated sync paths:</strong> Configured via <code>--tunnel-image</code> / Helm <code>helperPodDefaults.tunnelImage</code>; callers cannot spoof it. <code>dev.sync.image</code> must satisfy <code>allowedImageRegistries</code>, and <code>dev.sync.workDir</code> rejects <code>/</code> and system/secret paths (<code>/proc</code>, <code>/sys</code>, <code>/dev</code>, <code>/run/secrets</code>, <code>/var/run/secrets</code>).</li>
+          <li><strong>Pod-level redaction &amp; ConfigMap-only export:</strong> Variables matching <code>redactDevEnvKeys</code> are stripped from the stub PodSpec itself (so kubelet <code>$(VAR)</code> expansion cannot leak them or the tunnel auth token), and only <code>ConfigMap</code> volumes are ever exported (<code>blockDevFileExport: true</code> disables even those).</li>
+          <li><strong>Declarative policy controls:</strong> Configure <code>allowDevMode</code>, <code>blockDevSyncMode</code>, <code>blockDevFileExport</code>, and <code>redactDevEnvKeys</code> in <code>KladosPolicy</code> / <code>KladosClusterPolicy</code> or operator flags:</li>
         </ul>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>KladosPolicy dev guardrails</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: KladosPolicy
+metadata:
+  name: staging-dev-guardrails
+  namespace: staging
+spec:
+  allowDevMode: true              # Set false in production-like clusters
+  blockDevSyncMode: false         # Set true to permit tunnel mode only
+  blockDevFileExport: false       # Set true to block reading mounted ConfigMap files onto laptops
+  redactDevEnvKeys:               # Strip sensitive env vars from the stub pod and laptop export
+    - "*_MASTER_KEY"
+    - "AWS_SECRET_*"</pre>
+        </div>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">

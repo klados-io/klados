@@ -19,7 +19,7 @@ Configure the following in **Settings → CI/CD → Variables** (mark `PREVIEW_K
 
 ## Complete merge request pipeline
 
-Add these three jobs to `.gitlab-ci.yml`:
+Add these three jobs to `.gitlab-ci.yml` (if you don't use a `ServiceProfile` that sets `httpRouteRef`, append `,route=${TARGET_SERVICE}-route` to `--swap`):
 
 ```yaml
 stages:
@@ -68,7 +68,6 @@ deploy_preview:
         --namespace "${PREVIEW_NAMESPACE}" \
         --swap "${TARGET_SERVICE}=${PREVIEW_IMAGE}" \
         --base-domain "${BASE_DOMAIN}" \
-        --random-header \
         --resource db=postgres \
         --resource cache=redis \
         --ttl 24h \

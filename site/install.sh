@@ -126,7 +126,7 @@ install_cli() {
     GOBIN="$INSTALL_DIR" go install "github.com/${REPO}/cmd/klados@latest"
     log "Built and installed klados to ${INSTALL_DIR}/klados"
   else
-    err "Could not download ${DOWNLOAD_URL}. Verify the version tag or see https://klados.io/docs.html"
+    err "Could not download ${DOWNLOAD_URL}. Verify the version tag or see https://klados.io/docs/"
   fi
 
   case ":${PATH}:" in
@@ -163,8 +163,13 @@ install_operator() {
 do_uninstall() {
   if [ "$INSTALL_OPERATOR" -eq 1 ]; then
     command -v kubectl >/dev/null 2>&1 || err "kubectl is required to uninstall klados-operator"
+    if [ "$VERSION" = "latest" ]; then
+      URL="$MANIFEST_URL"
+    else
+      URL="https://github.com/${REPO}/releases/download/${VERSION}/install.yaml"
+    fi
     log "Removing klados-operator from current Kubernetes context..."
-    kubectl delete -f "$MANIFEST_URL" --ignore-not-found
+    kubectl delete -f "$URL" --ignore-not-found
   fi
   if [ "$INSTALL_CLI" -eq 1 ]; then
     resolve_install_dir

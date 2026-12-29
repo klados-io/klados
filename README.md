@@ -28,7 +28,7 @@
 - **Helm chart & manifest diff support** — Diffs PR Helm charts or Kubernetes manifests against baseline (`klados diff` / `klados up --helm-chart` / `--manifests`) to apply PodSpec patches, ConfigMaps, Service ports, HTTPRoutes, and brand-new PR workloads safely.
 - **Standard Gateway API & GAMMA routing** — Routes north-south and east-west preview traffic via W3C `baggage` and preview subdomains (with Gateway API `RequestHeaderModifier` injecting `baggage` automatically) with zero agents on live pods.
 - **Isolated state per preview** — Gives each preview its own databases, caches, and queues. Classes for PostgreSQL, Redis, MySQL, MongoDB, Kafka, MinIO, Vault, and others are included. Add your own in YAML, or copy a `StatefulSet` with its data.
-- **Platform guardrails & self-cleaning lifecycle** — Platform-owned `ServiceProfile` and `KladosPolicy` CRDs with automatic TTL cleanup.
+- **Platform guardrails & self-cleaning lifecycle** — Platform-owned `ServiceProfile`, `ResourceClass`, `KladosPolicy`, and `KladosClusterPolicy` CRDs with automatic TTL cleanup.
 
 ## Installation
 
@@ -45,12 +45,13 @@ kubectl apply -f https://klados.io/classes.yaml
 
 ```bash
 helm install klados oci://ghcr.io/klados-io/charts/klados \
-  --namespace klados-system --create-namespace
+  --namespace klados-system --create-namespace \
+  --set 'policy.allowedImageRegistries={ghcr.io/myorg/}'
 ```
 
-The chart installs the resource classes too. `helm upgrade` doesn't update CRDs, so before you upgrade the chart, update them with `helm show crds oci://ghcr.io/klados-io/charts/klados | kubectl apply --server-side -f -`.
+The operator fails closed until an image registry allowlist is configured (via `policy.allowedImageRegistries`, a `KladosPolicy`, or a `KladosClusterPolicy`). The chart installs the resource classes too. `helm upgrade` doesn't update CRDs, so before you upgrade the chart, update them with `helm show crds oci://ghcr.io/klados-io/charts/klados | kubectl apply --server-side -f -`.
 
-To set up the services that previews can swap, use the [`klados-previews` chart](docs/previews-chart.md).
+To set up the services that previews can swap (along with a namespace policy and optional PostgreSQL server), use the [`klados-previews` chart](docs/previews-chart.md).
 
 ### 2. Install the CLI
 
@@ -90,7 +91,8 @@ In-repo Markdown guides:
 - [Agent Substrate Integration](docs/agent-substrate.md)
 - [GitHub Actions CI Integration](docs/ci-github.md)
 - [GitLab CI Integration](docs/ci-gitlab.md)
-- [Monorepo & Nx Integration](docs/monorepo.md)
+- [Monorepo Previews](docs/monorepo.md)
+- [Nx Monorepo Integration](docs/monorepo-nx.md)
 - [CRDs & CLI Reference](docs/crd-and-cli.md)
 
 ## License

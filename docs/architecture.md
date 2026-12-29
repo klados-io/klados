@@ -35,12 +35,12 @@ Klados has no code for PostgreSQL, Redis, or any other tool. A preview lists the
 flowchart LR
     Class["ResourceClass (postgres, redis, your own)"] --> Plan
     Copy["Copy of a StatefulSet, Deployment, Cluster, or SecretStore"] --> Plan
-    Plan["Plan: objects, Jobs, outputs"] --> Engine["Engine: apply, wait, update, sleep, delete"]
+    Plan["Plan: objects, Jobs, outputs"] --> Engine["Engine: apply, wait, update, delete"]
     Engine -->|"outputs as environment variables"| Services["Services and hooks of the preview"]
 ```
 
 - **A class or a copy only says what the objects are.** A class is a YAML file with templates. A copy reads the original from the cluster.
-- **The engine does everything else, the same way for all tools.** It applies the objects with server-side apply, marks them as belonging to the preview and the resource, waits until they are ready, runs the create Job, passes on the outputs, stops workloads while the preview sleeps, and removes objects that a resource no longer has.
+- **The engine does everything else, the same way for all tools.** It applies the objects with server-side apply, marks them as belonging to the preview and the resource, waits until they are ready, runs any shared `prepare` Job and the resource's `create` Job, passes on the outputs, and removes objects that a resource no longer has.
 - **Cleanup needs only the status.** Klados records each object in `status.resources` before it creates it, and the delete Job before the create Job runs. It can therefore clean up after a class, a profile, or the original of a copy is gone.
 
 To support another tool, add a class. The code of Klados doesn't change.
@@ -58,9 +58,9 @@ Klados doesn't modify baseline `HTTPRoute` resources. Instead, it creates dedica
 
 ## Platform-owned `ServiceProfile`, `KladosPolicy`, and stateful hooks
 
-- **`ServiceProfile` (`serviceprofiles.klados.io`):** Platform teams define each logical service once—mapping Nx apps to one or more `Deployment` or `StatefulSet` resources, locking mandatory `volumeOverrides`, `configMapOverrides` (with `{{.PreviewName}}`, `{{.WorkloadName}}`, and `{{.HookOutput.<KEY>}}` placeholders), environment variables that turn off background sweeps (always applied last so per-container overrides cannot bypass them), resources such as databases and caches, and `preProvision` and `postTeardown` hooks—or setting `cloneable: false` for unsafe services.
-- **`KladosPolicy`, `KladosClusterPolicy`, and CEL `ValidatingAdmissionPolicy`:** Enforce `requireServiceProfile`, `blockCustomHooks`, `blockCustomVolumeOverrides`, image registry allowlists (required by default via `--require-image-allowlist=true` across workloads, init containers, hooks, and images in the params of resources), service allowlists and denylists, `allowedResources`, `maxTtl`, `maxPreviewsPerNamespace`, and same-namespace isolation at both admission and reconcile time.
-- **Stateful resource-plugin hooks:** Klados pre-creates `ephemeralPVC` volumes before `preProvision` hooks run (exposing `KLADOS_PVC_<VOL>=<pvcName>` to hook pods). Platform hooks defined in `ServiceProfile` never receive caller `preview.Spec.EnvOverrides`, and reserved built-in variables (`PREVIEW_ID`, `BASE_NAMESPACE`, `KLADOS_PVC_*`, `KLADOS_OUTPUT_FILE`, etc.) cannot be overwritten or removed by callers or hooks. `preProvision` hook `Job` resources can write `KEY=VALUE` or JSON outputs to `$KLADOS_OUTPUT_FILE` (using Kubernetes `terminationMessagePath: /klados/outputs`, requiring no RBAC) or `$KLADOS_OUTPUT_SECRET`. Klados records completed hooks in `status.completedHooks` so `Once` hooks never re-run after Job TTL expiry, merges outputs into the preview `Secret` and `configMapOverrides`, and injects them into all preview workloads, init containers, and `postTeardown` jobs.
+- **`ServiceProfile` (`serviceprofiles.klados.io`):** Platform teams define each logical service once—mapping Nx apps to one or more `Deployment` or `StatefulSet` resources, locking mandatory `volumeOverrides`, `configMapOverrides` and `secretOverrides` (with placeholders such as `{{.PreviewName}}`, `{{.BaseNamespace}}`, `{{.WorkloadName}}`, `{{.TargetService}}`, `{{.PreviewSecretName}}`, `{{.HookOutput.<KEY>}}`, `{{.Resource.<name>.<output>}}`, and in-place baseline edits via `{{ .Baseline | replace / regexReplace / jq }}`), environment variables that turn off background sweeps (always applied last so per-container overrides cannot bypass them), resources such as databases and caches, and `preProvision`, `postReady`, and `postTeardown` hooks—or setting `cloneable: false` for unsafe services.
+- **`KladosPolicy`, `KladosClusterPolicy`, and CEL `ValidatingAdmissionPolicy`:** Enforce `requireServiceProfile`, `blockCustomHooks`, `blockCustomResources`, `blockCustomVolumeOverrides`, `blockCallerSecretRefs`, `blockManifestOverrides`, `blockNewWorkloads`, `newWorkloadProfile`, `imageEnvVars`, dev-mode guardrails (`allowDevMode`, `blockDevSyncMode`, `blockDevFileExport`, `redactDevEnvKeys`), image registry allowlists (required by default via `--require-image-allowlist=true` across workloads, init containers, hooks, and images in the params of resources), service allowlists and denylists, `allowedResources`, `maxTtl`, `maxPreviewsPerNamespace`, and same-namespace isolation at both admission and reconcile time.
+- **Stateful resource-plugin hooks:** Klados pre-creates `ephemeralPVC` volumes before `preProvision` hooks run (exposing `KLADOS_PVC_<VOL>=<pvcName>` to `preProvision`, `postReady`, and `postTeardown` hook pods). Platform hooks defined in `ServiceProfile` never receive caller `preview.Spec.EnvOverrides`, and reserved built-in variables (`PREVIEW_ID`, `BASE_NAMESPACE`, `KLADOS_PVC_*`, `KLADOS_OUTPUT_FILE`, etc.) cannot be overwritten or removed by callers or hooks. `preProvision` hook `Job` resources can write `KEY=VALUE` or JSON outputs to `$KLADOS_OUTPUT_FILE` (using Kubernetes `terminationMessagePath: /klados/outputs`, requiring no RBAC) or `$KLADOS_OUTPUT_SECRET`. Klados records completed hooks in `status.completedHooks` so `Once` hooks never re-run after Job TTL expiry, merges outputs into the preview `Secret` and `configMapOverrides`, and injects them into all preview workloads, init containers, and `postTeardown` jobs. `postReady` hooks run once workloads are ready (and before the preview transitions to `Ready`).
 
 ---
 
@@ -132,20 +132,20 @@ A cloned workload runs all background loops from the baseline image. If a servic
 
 - **Turn off sweeps in previews:** Pass `envOverrides` (including `remove: true` or `valueFrom`) to turn off background sweepers on cloned services.
 - **Mark services unsafe to clone:** Annotate a baseline `Deployment` or `StatefulSet` with `klados.io/cloneable: "false"` (or `klados.io/unsafe-to-clone: "true"`). Klados refuses to clone it and marks the preview failed with `ServiceNotCloneable`.
-- **Isolate shared volumes, `ConfigMap` resources, and external control planes:** Use `volumeOverrides` (`emptyDir`, `ephemeralPVC`, `subPath`, `configMap`, or `secret`), `configMapOverrides`, and `hooks.preProvision` and `hooks.postTeardown` jobs to provision and clean up external state.
+- **Isolate shared volumes, `ConfigMap` resources, and external control planes:** Use `volumeOverrides` (`emptyDir`, `ephemeralPVC`, `subPath`, `configMap`, `secret`, or `replace`), `configMapOverrides`, `secretOverrides`, and `hooks.preProvision`, `hooks.postReady`, and `hooks.postTeardown` jobs to provision and clean up external state.
 
 ### Operator security and RBAC scope
 
 - **Policy enforcement for `klados-agent`:** Configure `--allowed-image-registries`, `--allowed-services` or `--denied-services`, and `--max-previews-per-namespace` (or `policy.*` in the Helm chart) whenever you grant CI pipelines or AI agents the `klados-agent` role, so untrusted images can't inherit baseline `ServiceAccount` or `Secret` resources.
 - **Same-namespace enforcement:** Cross-namespace references where `spec.baseNamespace` differs from `metadata.namespace` are denied by default (`--allow-cross-namespace=false`).
 - **Who can create classes:** Klados creates the objects of a `ResourceClass` with its own permissions, and trusts the images in it. Classes are cluster-scoped for this reason. Let only cluster administrators change them.
-- **Operator `Secret` access:** The operator `Role` requires `Secret` access in its watched namespace to read the Secrets that resource classes and copies name, and to manage the ones of previews (`prev-*-secrets` and `klados-resource-*`). Scope the operator with `--watch-namespace=<namespace>` in multi-tenant clusters.
+- **Operator `Secret` access:** The operator `Role` requires `Secret` access in its watched namespace to read the Secrets that resource classes and copies name, and to manage the ones of previews (`prev-*-secrets`, `klados-resource-*`, `prev-*-dev-auth`, and cloned `sec-*` Secrets). Scope the operator with `--watch-namespace=<namespace>` in multi-tenant clusters.
 
 ---
 
 ## Unsupported workload types
 
-Klados clones `Deployment` and `StatefulSet` resources (`workloadKind: Deployment` or `StatefulSet`, auto-detected when omitted). Baseline `CronJob` and `Job` resources aren't cloned as workloads—use `spec.hooks.preProvision` and `spec.hooks.postTeardown` for one-off tasks.
+Klados clones `Deployment` and `StatefulSet` resources (`workloadKind: Deployment` or `StatefulSet`, auto-detected when omitted). Baseline `CronJob` and `Job` resources aren't cloned as workloads—use `spec.hooks.preProvision`, `spec.hooks.postReady`, and `spec.hooks.postTeardown` (or `--jobs-as-hooks` for PR manifest `Job`s) for one-off tasks.
 
 ---
 

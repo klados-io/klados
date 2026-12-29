@@ -113,9 +113,9 @@
         </p>
         <ul>
           <li><strong>Modified <code>Deployment</code> / <code>StatefulSet</code>:</strong> Computed as a Kubernetes Strategic Merge Patch (<code>services[].manifest.podSpecPatch</code>) plus pod annotation diffs.</li>
-          <li><strong>Brand-new <code>Deployment</code> / <code>StatefulSet</code>:</strong> Provisioned with <code>createIfMissing: true</code> and <code>podTemplate</code> (plus <code>volumeClaimTemplates</code> for <code>StatefulSet</code>s), wired to preview Postgres/Redis/<code>rewriteServiceUrls</code>, and cleaned up on teardown.</li>
+          <li><strong>Brand-new <code>Deployment</code> / <code>StatefulSet</code>:</strong> Provisioned with <code>createIfMissing: true</code> and <code>podTemplate</code> (plus <code>volumeClaimTemplates</code> for <code>StatefulSet</code>s), wired to the preview's resources and <code>rewriteServiceUrls</code>, and cleaned up on teardown.</li>
           <li><strong>Modified or new <code>ConfigMap</code>:</strong> Cloned/created with preview-scoped names (<code>configMapOverrides</code> with <code>data</code> and <code>removeKeys</code>) and rewired into preview pods. Workloads referencing a changed <code>ConfigMap</code> are automatically included in the preview.</li>
-          <li><strong>Modified or new <code>Service</code>:</strong> Port and headless updates (<code>services[].manifest.service</code>) apply to <code>&lt;svc&gt;-&lt;preview&gt;</code> without touching the baseline <code>Service</code>.</li>
+          <li><strong>Modified or new <code>Service</code>:</strong> Port, headless, and <code>publishNotReadyAddresses</code> updates (<code>services[].manifest.service</code>) apply to <code>&lt;svc&gt;-&lt;preview&gt;</code> without touching the baseline <code>Service</code>.</li>
           <li><strong>Modified or new <code>HTTPRoute</code>:</strong> Stored in <code>routing.httpRouteOverrides</code> and applied to preview header/subdomain routes with <code>BackendRefs</code> automatically rewritten to preview Services.</li>
         </ul>
       </section>
@@ -123,7 +123,7 @@
       <section id="cli-workflow" class="docs-section">
         <h2>CLI workflow: <code>klados diff</code> &amp; <code>klados up</code></h2>
         <p>
-          Preview chart changes offline with <code>klados diff</code>, then apply them alongside your PR-built images with <code>klados up</code>:
+          Preview chart changes offline with <code>klados diff</code>, then apply them alongside your PR-built images with <code>klados up</code> (also accepts <code>--helm-release</code>, <code>--helm-base-values</code>, <code>--helm-base-set</code>, and <code>--base-namespace</code> on <code>klados diff</code>):
         </p>
 
         <div class="terminal" data-term-tabs>
@@ -177,6 +177,9 @@ helm template app ./charts/app -f values-staging.yaml | \
     --manifests - --wait</pre>
           </div>
         </div>
+        <div class="callout">
+          <strong>Manifest-only PRs:</strong> If a PR only changes Helm manifests (ConfigMap values, probes, args, ports, or a new workload using an existing image), you can omit <code>--swap</code>—<code>klados up</code> automatically creates preview workloads for every changed or added service in the diff.
+        </div>
       </section>
 
       <section id="control-diff" class="docs-section">
@@ -188,7 +191,7 @@ helm template app ./charts/app -f values-staging.yaml | \
           <li><strong><code>--exclude-workload &lt;name or glob&gt;</code>:</strong> Leaves matching workloads and their <code>Service</code>s out of the diff.</li>
           <li><strong><code>--ignore-configmap &lt;name or glob&gt;</code>:</strong> Leaves matching ConfigMaps out, and with them the workloads that only those ConfigMaps would add.</li>
           <li><strong><code>--max-diff-workloads &lt;n&gt;</code>:</strong> Fails when the diff adds more than <code>n</code> workloads that <code>--swap</code> doesn't name.</li>
-          <li><strong><code>--jobs-as-hooks</code>:</strong> Runs new and changed <code>Job</code>s as hooks: Helm <code>post-install</code> and <code>post-upgrade</code> jobs once the workloads are up, the others before they start. The job must read its database from the variables that Klados sets, and Klados refuses to run it when the preview has no database of its own. Use it with a rendered baseline such as <code>--helm-base-ref</code>, because against a live cluster every job counts as new.</li>
+          <li><strong><code>--jobs-as-hooks</code>:</strong> Runs new and changed <code>Job</code>s as hooks: Helm <code>post-install</code> and <code>post-upgrade</code> jobs become <code>postReady</code> hooks, and Helm <code>pre-install</code>/<code>pre-upgrade</code> and plain <code>Job</code>s become <code>preProvision</code> hooks (other hook types like <code>test</code> or <code>pre-delete</code> stay unsupported). Note that <code>--helm-chart</code> runs <code>helm template --no-hooks</code>, so to convert <code>helm.sh/hook</code> jobs render both versions yourself and pass <code>--manifests</code> / <code>--base-manifests</code>. Converted jobs must have a single container with no <code>initContainers</code>, <code>volumes</code>, or <code>workingDir</code> (any <code>serviceAccountName</code> is stripped), must read database connection vars set by Klados, and only run when the preview has a database of its own. Use a rendered baseline rather than a live cluster so finished jobs aren't treated as new.</li>
         </ul>
         <p><code>--helm-base-ref</code> also builds the dependencies of the baseline chart when they are charts in the same repository.</p>
       </section>
@@ -221,7 +224,7 @@ helm template app ./charts/app -f values-staging.yaml | \
                 <td>Cloned/created with preview-scoped name (including key removals) and rewired into preview pods.</td>
               </tr>
               <tr>
-                <td>Modified <code>Service</code> ports / headless mode</td>
+                <td>Modified <code>Service</code> ports, headless mode, or <code>publishNotReadyAddresses</code></td>
                 <td><strong>Yes</strong></td>
                 <td>Applied to preview <code>Service</code>; baseline <code>Service</code> untouched.</td>
               </tr>
@@ -257,10 +260,12 @@ helm template app ./charts/app -f values-staging.yaml | \
         </p>
         <ul>
           <li><strong>Image registry allowlists:</strong> Every container and <code>initContainer</code> image in <code>podSpecPatch</code> and <code>podTemplate</code> (including newly added sidecars) is enforced against <code>allowedImageRegistries</code>.</li>
-          <li><strong>No privilege or ServiceAccount escalation:</strong> Caller manifests cannot modify <code>serviceAccountName</code>, set <code>automountServiceAccountToken: true</code>, enable <code>hostNetwork</code>/<code>hostPID</code>/<code>hostIPC</code>, set <code>nodeName</code>, <code>runtimeClassName</code>, <code>hostPort</code>, <code>ephemeralContainers</code>, <code>privileged: true</code>, <code>allowPrivilegeEscalation: true</code>, <code>runAsUser: 0</code>, or Linux capabilities other than <code>NET_BIND_SERVICE</code>.</li>
-          <li><strong>No <code>hostPath</code>, CSI, or baseline PVC hijacking:</strong> Only pod-scoped volume sources (<code>emptyDir</code>, <code>configMap</code>, <code>downwardAPI</code>, <code>projected</code>) are allowed; arbitrary <code>persistentVolumeClaim</code> mounts and protected secrets are rejected.</li>
+          <li><strong>No privilege, pod-annotation, or ServiceAccount escalation:</strong> Caller manifests cannot modify <code>serviceAccountName</code>, set <code>automountServiceAccountToken: true</code>, enable <code>hostNetwork</code>/<code>hostPID</code>/<code>hostIPC</code>/<code>shareProcessNamespace</code>, set <code>nodeName</code>, <code>priorityClassName</code>/<code>priority</code>, <code>runtimeClassName</code>, <code>hostPort</code>, <code>ephemeralContainers</code>, <code>privileged: true</code>, <code>allowPrivilegeEscalation: true</code>, <code>runAsNonRoot: false</code>, <code>runAsUser: 0</code>, <code>runAsGroup: 0</code>, <code>fsGroup: 0</code>, <code>supplementalGroups</code> containing <code>0</code>, <code>Unconfined</code> seccomp/AppArmor profiles, non-<code>Default</code> <code>procMount</code>, <code>windowsOptions.hostProcess</code>, custom <code>seLinuxOptions</code>, <code>sysctls</code>, Linux capabilities other than <code>NET_BIND_SERVICE</code>, or privileged/injection pod annotations (<code>vault.hashicorp.com/*</code>, <code>iam.amazonaws.com/*</code>, <code>eks.amazonaws.com/*</code>, <code>sidecar.istio.io/inject</code>, <code>linkerd.io/inject</code>, <code>k8s.v1.cni.cncf.io/*</code>, AppArmor/seccomp annotations). <code>podSpecPatch</code> also rejects unknown/non-canonical JSON keys, root or <code>securityContext</code> <code>$patch</code> directives, nulling <code>securityContext</code>/<code>automountServiceAccountToken</code>, and weakening baseline pod hardening.</li>
+          <li><strong>No <code>hostPath</code>, CSI, or baseline PVC hijacking:</strong> Only safe pod-scoped volume sources (<code>emptyDir</code>, <code>configMap</code>, <code>secret</code>, <code>downwardAPI</code>, <code>projected</code> without <code>serviceAccountToken</code> or <code>clusterTrustBundle</code>) are allowed; arbitrary <code>persistentVolumeClaim</code> mounts, <code>volumeClaimTemplates</code> with <code>dataSource</code>/<code>volumeName</code>, and protected secrets are rejected.</li>
+          <li><strong>Protected secrets &amp; <code>blockCallerSecretRefs</code>:</strong> References to operator/superuser secrets are always denied, and all caller secret references are blocked when <code>blockCallerSecretRefs: true</code>.</li>
+          <li><strong><code>HTTPRoute</code> isolation:</strong> Cross-namespace <code>BackendRefs</code>, non-Gateway <code>ParentRefs</code>, <code>extensionRef</code> filters, and non-Service or cross-namespace <code>requestMirror</code> backends are rejected.</li>
           <li><strong>Locked <code>ServiceProfile</code> precedence:</strong> Locked profile <code>envOverrides</code> and <code>volumeOverrides</code> always apply <em>after</em> PR manifest patches so PR charts cannot re-enable global sweepers or weaken isolation.</li>
-          <li><strong><code>KladosPolicy</code> controls:</strong> Set <code>blockManifestOverrides: true</code> to disable all caller manifest overrides, or <code>blockNewWorkloads: true</code> to allow patching existing baseline services only.</li>
+          <li><strong><code>KladosPolicy</code> controls:</strong> Set <code>blockManifestOverrides: true</code> to disable all caller manifest overrides, <code>blockNewWorkloads: true</code> to allow patching existing baseline services only, or <code>newWorkloadProfile</code> to assign a default <code>ServiceProfile</code> to brand-new PR workloads under <code>requireServiceProfile: true</code>.</li>
         </ul>
       </section>
 

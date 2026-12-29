@@ -260,6 +260,7 @@ profiles:
     shared_preload_libraries: timescaledb
     timescaledb.max_background_workers: 0</pre>
 </div></li>
+<li><p><strong>Other defaults:</strong> <code>postgres.name</code> defaults to <code>previews-postgres</code>, <code>secret</code> to <code>previews-postgres-superuser</code>, <code>image</code> to <code>postgres:18-alpine</code>, <code>uid</code> to <code>70</code> (<code>999</code> for Debian), <code>storage</code> to <code>10Gi</code>, <code>parameters.max_connections</code> to <code>500</code>, and <code>resources</code> to <code>100m</code>/<code>256Mi</code> requests (<code>2Gi</code> memory limit). You can also set <code>imagePullSecrets</code>, <code>nodeSelector</code>, and <code>tolerations</code>.</p></li>
 <li><p><strong>Access:</strong> A <code>NetworkPolicy</code> lets only previews and the Jobs of Klados connect.</p></li>
 <li><p><strong>The data is temporary.</strong> If you uninstall the chart or turn off <code>postgres</code>, the volume with all databases of the previews is deleted. Delete the previews first.</p></li>
 </ul>

@@ -152,23 +152,36 @@
             </tbody>
           </table>
         </div>
+        <p>
+          <em>When to also use GAMMA (<code>meshRouting: true</code>):</em> Enable <code>meshRouting: true</code> on your app's <code>ServiceProfile</code> if unchanged baseline services sit between your preview services and propagate W3C <code>baggage</code>. If your cluster has no GAMMA mesh and config references multiple swapped services, set <code>routing.rewriteServiceUrls: true</code> so Klados rewrites swapped hostnames inside cloned ConfigMaps and env vars automatically.
+        </p>
       </section>
 
       <!-- Egress gateway backend -->
       <section id="egress-backend" class="docs-section">
         <h2>Previewing the service behind the egress gateway</h2>
         <p>Substrate's shared egress gateway calls one fixed service for credentials (<code>FetchSecret</code>) and, if you use it, external authorization (Envoy's <code>Check</code>). <code>klados-substrate-router</code> sits between them, reads the actor's atespace from each call, and forwards the call to the preview's copy when the preview swaps that service. All other calls go to the shared service.</p>
-        <p><strong>Non-production only:</strong> every credential the gateway fetches from this service passes through the router.</p>
-<pre>substrateRouter:
+        <div class="callout callout-amber">
+          <strong>Non-production only:</strong> every credential the gateway fetches from this service passes through the router.
+        </div>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>values.yaml (klados chart)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>substrateRouter:
   enabled: true
   namespace: staging
   backendService: secrets
   backendPort: 50051</pre>
+        </div>
         <ul>
-          <li>Point the gateway at <code>&lt;release fullname&gt;-substrate-router.&lt;release namespace&gt;.svc:50051</code> (<code>klados-substrate-router.&lt;release namespace&gt;.svc:50051</code> for release <code>klados</code>) in <code>credentialProvider.extraProviders</code>.</li>
-          <li>At the same time, configure the shared service to accept <code>spiffe://cluster.local/ns/&lt;release namespace&gt;/sa/&lt;release fullname&gt;-substrate-router</code> as its client instead of the gateway. Preview copies inherit this setting.</li>
+          <li>Certificates come from Substrate's <code>servicedns</code> and <code>podidentity</code> pod certificate signers (overridable under <code>substrateRouter.podCertificates</code>), so the cluster needs Kubernetes pod certificates enabled. <code>replicaCount</code> defaults to <code>2</code> and <code>maxConnectionAge</code> defaults to <code>5m</code> so HTTP/2 connections reconnect gracefully after CA rotations.</li>
+          <li>Point the gateway at <code>&lt;routerName&gt;.&lt;release namespace&gt;.svc:50051</code> in <code>credentialProvider.extraProviders</code>, where <code>&lt;routerName&gt;</code> is <code>klados-substrate-router</code> for release <code>klados</code> (<code>&lt;release&gt;-substrate-router</code> when the release name contains <code>klados</code>, <code>&lt;release&gt;-klados-substrate-router</code> otherwise, or <code>&lt;fullnameOverride&gt;-substrate-router</code>).</li>
+          <li>At the same time, configure the shared service to accept <code>spiffe://cluster.local/ns/&lt;release namespace&gt;/sa/&lt;routerName&gt;</code> as its client instead of the gateway, and allow the router's pods through any <code>NetworkPolicy</code> protecting the service. Preview copies inherit this setting.</li>
+          <li>The router accepts only the client certificate in <code>substrateRouter.gatewayIdentity</code> (default <code>spiffe://cluster.local/ns/ate-system/sa/atenet-egress</code>) and forwards only <code>FetchSecret</code> and <code>Check</code>.</li>
           <li>A preview's atespace must be <code>preview-</code> (<code>substrateRouter.atespacePrefix</code>) followed by the preview name. Set <code>substrateRouter.serviceDomainSuffix: svc.cluster.local</code> if backend serving certificates only list the full cluster FQDN.</li>
-          <li>Calls under <code>atespacePrefix</code> fail closed: unknown, deleted, terminating, reconciling, or unready previews are refused and never fall back to the shared service.</li>
+          <li>Calls under <code>atespacePrefix</code> fail closed: unknown, deleted, terminating, reconciling, or unready previews are refused and never fall back to the shared service. The router doesn't isolate the credential store itself.</li>
         </ul>
       </section>
 
@@ -193,7 +206,7 @@
         </p>
         <ul>
           <li><strong>Volume ID lookup RBAC:</strong> Grant the hook's <code>ServiceAccount</code> read-only access to preview <code>PersistentVolumeClaim</code>s in <code>staging</code> and cluster-scoped <code>PersistentVolume</code>s so the <code>preProvision</code> hook can read the backing storage <code>volumeHandle</code> of <code>KLADOS_PVC_&lt;VOLUME&gt;</code>.</li>
-          <li><strong>Substrate API token:</strong> Set <code>tokenAudience</code> on the profile hook to the audience Substrate expects. Klados mounts a token for the hook's <code>serviceAccountName</code> at <code>/var/run/secrets/klados/token</code>. Authorize that ServiceAccount in Substrate.</li>
+          <li><strong>A ServiceAccount that can delete atespaces:</strong> The <code>atespace</code> <code>ResourceClass</code> below sets <code>tokenAudience</code> on its <code>delete</code> Job to the audience Substrate expects, and Klados mounts a token for <code>serviceAccountName: klados-substrate</code> at <code>/var/run/secrets/klados/token</code>. Create and authorize that ServiceAccount in Substrate (and make it an owner of each preview atespace so teardown succeeds).</li>
         </ul>
         <div class="terminal">
           <div class="terminal-bar">
@@ -283,7 +296,7 @@ spec:
 
         <h3>3. Platform-owned <code>ServiceProfile</code></h3>
         <div class="callout">
-          <strong>Session volume &amp; whole-file <code>setup.yaml</code>:</strong> An <code>ephemeralPVC</code> alone only gives the cloned app a new PVC—actors would still mount the baseline volume unless <code>sharedVolumes[].volumeId</code> in <code>setup.yaml</code> uses <code>{{.HookOutput.SESSION_VOLUME_ID}}</code>. Because <code>configMapOverrides</code> replaces the entire <code>setup.yaml</code> key, supply the full <code>setup.yaml</code> file (both <code>sharedVolumes</code> and <code>actorTemplate</code>).
+          <strong>Session volume &amp; editing <code>setup.yaml</code>:</strong> An <code>ephemeralPVC</code> alone only gives the cloned app a new PVC—actors would still mount the baseline volume unless <code>sharedVolumes[].volumeId</code> (and any driver-specific volume attributes such as NFS <code>server</code>/<code>share</code>/<code>subdir</code>) in <code>setup.yaml</code> uses the new PV's values. A plain <code>configMapOverrides</code> entry replaces the entire <code>setup.yaml</code> key, or you can patch only the changed fields in place using <a href="reference.html#edit-baseline-value"><code>{{ .Baseline | jq ... }}</code> or <code>replace</code></a>.
         </div>
         <div class="terminal">
           <div class="terminal-bar">

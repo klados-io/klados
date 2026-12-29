@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CRDs &amp; CLI Reference — Klados Documentation</title>
-  <meta name="description" content="Complete reference for Klados Kubernetes CRDs (PreviewEnvironment, ServiceProfile, KladosPolicy, KladosClusterPolicy) and the klados CLI." />
+  <meta name="description" content="Complete reference for Klados Kubernetes CRDs (PreviewEnvironment, ServiceProfile, ResourceClass, KladosPolicy, KladosClusterPolicy) and the klados CLI." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -127,12 +127,12 @@
               <tr>
                 <td><code>spec.services[]</code></td>
                 <td><code>[]ServiceOverride</code></td>
-                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, optional <code>image</code> (inherits baseline image when omitted), <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code> (with <code>removeKeys</code>), <code>secretOverrides</code>, <code>hostEnvVars</code> (variables that hold only a Service host), <code>resources</code>, and <code>manifest</code> (<code>podSpecPatch</code>, <code>podTemplate</code>, <code>createIfMissing</code>, <code>podAnnotations</code>, <code>service</code>, <code>volumeClaimTemplates</code>).</td>
+                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, optional <code>image</code> (inherits baseline image when omitted), <code>containerName</code>, <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>meshPorts</code>, <code>subdomainPrefix</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code> (with <code>removeKeys</code>), <code>secretOverrides</code>, <code>hostEnvVars</code> (variables that hold only a Service host), <code>resources</code>, <code>dev</code>, and <code>manifest</code> (<code>podSpecPatch</code>, <code>podTemplate</code>, <code>createIfMissing</code>, <code>podAnnotations</code>, <code>removePodAnnotations</code>, <code>service</code>, <code>volumeClaimTemplates</code>). Single-service shorthand (<code>spec.targetService</code>, <code>spec.image</code>, <code>spec.containerName</code>) is supported when <code>spec.services</code> is omitted.</td>
               </tr>
               <tr>
                 <td><code>spec.routing</code></td>
                 <td><code>RoutingSpec</code></td>
-                <td><code>mode</code> (<code>header</code>, <code>subdomain</code>, or <code>both</code>), <code>baggageKey</code>, <code>headerValue</code>, <code>randomHeaderValue</code>, <code>baseDomain</code>, <code>unifiedSubdomain</code>, <code>rewriteServiceUrls</code>, and <code>httpRouteOverrides[]</code>.</td>
+                <td><code>mode</code> (<code>header</code>, <code>subdomain</code>, or <code>both</code>; default <code>both</code>), <code>baggageKey</code> (default <code>klados-preview</code>), <code>headerValue</code>, <code>randomHeaderValue</code> (default <code>true</code>), <code>baseDomain</code>, <code>scheme</code> (<code>http</code> or <code>https</code>), <code>unifiedSubdomain</code>, <code>subdomainPrefix</code>, <code>httpRouteRef</code>, <code>extraHttpRouteRefs[]</code>, <code>rewriteServiceUrls</code>, and <code>httpRouteOverrides[]</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.resources[]</code></td>
@@ -140,9 +140,14 @@
                 <td>Databases, caches, queues, and other tools for this preview: <code>name</code>, <code>class</code> (a <code>ResourceClass</code>) or <code>from</code> (<code>kind</code> and <code>name</code> of something to copy), <code>data</code> (<code>empty</code> or <code>snapshot</code>, for copies), <code>params</code>, <code>env</code> (variable to output), <code>services</code>, and <code>enabled</code>. See <a href="stateful-services.html">Resources</a>.</td>
               </tr>
               <tr>
-                <td><code>spec.secretOverrides[]</code></td>
-                <td><code>[]SecretOverride</code></td>
-                <td>Clone baseline or ESO-synced Kubernetes <code>Secret</code>s with templated key overrides and rewire pod <code>volumes</code>, <code>envFrom</code>, and <code>secretKeyRef</code> references.</td>
+                <td><code>spec.envOverrides[]</code>, <code>spec.volumeOverrides[]</code>, <code>spec.configMapOverrides[]</code>, <code>spec.secretOverrides[]</code></td>
+                <td>top-level overrides</td>
+                <td>Applied across all preview workloads (merged with per-service overrides). <code>configMapOverrides</code> and <code>secretOverrides</code> clone baseline resources with templated key overrides and rewire pod <code>volumes</code>, <code>envFrom</code>, and <code>configMapKeyRef</code> / <code>secretKeyRef</code> references.</td>
+              </tr>
+              <tr>
+                <td><code>spec.containerResources</code>, <code>spec.cloneNetworkPolicies</code>, <code>spec.excludePodAnnotations[]</code></td>
+                <td>workload defaults</td>
+                <td>Default CPU/memory overrides, NetworkPolicy cloning (defaults to <code>true</code>), and extra pod annotation keys/prefixes (ending in <code>*</code>) to strip when cloning baseline pods.</td>
               </tr>
               <tr>
                 <td><code>spec.hooks</code></td>
@@ -157,12 +162,12 @@
               <tr>
                 <td><code>spec.pinBaseline</code></td>
                 <td><code>bool</code></td>
-                <td>Keeps each <code>Deployment</code> or <code>StatefulSet</code> as it was when the service was first added. ConfigMaps, Secrets, <code>Service</code>s, routes, and moving image tags still follow the baseline.</td>
+                <td>Keeps each <code>Deployment</code> or <code>StatefulSet</code> as it was when the service was first added. ConfigMaps, Secrets, <code>Service</code>s, routes, and moving image tags still follow the baseline. If a newer cluster adds fields Klados can't copy, the <code>BaselineComplete</code> condition is <code>False</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.failFast</code></td>
                 <td><code>FailFastSpec</code></td>
-                <td><code>maxRestarts</code> and <code>imagePullTimeout</code>: when to fail a preview whose pods can't start. A pod that waits for a node doesn't fail it.</td>
+                <td><code>maxRestarts</code> (default <code>5</code>; <code>0</code> disables) and <code>imagePullTimeout</code> (default <code>2m</code>; <code>0s</code> disables): when to fail a preview whose pods can't start. A pod waiting for cluster capacity doesn't fail the preview (reason <code>WaitingForCapacity</code>).</td>
               </tr>
               <tr>
                 <td><code>spec.ttl</code></td>
@@ -212,7 +217,7 @@ spec:
       <section id="serviceprofile" class="docs-section">
         <h2><code>ServiceProfile</code> CRD (shortName: <code>sp</code>)</h2>
         <p>
-          Platform teams define how each logical application is isolated once in the baseline namespace. When a <code>PreviewEnvironment</code> references <code>targetService: api</code> (or <code>profileRef: api</code>), Klados expands it into the target workloads and enforces locked isolation rules:
+          Platform teams define how each logical application is isolated once in the baseline namespace. When a <code>PreviewEnvironment</code> references <code>targetService: api</code> (or <code>profileRef: api</code>), Klados expands it into the target workloads and enforces locked isolation rules (each workload entry also supports <code>workloadKind</code>, <code>serviceName</code>, <code>containerName</code>, <code>containers</code>, <code>updateInitContainers</code>, <code>meshPorts</code>, <code>subdomainPrefix</code>, <code>configMapOverrides</code>, <code>secretOverrides</code>, <code>hostEnvVars</code>, <code>resources</code>, and default <code>dev</code> settings):
         </p>
         <div class="terminal">
           <div class="terminal-bar">
@@ -233,6 +238,7 @@ spec:
     - targetService: api-service
       httpRouteRef: app-gateway-route
       meshRouting: true
+      meshPorts: [8080]               # default: the Service's first port
       envOverrides:
         - name: DISABLE_GLOBAL_SWEEP
           value: "true"
@@ -243,6 +249,11 @@ spec:
             size: 5Gi
             sharedName: sessions # optional: services using the same name mount one PVC
             data: copy # optional: start with the files of the baseline's volume (default: empty)
+      configMapOverrides:
+        - name: external-env-config
+          data:
+            setup.yaml: |
+              app_url: http://{{.WorkloadName}}.{{.BaseNamespace}}.svc:8080
   resources:
     - name: db
       class: postgres-branch
@@ -251,6 +262,14 @@ spec:
       class: redis
       env: {REDIS_URL: url, JOBS_REDIS_URL: url}
   hooks:
+    preProvision:
+      - name: external-init
+        image: registry.example.com/org/init:1
+        serviceAccountName: api-preview-hooks
+    postReady:
+      - name: seed-demo-data
+        image: registry.example.com/org/seed:1
+        serviceAccountName: api-preview-hooks
     postTeardown:
       - name: external-cleanup
         image: registry.example.com/org/cleanup:1
@@ -278,8 +297,32 @@ spec:
           config.yaml: '{{ .Baseline | replace "sslmode: verify-full" "sslmode: disable" }}'
           routes.json: '{{ .Baseline | jq `.routes |= map(select(.to != "siem"))` }}'</pre>
         </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Function</th>
+                <th>Effect</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>replace "old" "new"</code></td>
+                <td>Replaces every occurrence of <code>old</code>.</td>
+              </tr>
+              <tr>
+                <td><code>regexReplace "pattern" "new"</code></td>
+                <td>Replaces every match of a Go regular expression (<code>${1}</code> is the first capture group).</td>
+              </tr>
+              <tr>
+                <td><code>jq `program`</code></td>
+                <td>Runs a <code>jq</code> program on a JSON or YAML value and preserves the format (a string result is returned raw, like <code>jq -r</code>). Placeholders are exposed in <code>$klados</code> (for example <code>$klados.Resource["orders-db"].host</code>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <p>
-          The functions are <code>replace</code>, <code>regexReplace</code>, <code>jq</code> (for JSON and YAML), and those of Go templates. <code>.Baseline</code> is the live value of the baseline, without the changes of the pull request. The preview fails if the baseline doesn't have the variable or key. For all rules, see the <a href="https://github.com/klados-io/klados/blob/main/docs/crd-and-cli.md#edit-a-baseline-value">Markdown reference</a>.
+          Expressions are Go templates, so functions such as <code>printf</code> work too. <code>.Baseline</code> is the live value of the baseline (without PR manifest changes), and the preview fails if the baseline doesn't have the variable or key. A variable backed by a Secret can't be edited with <code>envOverrides</code>—use <code>secretOverrides</code> instead. In <code>envOverrides</code>, use <code>$(VARIABLE)</code> for resource outputs. A <code>PreviewEnvironment</code> can't use <code>.Baseline</code> directly. For every rule, see the <a href="https://github.com/klados-io/klados/blob/main/docs/crd-and-cli.md#edit-a-baseline-value">Markdown reference</a>.
         </p>
       </section>
 
@@ -312,6 +355,7 @@ spec:
   blockCustomHooks: true
   blockCustomVolumeOverrides: true
   blockCustomResources: true
+  blockCallerSecretRefs: true              # Allow profile secret refs &amp; secretOverrides only
   blockManifestOverrides: false
   blockNewWorkloads: false
   newWorkloadProfile: new-service-defaults # ServiceProfile for workloads that have no baseline yet
@@ -323,8 +367,10 @@ spec:
     - "*_MASTER_KEY"
   allowedImageRegistries:
     - registry.example.com/org/
+  allowedServices: []                      # optional allowlist of service names (or "ns/service")
   deniedServices:
     - iam
+  allowCrossNamespace: false               # permit spec.baseNamespace != metadata.namespace when true
   allowedResources: # classes, kinds to copy, or single objects to copy
     - postgres
     - redis
@@ -332,17 +378,20 @@ spec:
   maxPreviewsPerNamespace: 10
   maxTtl: 72h</pre>
         </div>
+        <p>
+          <code>newWorkloadProfile</code> applies the first workload entry and hooks of that <code>ServiceProfile</code> to brand-new PR workloads so <code>requireServiceProfile: true</code> and <code>createIfMissing: true</code> work together. <code>imageEnvVars</code> checks caller-supplied values in env overrides, manifest patches, and ConfigMap/Secret override keys against <code>allowedImageRegistries</code>.
+        </p>
       </section>
 
       <!-- CLI Reference -->
       <section id="cli" class="docs-section">
         <h2><code>klados</code> CLI reference</h2>
         <p>
-          Use repeatable <code>--swap</code> flags with <code>klados up</code> to deploy one or many changed services into a single preview:
+          Global flags on all subcommands: <code>-n</code>/<code>--namespace</code> (default <code>staging</code>), <code>--kubeconfig</code> (defaults to <code>$KUBECONFIG</code>), and <code>--json</code>. Use repeatable <code>--swap</code> flags with <code>klados up</code> to deploy one or many changed services into a single preview:
         </p>
         <div class="callout">
           <strong><code>--swap</code> syntax:</strong>
-          <code>&lt;service&gt;=&lt;image&gt;[,route=&lt;httpRouteRef&gt;][,mesh[=true|false]][,container=&lt;name&gt;][,subdomain=&lt;prefix&gt;][,kind=Deployment|StatefulSet][,svc=&lt;serviceName&gt;][,profile=&lt;serviceProfile&gt;]</code>
+          <code>&lt;service&gt;[=&lt;image&gt;][,route=&lt;httpRouteRef&gt;][,mesh[=true|false]][,container=&lt;name&gt;][,subdomain=&lt;prefix&gt;][,kind=Deployment|StatefulSet][,svc=&lt;serviceName&gt;][,profile=&lt;serviceProfile&gt;]</code>
         </div>
 
         <div class="table-wrap">
@@ -355,20 +404,24 @@ spec:
             </thead>
             <tbody>
               <tr>
-                <td><code>--routing-mode</code></td>
-                <td>Routing mode: <code>header</code>, <code>subdomain</code>, or <code>both</code>.</td>
+                <td><code>--base-namespace</code>, <code>-s</code>/<code>--service</code>, <code>-i</code>/<code>--image</code>, <code>--container</code>, <code>--http-route</code></td>
+                <td>Baseline namespace override (defaults to <code>--namespace</code>) and single-service shorthand flags when <code>--swap</code> isn't used.</td>
               </tr>
               <tr>
-                <td><code>--baggage-key</code></td>
-                <td>W3C <code>baggage</code> member key matched and injected on preview routes (default: <code>klados-preview</code>).</td>
+                <td><code>--routing-mode</code></td>
+                <td>Routing mode: <code>header</code>, <code>subdomain</code>, or <code>both</code> (default: <code>both</code>).</td>
+              </tr>
+              <tr>
+                <td><code>--baggage-key</code>, <code>--header-value</code></td>
+                <td>W3C <code>baggage</code> member key (default: <code>klados-preview</code>) and optional explicit routing token value.</td>
               </tr>
               <tr>
                 <td><code>--random-header</code></td>
-                <td>Generate an unguessable random W3C <code>baggage</code> token stored on the custom resource.</td>
+                <td>Generate an unguessable random W3C <code>baggage</code> token stored on the custom resource (default: <code>true</code>; pass <code>--random-header=false</code> to use the preview name).</td>
               </tr>
               <tr>
-                <td><code>--base-domain</code></td>
-                <td>Base domain for Gateway API subdomain routes (which also inject <code>baggage</code> via <code>RequestHeaderModifier</code>).</td>
+                <td><code>--base-domain</code>, <code>--unified-subdomain</code>, <code>--subdomain-prefix</code></td>
+                <td>Base domain for Gateway API subdomain routes (which also inject <code>baggage</code> via <code>RequestHeaderModifier</code>), plus unified preview hostname options.</td>
               </tr>
               <tr>
                 <td><code>--rewrite-service-urls</code></td>
@@ -383,7 +436,11 @@ spec:
                 <td>Repeatable name of a <code>ServiceProfile</code> resource that this preview doesn't need.</td>
               </tr>
               <tr>
-                <td><code>--helm-chart</code>, <code>--helm-base-ref</code>, <code>--manifests</code>, <code>--base-manifests</code>, <code>--on-unsupported-diff</code></td>
+                <td><code>--env KEY=VALUE</code>, <code>--unset-env KEY</code></td>
+                <td>Set or remove environment variables on preview pods (repeatable).</td>
+              </tr>
+              <tr>
+                <td><code>--helm-chart</code>, <code>--helm-base-ref</code>, <code>--helm-base-chart</code>, <code>--helm-release</code>, <code>-f</code>/<code>--helm-values</code>, <code>--helm-base-values</code>, <code>--helm-set</code>, <code>--helm-base-set</code>, <code>--manifests</code>, <code>--base-manifests</code>, <code>--on-unsupported-diff</code></td>
                 <td>Diff PR Helm charts or Kubernetes YAML against baseline and apply PodSpec patches, ConfigMaps, Service ports, HTTPRoutes, and brand-new PR workloads (see <a href="helm-and-manifests.html">Helm &amp; manifest diffs</a>).</td>
               </tr>
               <tr>
@@ -403,8 +460,8 @@ spec:
                 <td>Preview expiry duration (default <code>24h</code>).</td>
               </tr>
               <tr>
-                <td><code>--wait</code>, <code>--json</code></td>
-                <td>Wait until the current generation reaches <code>Ready</code> and emit structured JSON for CI or coding agents.</td>
+                <td><code>--wait</code>, <code>--timeout</code>, <code>--json</code></td>
+                <td>Wait until the current generation reaches <code>Ready</code> (default <code>--timeout</code> is <code>5m</code>; <code>3m</code> for <code>klados down</code>) and emit structured JSON for CI or coding agents.</td>
               </tr>
             </tbody>
           </table>
@@ -413,14 +470,14 @@ spec:
         <h3>Common CLI commands</h3>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>klados up, status, renew, list, logs, and down</span>
+            <span>klados up, dev, diff, status, renew, list, logs, down, and version</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
           <pre># Deploy with W3C baggage, unified subdomain routing, PostgreSQL, and Redis
 klados up pr-42 -n app \
   --swap api-service=registry.example.com/org/api-service:pr-42 \
   --swap web-app=registry.example.com/org/web-app:pr-42 \
-  --base-domain staging.example.com --unified-subdomain --random-header \
+  --base-domain staging.example.com --unified-subdomain \
   --resource db=postgres --resource cache=redis \
   --wait --json
 
@@ -433,13 +490,15 @@ klados up pr-42 -n app \
   --resource db=postgres --resource cache=redis \
   --wait --json
 
-# Inspect, renew, stream logs, and tear down
+# Local dev, manifest diff, inspect, renew, stream logs, and tear down
 klados dev alice --services web,api,worker
+klados diff --helm-chart ./charts/app --helm-base-ref origin/main -f values-staging.yaml
 klados status pr-42 -n app --json
 klados renew pr-42 -n app --ttl 24h
 klados list -n app
 klados logs pr-42 -n app -s billing-service --tail 100 -f
-klados down pr-42 -n app --wait</pre>
+klados down pr-42 -n app --wait
+klados version</pre>
         </div>
       </section>
 

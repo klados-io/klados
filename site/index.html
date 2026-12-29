@@ -61,7 +61,7 @@
             Create isolated preview environments in seconds. Klados swaps only the services you changed—with databases, caches, and queues of their own—inside your shared cluster.
           </p>
 
-          <div class="hero-cmd" data-copy-text="klados up pr-42 --swap api=registry.example.com/org/api:pr-42 --wait --json">
+          <div class="hero-cmd" data-copy-text="klados up pr-42 --swap api=registry.example.com/org/api:pr-42 --wait">
             <span class="hero-cmd-prompt">$</span>
             <code>klados up pr-42 --swap api=registry.example.com/org/api:pr-42 --wait</code>
             <button type="button" class="copy-inline">Copy</button>
@@ -455,7 +455,7 @@
           <div class="sim-footer">
             <div class="sim-trace" id="sim-trace-output">
               <span class="trace-pill trace-pill-coral">baggage: klados-preview=pr-42</span>
-              <span>api-pr-42 → billing-pr-42 → auth (shared) → prev_pr_42</span>
+              <span>api-pr-42 → billing-pr-42 → auth (shared) → pg:prev_pr_42</span>
             </div>
             <div class="sim-metrics">
               <span>Swapped: <strong id="metric-swapped">2 / 5 services</strong></span>
@@ -513,7 +513,7 @@
               <span class="check-icon" aria-hidden="true">
                 <svg width="13" height="13" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </span>
-              <span><strong>No application code rewrites:</strong> Maps directly to your database and Redis environment variables.</span>
+              <span><strong>No application code rewrites:</strong> Maps directly to your existing database, cache, and service environment variables.</span>
             </li>
             <li>
               <span class="check-icon" aria-hidden="true">
@@ -525,7 +525,7 @@
               <span class="check-icon" aria-hidden="true">
                 <svg width="13" height="13" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </span>
-              <span><strong>Automatic TTL cleanup:</strong> When a pull request merges or expires, pods, routes, database branches, and Redis instances are removed automatically.</span>
+              <span><strong>Automatic TTL cleanup:</strong> When a pull request merges or expires, pods, routes, databases, and other preview resources are removed automatically.</span>
             </li>
           </ul>
 
@@ -588,12 +588,16 @@
 
 Preview:   <span class="tok-cmd">app/pr-42</span>
 Phase:     <span class="tok-key">Ready</span>
+Services:
+  - <span class="tok-key">api</span> <span class="tok-dim">(registry.example.com/org/api:pr-42) ready=true</span>
+  - <span class="tok-key">billing</span> <span class="tok-dim">(registry.example.com/org/billing:pr-42) ready=true</span>
 URL:       <span class="tok-str">https://pr-42.preview.example.com</span>
-Header:    <span class="tok-flag">baggage: klados-preview=pr-42</span>
+Header:    <span class="tok-flag">baggage: klados-preview=a9f3c2e1</span>
+Curl:      <span class="tok-dim">curl -H 'baggage: klados-preview=a9f3c2e1' https://pr-42.preview.example.com</span>
 Resources:
   - <span class="tok-key">db</span> <span class="tok-dim">(postgres) ready=true</span>
   - <span class="tok-key">cache</span> <span class="tok-dim">(redis) ready=true</span>
-Expires:   <span class="tok-dim">2026-12-26T14:00:00Z</span></pre>
+Expires:   <span class="tok-dim">2026-12-30T14:00:00Z</span></pre>
           </div>
 
           <div class="term-panel" data-term-panel="json">
@@ -607,9 +611,10 @@ Expires:   <span class="tok-dim">2026-12-26T14:00:00Z</span></pre>
   <span class="tok-key">"namespace"</span>: <span class="tok-str">"app"</span>,
   <span class="tok-key">"phase"</span>: <span class="tok-str">"Ready"</span>,
   <span class="tok-key">"previewUrl"</span>: <span class="tok-str">"https://pr-42.preview.example.com"</span>,
-  <span class="tok-key">"routingHeader"</span>: <span class="tok-str">"baggage: klados-preview=pr-42"</span>,
+  <span class="tok-key">"routingHeader"</span>: <span class="tok-str">"baggage: klados-preview=a9f3c2e1"</span>,
+  <span class="tok-key">"curlExample"</span>: <span class="tok-str">"curl -H 'baggage: klados-preview=a9f3c2e1' https://pr-42.preview.example.com"</span>,
   <span class="tok-key">"resources"</span>: [{<span class="tok-key">"name"</span>: <span class="tok-str">"db"</span>, <span class="tok-key">"type"</span>: <span class="tok-str">"postgres"</span>, <span class="tok-key">"ready"</span>: true}],
-  <span class="tok-key">"expiresAt"</span>: <span class="tok-str">"2026-12-26T14:00:00Z"</span>
+  <span class="tok-key">"expiresAt"</span>: <span class="tok-str">"2026-12-30T14:00:00Z"</span>
 }</pre>
           </div>
         </div>
@@ -683,7 +688,8 @@ Expires:   <span class="tok-dim">2026-12-26T14:00:00Z</span></pre>
 
             <div class="term-panel" data-term-panel="helm">
 <pre><span class="tok-accent">$</span> <span class="tok-cmd">helm install</span> klados oci://ghcr.io/klados-io/charts/klados \
-    <span class="tok-flag">-n</span> klados-system <span class="tok-flag">--create-namespace</span></pre>
+    <span class="tok-flag">-n</span> klados-system <span class="tok-flag">--create-namespace</span> \
+    <span class="tok-flag">--set</span> <span class="tok-str">'policy.allowedImageRegistries={ghcr.io/myorg/}'</span></pre>
             </div>
           </div>
 
