@@ -80,9 +80,10 @@ var secretPickers = map[string]bool{
 
 // objectRenderer renders the strings of a Kubernetes object.
 type objectRenderer struct {
-	vars       vars
-	isSecret   bool // the object is a Secret, so it may contain secret values
-	checkImage func(image string) error
+	vars         vars
+	isSecret     bool // the object is a Secret, so it may contain secret values
+	rejectCaller bool // no placeholder may come from the preview (shared across previews)
+	checkImage   func(image string) error
 }
 
 func (r objectRenderer) render(node any, field string, picksSecret bool) (any, error) {
@@ -91,6 +92,9 @@ func (r objectRenderer) render(node any, field string, picksSecret bool) (any, e
 		val, err := r.vars.render(n)
 		if err != nil {
 			return nil, err
+		}
+		if r.rejectCaller && val.origin == fromCaller {
+			return nil, fmt.Errorf("%s uses a value from the preview, but all previews share the result; only a ServiceProfile may set it", field)
 		}
 		if val.secret && !r.isSecret {
 			return nil, fmt.Errorf("%s contains a secret value; use a secretKeyRef to {{.SecretName}} instead", field)
@@ -610,6 +614,10 @@ func (e *resourceEngine) storedSecret(ctx context.Context, resource string) (map
 }
 
 func (e *resourceEngine) renderJob(job *previewv1alpha1.HookJobSpec, v vars) (*previewv1alpha1.HookJobSpec, error) {
+	return e.renderJobWith(job, v, false)
+}
+
+func (e *resourceEngine) renderJobWith(job *previewv1alpha1.HookJobSpec, v vars, rejectCaller bool) (*previewv1alpha1.HookJobSpec, error) {
 	if job == nil {
 		return nil, nil
 	}
@@ -621,7 +629,7 @@ func (e *resourceEngine) renderJob(job *previewv1alpha1.HookJobSpec, v vars) (*p
 	if err := json.Unmarshal(raw, &node); err != nil {
 		return nil, err
 	}
-	rendered, err := objectRenderer{vars: v, checkImage: e.checkImage}.render(node, "", false)
+	rendered, err := objectRenderer{vars: v, rejectCaller: rejectCaller, checkImage: e.checkImage}.render(node, "", false)
 	if err != nil {
 		return nil, err
 	}

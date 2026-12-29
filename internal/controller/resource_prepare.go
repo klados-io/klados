@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -22,6 +23,8 @@ const (
 	LabelPrepare = "klados.io/prepare"
 	// prepareRetryDelay is how long a failed prepare Job stays, so that someone can read its logs.
 	prepareRetryDelay = 5 * time.Minute
+	// maxPrepareAge caps maxAge so TTLSecondsAfterFinished never overflows int32.
+	maxPrepareAge = time.Duration(math.MaxInt32) * time.Second
 )
 
 // preparePlan is a rendered ResourcePrepare.
@@ -44,29 +47,25 @@ func (e *resourceEngine) planPrepare(class *previewv1alpha1.ResourceClass, param
 	if err != nil {
 		return nil, fmt.Errorf("maxAge: %w", err)
 	}
+	if rawAge.origin == fromCaller {
+		return nil, fmt.Errorf("maxAge uses a value from the preview, but all previews share the result; only a ServiceProfile may set it")
+	}
 	if rawAge.text == "" {
 		return nil, nil
 	}
 	maxAge, err := time.ParseDuration(rawAge.text)
-	if err != nil || maxAge < time.Minute {
+	if err != nil || maxAge < time.Minute || maxAge > maxPrepareAge {
 		return nil, fmt.Errorf("maxAge must be a duration of at least 1m, such as 24h, not %q", rawAge.text)
 	}
 
-	// One preview must not decide what the others get.
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return nil, err
-	}
-	for _, m := range placeholderRe.FindAllStringSubmatch(string(raw), -1) {
-		if v[m[2]].origin == fromCaller {
-			return nil, fmt.Errorf("{{.%s}} comes from the preview, but all previews share the result; only a ServiceProfile may set it", m[2])
-		}
-	}
 	key, err := v.render(p.Key)
 	if err != nil {
 		return nil, fmt.Errorf("key: %w", err)
 	}
-	job, err := e.renderJob(&p.Job, v)
+	if key.origin == fromCaller {
+		return nil, fmt.Errorf("key uses a value from the preview, but all previews share the result; only a ServiceProfile may set it")
+	}
+	job, err := e.renderJobWith(&p.Job, v, true)
 	if err != nil {
 		return nil, err
 	}
@@ -102,17 +101,25 @@ func (e *resourceEngine) runPrepare(ctx context.Context, p preparePlan) (string,
 		return waiting, nil
 	}
 
-	failed := isHookJobFailed(live)
+	failedAt, failed := prepareFailedAt(live)
 	if live.Status.Succeeded == 0 && !failed {
-		return waiting, nil
+		return waiting + e.podProblemFor(ctx, map[string]string{"job-name": name}), nil
 	}
 	changed := live.Annotations[AnnotationTemplateHash] != hash
 	if !failed && !changed {
 		return "", nil
 	}
-	if changed || e.now().Sub(failedAt(live)) > prepareRetryDelay {
+	if changed || e.now().Sub(failedAt) > prepareRetryDelay {
 		background := metav1.DeletePropagationBackground
-		return waiting, client.IgnoreNotFound(e.Delete(ctx, live, &client.DeleteOptions{PropagationPolicy: &background}))
+		opts := &client.DeleteOptions{PropagationPolicy: &background}
+		if live.UID != "" {
+			uid := live.UID
+			opts.Preconditions = &metav1.Preconditions{UID: &uid}
+		}
+		if err := e.Delete(ctx, live, opts); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return "", err
+		}
+		return waiting, nil
 	}
 	if p.job.ContinueOnFailure {
 		e.warn("ResourceJobFailed", fmt.Sprintf("The prepare Job %s failed; Klados continues with what an earlier run made", name))
@@ -138,11 +145,16 @@ func (e *resourceEngine) prepareJob(p preparePlan, name, hash string) *batchv1.J
 	return job
 }
 
-func failedAt(job *batchv1.Job) time.Time {
+// prepareFailedAt reports whether Kubernetes has marked the Job Failed and when that happened.
+// Waiting for the JobFailed condition avoids killing a Job that is still running its last retry.
+func prepareFailedAt(job *batchv1.Job) (time.Time, bool) {
 	for _, c := range job.Status.Conditions {
 		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
-			return c.LastTransitionTime.Time
+			if !c.LastTransitionTime.IsZero() {
+				return c.LastTransitionTime.Time, true
+			}
+			return job.CreationTimestamp.Time, true
 		}
 	}
-	return job.CreationTimestamp.Time
+	return time.Time{}, false
 }

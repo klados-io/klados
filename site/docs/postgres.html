@@ -317,7 +317,7 @@ spec:
         </div>
         <ul>
           <li><strong>All tables are copied, with or without rows.</strong> <code>dataTables</code> and <code>emptyTables</code> choose the rows. Separate names with commas. They can be patterns of <code>pg_dump</code>.</li>
-          <li><strong>A failure stops new previews.</strong> This happens, for example, when a table in <code>dataTables</code> was renamed. The old template stays, and Klados tries again after five minutes. The preview's status names the Job with the logs.</li>
+          <li><strong>A failure stops new previews.</strong> This happens, for example, when a table in <code>dataTables</code> or <code>emptyTables</code> was renamed. The old template stays, and Klados tries again after five minutes. The preview's status names the Job with the logs.</li>
           <li><strong>Klados replaces only templates that it made.</strong> If a database with the name of the template exists already, the Job fails and changes nothing.</li>
           <li><strong>One template, one content.</strong> Profiles that use the same <code>host</code> and <code>template</code> must set the same params. Give another content another name.</li>
           <li><strong>The admin user</strong> in <code>adminSecret</code> must be allowed to create the extensions and roles. Many extensions need a superuser.</li>

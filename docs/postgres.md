@@ -138,7 +138,7 @@ Klados makes the template when the first preview needs it, and again for the nex
 | `roles` | empty | Roles to create on the server, for migrations that grant rights to them |
 
 - **All tables are copied, with or without rows.** `dataTables` and `emptyTables` choose the rows. Separate names with commas. They can be patterns of `pg_dump`.
-- **A failure stops new previews.** This happens, for example, when a table in `dataTables` was renamed. The old template stays, and Klados tries again after five minutes. The preview's status names the Job with the logs.
+- **A failure stops new previews.** This happens, for example, when a table in `dataTables` or `emptyTables` was renamed. The old template stays, and Klados tries again after five minutes. The preview's status names the Job with the logs.
 - **Klados replaces only templates that it made.** If a database with the name of the template exists already, the Job fails and changes nothing.
 - **One template, one content.** Profiles that use the same `host` and `template` must set the same params. Give another content another name.
 - **The admin user** in `adminSecret` must be allowed to create the extensions and roles. Many extensions need a superuser.

@@ -530,6 +530,13 @@ spec:
             exit 1
           fi
 
+          cleanup_next() {
+            admin postgres <<'EOSQL' >/dev/null 2>&1 || true
+          DROP DATABASE IF EXISTS :"next" WITH (FORCE);
+          EOSQL
+          }
+          trap cleanup_next EXIT
+
           admin postgres <<'EOSQL'
           SELECT format('CREATE ROLE %I NOLOGIN', r) FROM regexp_split_to_table(:'roles', '[\s,]+') r
           WHERE r <> '' AND NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) \gexec
@@ -549,6 +556,9 @@ spec:
             fi
             SRC_PGPASSWORD="${SRC_PGPASSWORD:-}"
             set --
+            for t in $(echo "$EMPTY_TABLES" | tr ',' ' '); do set -- "$@" "--table=$t"; done
+            [ $# -eq 0 ] || dump --schema-only --strict-names "$@" >/dev/null # a renamed table is an error, not copied rows
+            set --
             for t in $(echo "$DATA_TABLES" | tr ',' ' '); do set -- "$@" "--table=$t"; done
             [ $# -eq 0 ] || set -- "$@" --strict-names # a renamed table is an error, not an empty one
             for t in $(echo "$EMPTY_TABLES" | tr ',' ' '); do set -- "$@" "--exclude-table-data=$t"; done
@@ -562,12 +572,15 @@ spec:
           # Swap in one step, so that a preview never finds the template missing.
           admin postgres <<'EOSQL'
           BEGIN;
-          SELECT format('ALTER DATABASE %I RENAME TO %I', :'template', :'old') FROM pg_database WHERE datname = :'template' \gexec
+          SELECT format('ALTER DATABASE %I RENAME TO %I', :'template', :'old')
+          FROM pg_database
+          WHERE datname = :'template' AND shobj_description(oid, 'pg_database') IS NOT DISTINCT FROM :'mark' \gexec
           ALTER DATABASE :"next" RENAME TO :"template";
           ALTER DATABASE :"template" ALLOW_CONNECTIONS false;
           COMMIT;
-          DROP DATABASE IF EXISTS :"old";
+          DROP DATABASE IF EXISTS :"old" WITH (FORCE);
           EOSQL
+          trap - EXIT
           echo "The template $TEMPLATE_DB is ready"
   create:
     image: "{{.Param.image}}"

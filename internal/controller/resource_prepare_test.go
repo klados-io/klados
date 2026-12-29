@@ -105,6 +105,13 @@ func TestPrepareRunsAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"when maxAge changes": func(t *testing.T, f *resourceFixture) {
+			p := get(f, "api", &previewv1alpha1.ServiceProfile{})
+			p.Spec.Resources[0].Params["maxAge"] = "1h"
+			if err := f.c.Update(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newResourceFixture(t, nil, testClass(t, "tpl", prepareClass), prepareProfile(map[string]string{"template": "app"}))
@@ -132,6 +139,26 @@ func TestPrepareFailureBlocksUntilTheRetry(t *testing.T) {
 	f.reconcile()
 	f.reconcile()
 	job := f.prepareJobs()[0]
+	job.CreationTimestamp = metav1.NewTime(now)
+	job.Status.Failed = *job.Spec.BackoffLimit
+	if err := f.c.Update(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Status().Update(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	// Still running its final retry without a JobFailed condition: keep waiting even past prepareRetryDelay.
+	now = now.Add(prepareRetryDelay + time.Minute)
+	f.reconcile()
+	if got := f.prepareJobs(); len(got) != 1 || got[0].UID != job.UID {
+		t.Fatalf("prepare Job was replaced before Kubernetes marked it Failed: %v", got)
+	}
+	if msg := f.preview().Status.Resources[0].Message; !strings.Contains(msg, "Waiting for the prepare Job "+job.Name) {
+		t.Fatalf("message = %q, want waiting", msg)
+	}
+
+	// Once Kubernetes sets JobFailed, block new previews until prepareRetryDelay has elapsed since LastTransitionTime.
+	job = f.prepareJobs()[0]
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(now)}}
 	if err := f.c.Status().Update(ctx, &job); err != nil {
 		t.Fatal(err)
@@ -147,8 +174,70 @@ func TestPrepareFailureBlocksUntilTheRetry(t *testing.T) {
 	}
 }
 
+func TestPreparePodProblemAndContinueOnFailure(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("surfaces pod startup problem while waiting", func(t *testing.T) {
+		f := newResourceFixture(t, nil, testClass(t, "tpl", prepareClass), prepareProfile(map[string]string{"template": "app"}))
+		f.reconcile()
+		f.reconcile()
+		job := f.prepareJobs()[0]
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-abc", Namespace: job.Namespace, Labels: map[string]string{"job-name": job.Name}},
+			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+				Name:  "hook",
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "pull failed"}},
+			}}},
+		}
+		if err := f.c.Create(ctx, pod); err != nil {
+			t.Fatal(err)
+		}
+		f.reconcile()
+		if msg := f.preview().Status.Resources[0].Message; !strings.Contains(msg, "ImagePullBackOff") {
+			t.Fatalf("message = %q, want pod problem", msg)
+		}
+	})
+
+	t.Run("continueOnFailure proceeds until retry delay", func(t *testing.T) {
+		class := strings.Replace(prepareClass, `job: {image: "{{.Param.image}}", args: ["{{.Param.tables}}"]}`, `job: {image: "{{.Param.image}}", args: ["{{.Param.tables}}"], continueOnFailure: true}`, 1)
+		f := newResourceFixture(t, nil, testClass(t, "tpl", class), prepareProfile(map[string]string{"template": "app"}))
+		now := time.Now()
+		f.r.Now = func() time.Time { return now }
+		f.reconcile()
+		f.reconcile()
+		job := f.prepareJobs()[0]
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(now)}}
+		if err := f.c.Status().Update(ctx, &job); err != nil {
+			t.Fatal(err)
+		}
+		f.settle("")
+		if want := []string{"create:db"}; !slices.Equal(f.jobs, want) {
+			t.Fatalf("ran %v, want %v", f.jobs, want)
+		}
+		now = now.Add(prepareRetryDelay + time.Second)
+		f.addPreview("pr-2")
+		f.settle("")
+		if want := []string{"create:db", "prepare:", "create:db"}; !slices.Equal(f.jobs, want) {
+			t.Fatalf("ran %v, want %v", f.jobs, want)
+		}
+	})
+
+	t.Run("refuses existing non-Klados Job with the same name", func(t *testing.T) {
+		name := safeResourceName("klados-prepare", "tpl", hashOf([]byte("tpl/app"))[:10])
+		foreign := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "staging"}}
+		f := newResourceFixture(t, nil, foreign, testClass(t, "tpl", prepareClass), prepareProfile(map[string]string{"template": "app"}))
+		for range 3 {
+			_, _ = f.r.Reconcile(ctx, f.req)
+		}
+		if msg := f.preview().Status.Resources[0].Message; !strings.Contains(msg, "is not from Klados") {
+			t.Fatalf("message = %q, want non-Klados error", msg)
+		}
+	})
+}
+
 func TestPrepareLimits(t *testing.T) {
 	caller := []previewv1alpha1.ResourceSpec{{Name: "db", Class: "tpl", Params: map[string]string{"image": "mine:1"}}}
+	unlockedMaxAgeClass := strings.Replace(prepareClass, `maxAge: {default: 24h, locked: true}`, `maxAge: {default: 24h}`, 1)
 	for name, tc := range map[string]struct {
 		class   string
 		params  map[string]string
@@ -156,8 +245,12 @@ func TestPrepareLimits(t *testing.T) {
 		message string
 	}{
 		"a preview cannot decide what others get": {class: prepareClass, params: map[string]string{"template": "app"}, caller: caller, message: "only a ServiceProfile may set it"},
+		"tabbed placeholder from preview":         {class: strings.Replace(prepareClass, `"{{.Param.image}}"`, "\"{{\t.Param.image}}\"", 1), params: map[string]string{"template": "app"}, caller: caller, message: "only a ServiceProfile may set it"},
+		"preview cannot clear unlocked maxAge":    {class: unlockedMaxAgeClass, params: map[string]string{"template": "app"}, caller: []previewv1alpha1.ResourceSpec{{Name: "db", Class: "tpl", Params: map[string]string{"maxAge": ""}}}, message: "only a ServiceProfile may set it"},
 		"the name of the preview":                 {class: strings.Replace(prepareClass, `args: ["{{.Param.tables}}"]`, `args: ["{{.PreviewName}}"]`, 1), params: map[string]string{"template": "app"}, message: "unknown placeholder"},
 		"an age that is not one":                  {class: prepareClass, params: map[string]string{"template": "app", "maxAge": "daily"}, message: "maxAge must be a duration"},
+		"an age shorter than 1m":                  {class: prepareClass, params: map[string]string{"template": "app", "maxAge": "30s"}, message: "maxAge must be a duration"},
+		"an age that overflows int32":             {class: prepareClass, params: map[string]string{"template": "app", "maxAge": "1000000h"}, message: "maxAge must be a duration"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := prepareProfile(tc.params)
