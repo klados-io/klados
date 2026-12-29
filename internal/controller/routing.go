@@ -189,6 +189,7 @@ func reconcileAllRouting(
 	results := make(map[string]RoutingInfo, len(services))
 	desiredRoutes := make(map[string]struct{})
 	hosts := subdomainHosts{}
+	routedServices := map[string]bool{}
 	previewBackends := make(map[string]string, len(services))
 	for _, svc := range services {
 		if baselineSvcs[svc.TargetService] != nil {
@@ -263,7 +264,6 @@ func reconcileAllRouting(
 		ov, hasOverride := routeOverrides[httpRouteRef]
 
 		baseRoute := &gatewayv1.HTTPRoute{}
-		liveRoute := baseRoute
 		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: httpRouteRef}, baseRoute)
 		if getErr != nil {
 			if apierrors.IsNotFound(getErr) && hasOverride && ov.CreateIfMissing {
@@ -280,7 +280,6 @@ func reconcileAllRouting(
 						Rules:     append([]gatewayv1.HTTPRouteRule(nil), ov.Rules...),
 					},
 				}
-				liveRoute = baseRoute
 			} else {
 				return nil, fmt.Errorf("get baseline HTTPRoute %s/%s: %w", ns, httpRouteRef, getErr)
 			}
@@ -396,7 +395,7 @@ func reconcileAllRouting(
 					return nil, fmt.Errorf("reconcile unified subdomain HTTPRoute %s: %w", subName, err)
 				}
 				desiredRoutes[subName] = struct{}{}
-				hosts.add(httpRouteRef, desired, liveRoute, func(ref string) string { return unifiedSubdomainRouteName(ref, preview.Name) }, previewBackends)
+				hosts.add(httpRouteRef, desired, baseRoute, func(ref string) string { return unifiedSubdomainRouteName(ref, preview.Name) }, previewBackends)
 
 				u := fmt.Sprintf("%s://%s.%s", urlScheme, prefix, preview.Spec.Routing.BaseDomain)
 				for _, svc := range urlUpdateSvcs {
@@ -434,7 +433,8 @@ func reconcileAllRouting(
 						return nil, fmt.Errorf("reconcile subdomain HTTPRoute %s: %w", subName, err)
 					}
 					desiredRoutes[subName] = struct{}{}
-					hosts.add(httpRouteRef, desired, liveRoute, func(ref string) string {
+					routedServices[svc.EffectiveServiceName()] = true
+					hosts.add(httpRouteRef, desired, baseRoute, func(ref string) string {
 						return serviceSubdomainRouteName(ref, svc.TargetService, preview.Name)
 					}, singleMap)
 
@@ -451,6 +451,16 @@ func reconcileAllRouting(
 				info.PreviewURL = u
 				results[svc.TargetService] = info
 			}
+		}
+	}
+
+	// Swapped services without their own per-service subdomain still route to the preview on sibling routes.
+	for baseSvc, previewSvc := range previewBackends {
+		if routedServices[baseSvc] {
+			continue
+		}
+		for _, host := range hosts {
+			host.backends[baseSvc] = previewSvc
 		}
 	}
 
@@ -493,7 +503,7 @@ func reconcileAllRouting(
 				return nil, fmt.Errorf("reconcile extra subdomain HTTPRoute %s: %w", subName, err)
 			}
 			desiredRoutes[subName] = struct{}{}
-			hosts.add(extraRef, desired, nil, func(ref string) string { return unifiedSubdomainRouteName(ref, preview.Name) }, previewBackends)
+			hosts.add(extraRef, desired, nil, func(ref string) string { return unifiedSubdomainRouteName(ref, preview.Name) }, nil)
 		}
 	}
 

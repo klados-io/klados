@@ -78,10 +78,12 @@ func reconcileSiblingRoutes(
 			if len(sibling.Name) <= 63 { // the limit of a label value
 				labels["klados.io/baseline-route"] = sibling.Name
 			}
+			parentRefs := sharedParentRefs(ns, host.baselines, &sibling)
 			desired := &gatewayv1.HTTPRoute{Spec: *sibling.Spec.DeepCopy()}
 			desired.Name, desired.Namespace, desired.Labels = name, ns, labels
+			desired.Spec.ParentRefs = parentRefs
 			desired.Spec.Hostnames = []gatewayv1.Hostname{hostname}
-			desired.Spec.Rules = buildSubdomainRules(withoutMountedMatches(&sibling, ns, host.mounted), ns, host.backends, preview.EffectiveBaggageMember(), nil, nil)
+			desired.Spec.Rules = buildSubdomainRules(withoutMountedMatches(desired, ns, host.mounted), ns, host.backends, preview.EffectiveBaggageMember(), nil, nil)
 			if len(desired.Spec.Rules) == 0 {
 				continue
 			}
@@ -100,17 +102,43 @@ func reconcileSiblingRoutes(
 func siblingRoutes(all []gatewayv1.HTTPRoute, ns string, baselines []gatewayv1.HTTPRoute) []gatewayv1.HTTPRoute {
 	var out []gatewayv1.HTTPRoute
 	for _, route := range all {
-		if route.Labels[labelRouteType] != "" || !route.DeletionTimestamp.IsZero() {
+		if route.Labels["app.kubernetes.io/managed-by"] == "klados" || route.Labels[labelRouteType] != "" || !route.DeletionTimestamp.IsZero() {
 			continue // made by Klados, or on its way out
 		}
 		if slices.ContainsFunc(baselines, func(b gatewayv1.HTTPRoute) bool {
-			return b.Name != route.Name && sharesHostname(b.Spec.Hostnames, route.Spec.Hostnames) &&
-				sharesGateway(ns, b.Spec.ParentRefs, route.Spec.ParentRefs, false)
+			return isSiblingOf(ns, b, route)
 		}) {
 			out = append(out, route)
 		}
 	}
 	slices.SortFunc(out, func(a, b gatewayv1.HTTPRoute) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+func isSiblingOf(ns string, baseline, candidate gatewayv1.HTTPRoute) bool {
+	if baseline.Name == candidate.Name || !sharesHostname(baseline.Spec.Hostnames, candidate.Spec.Hostnames) {
+		return false
+	}
+	// Without hostnames on either route, listeners are what separate apps on a shared Gateway.
+	sameListener := len(baseline.Spec.Hostnames) == 0 && len(candidate.Spec.Hostnames) == 0
+	return sharesGateway(ns, baseline.Spec.ParentRefs, candidate.Spec.ParentRefs, sameListener)
+}
+
+// sharedParentRefs keeps only the parentRefs of sibling that attach to a Gateway (and listener, when neither
+// route sets hostnames) shared with one of baselines, so a multi-Gateway sibling doesn't attach to unrelated Gateways.
+func sharedParentRefs(ns string, baselines []gatewayv1.HTTPRoute, sibling *gatewayv1.HTTPRoute) []gatewayv1.ParentReference {
+	var out []gatewayv1.ParentReference
+	for _, ref := range sibling.Spec.ParentRefs {
+		if slices.ContainsFunc(baselines, func(b gatewayv1.HTTPRoute) bool {
+			if b.Name == sibling.Name || !sharesHostname(b.Spec.Hostnames, sibling.Spec.Hostnames) {
+				return false
+			}
+			sameListener := len(b.Spec.Hostnames) == 0 && len(sibling.Spec.Hostnames) == 0
+			return sharesGateway(ns, b.Spec.ParentRefs, []gatewayv1.ParentReference{ref}, sameListener)
+		}) {
+			out = append(out, *ref.DeepCopy())
+		}
+	}
 	return out
 }
 
@@ -131,14 +159,17 @@ func sharesGateway(ns string, a, b []gatewayv1.ParentReference, sameListener boo
 				return false
 			}
 			return !sameListener ||
-				(x.SectionName == nil || y.SectionName == nil || *x.SectionName == *y.SectionName) &&
+				(x.SectionName == nil || *x.SectionName == "" || y.SectionName == nil || *y.SectionName == "" || *x.SectionName == *y.SectionName) &&
 					(x.Port == nil || y.Port == nil || *x.Port == *y.Port)
 		})
 	})
 }
 
 func gatewayKey(ns string, ref gatewayv1.ParentReference) string {
-	if ref.Kind != nil && *ref.Kind != "Gateway" {
+	if ref.Group != nil && *ref.Group != "" && *ref.Group != gatewayv1.GroupName {
+		return ""
+	}
+	if ref.Kind != nil && *ref.Kind != "" && *ref.Kind != "Gateway" {
 		return ""
 	}
 	if ref.Namespace != nil && *ref.Namespace != "" {
@@ -171,7 +202,7 @@ func withoutMountedMatches(sibling *gatewayv1.HTTPRoute, ns string, mounted map[
 	return out
 }
 
-// defaultedMatches returns a copy of the matches of a rule with the path defaults of the Gateway API filled in.
+// defaultedMatches returns a copy of the matches of a rule with the Gateway API defaults filled in.
 func defaultedMatches(rule gatewayv1.HTTPRouteRule) []gatewayv1.HTTPRouteMatch {
 	matches := rule.DeepCopy().Matches
 	if len(matches) == 0 {
@@ -187,6 +218,18 @@ func defaultedMatches(rule gatewayv1.HTTPRouteRule) []gatewayv1.HTTPRouteMatch {
 		}
 		if matches[i].Path.Value == nil {
 			matches[i].Path.Value = &root
+		}
+		for j := range matches[i].Headers {
+			if matches[i].Headers[j].Type == nil {
+				exact := gatewayv1.HeaderMatchExact
+				matches[i].Headers[j].Type = &exact
+			}
+		}
+		for j := range matches[i].QueryParams {
+			if matches[i].QueryParams[j].Type == nil {
+				exact := gatewayv1.QueryParamMatchExact
+				matches[i].QueryParams[j].Type = &exact
+			}
 		}
 	}
 	return matches

@@ -19,10 +19,12 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -1154,10 +1156,12 @@ func (r *PreviewEnvironmentReconciler) mapBaselineRouteToPreviews(ctx context.Co
 		}
 		// A preview hostname also serves the siblings of its routes, and a new or changed route can become one.
 		matched := servesSubdomain(p)
-		for _, svc := range p.EffectiveServices() {
-			if effectiveHTTPRouteRef(p, svc) == obj.GetName() {
-				matched = true
-				break
+		if !matched {
+			for _, svc := range p.EffectiveServices() {
+				if effectiveHTTPRouteRef(p, svc) == obj.GetName() {
+					matched = true
+					break
+				}
 			}
 		}
 		if !matched && p.Spec.Routing != nil {
@@ -1234,7 +1238,8 @@ func (r *PreviewEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		Owns(&gatewayv1.HTTPRoute{}).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.mapBaselineWorkloadToPreviews)).
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.mapBaselineWorkloadToPreviews)).
-		Watches(&gatewayv1.HTTPRoute{}, handler.EnqueueRequestsFromMapFunc(r.mapBaselineRouteToPreviews)).
+		Watches(&gatewayv1.HTTPRoute{}, handler.EnqueueRequestsFromMapFunc(r.mapBaselineRouteToPreviews),
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{}))).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPreviewPodToPreview)).
 		Watches(&previewv1alpha1.ResourceClass{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespacePolicyOrProfileToPreviews)).
 		Watches(&previewv1alpha1.ServiceProfile{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespacePolicyOrProfileToPreviews)).
