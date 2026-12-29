@@ -50,6 +50,8 @@ helm install klados oci://ghcr.io/klados-io/charts/klados \
 
 The chart installs the resource classes too. `helm upgrade` doesn't update CRDs, so before you upgrade the chart, update them with `helm show crds oci://ghcr.io/klados-io/charts/klados | kubectl apply --server-side -f -`.
 
+To set up the services that previews can swap, use the [`klados-previews` chart](docs/previews-chart.md).
+
 ### 2. Install the CLI
 
 ```bash
@@ -74,6 +76,7 @@ In-repo Markdown guides:
 
 - [Comparison: mirrord, Signadot, vCluster & Telepresence](docs/comparison.md)
 - [Architecture, `ServiceProfile` & GAMMA Mesh](docs/architecture.md)
+- [Set Up Previews with Helm](docs/previews-chart.md)
 - [Local Hot-Reload Development (`klados dev`)](docs/local-dev.md)
 - [Helm Chart & Manifest Diff Support](docs/helm-and-manifests.md)
 - [Resources: Databases, Caches, Queues & Your Own Classes](docs/resources.md)

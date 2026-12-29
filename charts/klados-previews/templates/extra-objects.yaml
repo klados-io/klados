@@ -1,0 +1,6 @@
+{{- range .Values.extraObjects }}
+{{- if . }}
+---
+{{ toYaml . }}
+{{- end }}
+{{- end }}

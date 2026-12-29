@@ -454,83 +454,40 @@ KEPT=$(kubectl -n staging exec statefulset/db-durable -- psql "${DURABLE_URL}" -
 assert_contains "${KEPT}" "still here" "data survives restart"
 ./bin/klados down durable --namespace staging --wait --timeout 120s
 
-echo "==> [Shared servers] Verifying postgres-branch (P14), postgres-copy (P16) and redis-shared-db against servers of the baseline..."
+echo "==> [Shared servers] Verifying postgres-branch (P14), postgres-copy (P16) and redis-shared-db with the klados-previews chart..."
 # The policy of the example refuses what the next previews use.
 kubectl -n staging patch kladospolicy nx-staging-policy --type merge \
   -p '{"spec":{"allowedResources":["postgres","redis","postgres-branch","postgres-copy","redis-shared-db","StatefulSet/ledger"]}}'
-kubectl apply -f - <<'EOF'
-apiVersion: v1
-kind: Secret
-metadata:
-  name: staging-pg-superuser
-  namespace: staging
-type: Opaque
-stringData:
-  username: postgres
-  password: e2e-pg-super-password
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: staging-pg
-  namespace: staging
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: staging-pg
-  template:
-    metadata:
-      labels:
-        app: staging-pg
-    spec:
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 70
-        runAsGroup: 70
-        fsGroup: 70
-      containers:
-        - name: postgres
-          image: postgres:18-alpine
-          env:
-            - name: POSTGRES_USER
-              value: postgres
-            - name: POSTGRES_PASSWORD
-              value: e2e-pg-super-password
-            - name: PGDATA
-              value: /var/lib/postgresql/data/pgdata
-          ports:
-            - containerPort: 5432
-          volumeMounts:
-            - name: data
-              mountPath: /var/lib/postgresql/data
-          readinessProbe:
-            tcpSocket:
-              port: 5432
-            initialDelaySeconds: 2
-            periodSeconds: 2
-      volumes:
-        - name: data
-          emptyDir: {}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: staging-pg-rw
-  namespace: staging
-spec:
-  selector:
-    app: staging-pg
-  ports:
-    - port: 5432
-      targetPort: 5432
+kubectl -n staging create secret generic previews-postgres-superuser \
+  --from-literal=username=postgres --from-literal=password=e2e-pg-super-password \
+  --dry-run=client -o yaml | kubectl apply -f -
+# Only a ServiceProfile may say which server and which Secret a preview uses.
+helm install previews charts/klados-previews --namespace staging --wait --timeout 180s -f - <<'EOF'
+postgres:
+  enabled: true
+profiles:
+  shared-servers:
+    workloads:
+      - targetService: web
+        envOverrides:
+          - {name: API_URL, value: '{{ .Baseline }}/edited'}
+    resources:
+      - name: branch
+        class: postgres-branch
+        params: {host: previews-postgres, adminSecret: previews-postgres-superuser, template: app_template}
+      - name: copy
+        class: postgres-copy
+        params: {sourceHost: previews-postgres, sourceSecret: previews-postgres-superuser, sourceDatabase: app_source}
+        env: {COPY_URL: url}
+      - name: cache
+        class: redis-shared-db
+        params: {host: staging-redis}
 EOF
-kubectl -n staging rollout status deployment/staging-pg --timeout=180s
 
 # Seed a template for postgres-branch and a source for postgres-copy (nothing may be connected to a template), with a
 # serial column (pgmigrations), an identity column in a non-public schema (events.audit_log), a standalone
 # sequence, and a schema that belongs to an extension.
-kubectl -n staging exec deploy/staging-pg -- sh -eu -c '
+kubectl -n staging exec statefulset/previews-postgres -- sh -eu -c '
   export PGPASSWORD=e2e-pg-super-password
   for db in app_template app_source; do
     psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${db};"
@@ -548,26 +505,6 @@ EOSQL
   done
 '
 
-# Only a ServiceProfile may say which server and which Secret a preview uses.
-kubectl apply -f - <<'EOF'
-apiVersion: klados.io/v1alpha1
-kind: ServiceProfile
-metadata:
-  name: shared-servers
-  namespace: staging
-spec:
-  resources:
-    - name: branch
-      class: postgres-branch
-      params: {host: staging-pg-rw, adminSecret: staging-pg-superuser, template: app_template}
-    - name: copy
-      class: postgres-copy
-      params: {sourceHost: staging-pg-rw, sourceSecret: staging-pg-superuser, sourceDatabase: app_source}
-      env: {COPY_URL: url}
-    - name: cache
-      class: redis-shared-db
-      params: {host: staging-redis}
-EOF
 for i in 1 2; do
   ./bin/klados up "shared-${i}" --namespace staging --swap "web=klados-nx/web:pr-42,profile=shared-servers" --ttl 1h
 done
@@ -582,21 +519,28 @@ preview_env() {
   kubectl -n staging get secret "prev-$1-secrets" -o jsonpath="{.data.${key}}" | base64 -d
 }
 
+API_URL=$(kubectl -n staging get deployment web-shared-1 -o jsonpath="{.spec.template.spec.containers[0].env[?(@.name=='API_URL')].value}")
+if [ "${API_URL}" != "http://api.staging.svc:80/edited" ]; then
+  echo "FAIL: the edited API_URL is '${API_URL}'" >&2
+  exit 1
+fi
+
+# Only pods of previews can connect to the server, so psql runs in one of them.
 # The user of the branch owns tables, serial/identity sequences, and non-public schemas (P14).
 BRANCH_URL=$(preview_env shared-1 DATABASE_URL)
-kubectl -n staging exec deploy/staging-pg -- psql "${BRANCH_URL}" -v ON_ERROR_STOP=1 \
+kubectl -n staging exec statefulset/copy-shared-1 -- psql "${BRANCH_URL}" -v ON_ERROR_STOP=1 \
   -c "ALTER TABLE public.pgmigrations ADD COLUMN verified boolean DEFAULT true;" \
   -c "ALTER TABLE events.audit_log ADD COLUMN extra text;" \
   -c "SELECT nextval('public.custom_counter');"
 
 # Non-extension schemas belong to the user of the branch; the schema of an extension keeps its owner and gets USAGE only.
-EVENTS_OWNER=$(kubectl -n staging exec deploy/staging-pg -- psql "${BRANCH_URL}" -tAc \
+EVENTS_OWNER=$(kubectl -n staging exec statefulset/copy-shared-1 -- psql "${BRANCH_URL}" -tAc \
   "SELECT (nspowner = current_user::regrole)::text FROM pg_namespace WHERE nspname = 'events';")
 if [ "${EVENTS_OWNER}" != "true" ]; then
   echo "FAIL: schema events owner check returned '${EVENTS_OWNER}', want 'true'" >&2
   exit 1
 fi
-EXTENSION_SCHEMA=$(kubectl -n staging exec deploy/staging-pg -- psql "${BRANCH_URL}" -tAc \
+EXTENSION_SCHEMA=$(kubectl -n staging exec statefulset/copy-shared-1 -- psql "${BRANCH_URL}" -tAc \
   "SELECT nspowner::regrole || '/' || has_schema_privilege(oid, 'USAGE') || '/' || has_schema_privilege(oid, 'CREATE') FROM pg_namespace WHERE nspname = 'extension_schema';")
 if [ "${EXTENSION_SCHEMA}" != "postgres/true/false" ]; then
   echo "FAIL: the schema of an extension has '${EXTENSION_SCHEMA}', want 'postgres/true/false'" >&2
@@ -625,11 +569,13 @@ for i in 1 2; do
 done
 LEFT=$(kubectl -n staging exec deploy/staging-redis -- redis-cli -u "${CACHE_1}" DBSIZE)
 LEASES=$(kubectl -n staging exec deploy/staging-redis -- redis-cli HLEN klados:databases)
-DATABASES=$(kubectl -n staging exec deploy/staging-pg -- psql -U postgres -tAc "SELECT count(*) FROM pg_database WHERE datname LIKE 'branch-%'")
+DATABASES=$(kubectl -n staging exec statefulset/previews-postgres -- psql -U postgres -tAc "SELECT count(*) FROM pg_database WHERE datname LIKE 'branch-%'")
 if [ "${LEFT}/${LEASES}/${DATABASES}" != "0/0/0" ]; then
   echo "FAIL: after deletion Redis has ${LEFT} key(s) and ${LEASES} lease(s), Postgres ${DATABASES} branch(es)" >&2
   exit 1
 fi
+helm uninstall previews --namespace staging --wait
+kubectl -n staging delete secret previews-postgres-superuser --ignore-not-found
 
 echo "==> [Copy] Verifying that a StatefulSet of the baseline is copied, renamed and kept apart from the original..."
 kubectl apply -f - <<'EOF'

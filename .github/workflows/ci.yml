@@ -58,6 +58,20 @@ jobs:
           go tool cover -func=.coverage/integration.out | tail -n 1
           go test -race -tags=integration -coverpkg=./... -coverprofile=.coverage/all.out ./...
           go tool cover -func=.coverage/all.out | tail -n 1
+      - uses: azure/setup-helm@v4
+      - name: Lint and template Helm charts
+        run: |
+          helm lint charts/klados
+          helm template klados charts/klados >/dev/null
+          helm template klados charts/klados --set admissionPolicy.enabled=true >/dev/null
+          helm template klados charts/klados \
+            --set substrateRouter.enabled=true \
+            --set substrateRouter.namespace=staging \
+            --set substrateRouter.backendService=secrets >/dev/null
+          helm lint charts/klados-previews
+          helm template previews charts/klados-previews >/dev/null
+          helm template previews charts/klados-previews --set postgres.enabled=true >/dev/null
+          helm template previews charts/klados-previews --set postgres=null --set policy=null >/dev/null
       - name: Build binaries
         run: |
           go build -o bin/klados-operator ./cmd/manager

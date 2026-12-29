@@ -338,6 +338,7 @@
     { title: 'Install klados-operator', page: 'Getting started', href: 'index.html#install', keywords: 'kubectl apply install.yaml helm oci ghcr klados-system crds' },
     { title: 'Install the klados CLI', page: 'Getting started', href: 'index.html#install-cli', keywords: 'install.sh curl macos linux binary --operator' },
     { title: 'Quickstart: first preview', page: 'Getting started', href: 'index.html#quickstart', keywords: 'klados up swap wait json down lifecycle' },
+    { title: 'Set up previews with Helm', page: 'Getting started · Set up with Helm', href: 'previews-chart.html', keywords: 'klados-previews helm chart values profiles policy postgres extraObjects' },
     { title: 'HTTPRoutes, ServiceProfiles, and Policies', page: 'Architecture & routing', href: 'architecture.html#proxy-profiles', keywords: 'httproute baggage requestheadermodifier serviceprofile kladospolicy kladosclusterpolicy cel validatingadmissionpolicy hooks' },
     { title: 'GAMMA service mesh and W3C baggage', page: 'Architecture & routing', href: 'architecture.html#mesh-requirements', keywords: 'gamma istio cilium linkerd httproute meshRouting baggage rewriteServiceUrls east-west' },
     { title: 'Why databases and caches use env injection', page: 'Architecture & routing', href: 'architecture.html#db-redis-why', keywords: 'database_url redis_url wire protocol tcp connection pool bullmq background worker' },

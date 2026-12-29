@@ -162,7 +162,7 @@ jobs:
           go build -o /tmp/klados-substrate-router ./cmd/substrate-router
           go build -o /tmp/klados-tunnel ./cmd/tunnel
 
-      - name: Lint and template Helm chart
+      - name: Lint and template Helm charts
         run: |
           helm lint charts/klados
           helm template klados charts/klados >/dev/null
@@ -172,6 +172,13 @@ jobs:
             --set substrateRouter.enabled=true \
             --set substrateRouter.namespace=staging \
             --set substrateRouter.backendService=secrets >/dev/null
+          helm lint charts/klados-previews
+          helm template previews charts/klados-previews >/dev/null
+          helm template previews charts/klados-previews \
+            --set postgres.enabled=true >/dev/null
+          helm template previews charts/klados-previews \
+            --set postgres=null \
+            --set policy=null >/dev/null
 
   docker:
     name: Build & push ${{ matrix.name }} image
@@ -279,7 +286,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
   release:
-    name: Publish CLI, Helm chart & GitHub Release
+    name: Publish CLI, Helm charts & GitHub Release
     if: needs.prepare.outputs.is_release == 'true'
     needs: [prepare, verify, docker]
     runs-on: ubuntu-latest
@@ -320,7 +327,7 @@ jobs:
           KLADOS_IMAGE="ghcr.io/${REPO_LOWER}:${TAG}" \
             ./scripts/generate-install-manifest.sh dist/install.yaml
 
-      - name: Package and publish OCI Helm chart
+      - name: Package and publish OCI Helm charts
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -328,7 +335,7 @@ jobs:
           OWNER_LOWER: ${{ needs.prepare.outputs.owner_lower }}
         run: |
           set -euo pipefail
-          helm package charts/klados \
+          helm package charts/klados charts/klados-previews \
             --version "${VERSION}" \
             --app-version "${TAG}" \
             --destination dist
@@ -336,6 +343,7 @@ jobs:
           if [[ "${DRAFT}" != "true" ]]; then
             echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
             helm push "dist/klados-${VERSION}.tgz" "oci://ghcr.io/${OWNER_LOWER}/charts"
+            helm push "dist/klados-previews-${VERSION}.tgz" "oci://ghcr.io/${OWNER_LOWER}/charts"
           else
             echo "Draft release enabled; skipping OCI Helm chart push."
           fi
@@ -374,6 +382,10 @@ jobs:
             helm upgrade --install klados oci://ghcr.io/${{ needs.prepare.outputs.owner_lower }}/charts/klados \
               --version ${{ needs.prepare.outputs.version }} \
               --namespace klados-system --create-namespace
+
+            helm upgrade --install previews oci://ghcr.io/${{ needs.prepare.outputs.owner_lower }}/charts/klados-previews \
+              --version ${{ needs.prepare.outputs.version }} \
+              --namespace staging -f previews.yaml
             ```
 
             ### Container Images
