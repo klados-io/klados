@@ -8,7 +8,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -85,6 +87,20 @@ func FetchLiveBaseline(ctx context.Context, c client.Client, ns string, head *Ma
 		base.HTTPRoutes[name] = live
 	}
 
+	// Probe head.Other resources in the live cluster so pre-existing ServiceAccounts, HPAs, PDBs, etc.
+	// are not falsely reported as [added] in live-baseline mode (breaking --on-unsupported-diff=fail).
+	for key, hObj := range head.Other {
+		gvk := schema.FromAPIVersionAndKind(key.APIVersion, key.Kind)
+		if gvk.Kind == "" || gvk.Version == "" {
+			continue
+		}
+		probe := &unstructured.Unstructured{}
+		probe.SetGroupVersionKind(gvk)
+		if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: key.Name}, probe); err == nil {
+			base.Other[key] = hObj
+		}
+	}
+
 	return base, nil
 }
 
@@ -111,6 +127,11 @@ func normalizeLivePodSpecAgainstHead(live, head *corev1.PodSpec) {
 	}
 	if head.ServiceAccountName == "" {
 		live.ServiceAccountName = ""
+	}
+	// Kubernetes API server mirrors serviceAccountName into deprecated serviceAccount;
+	// always strip it when head omitted deprecated serviceAccount to avoid emitting
+	// {"serviceAccount":null} which fails ManifestServiceAccountDenied.
+	if head.DeprecatedServiceAccount == "" {
 		live.DeprecatedServiceAccount = ""
 	}
 

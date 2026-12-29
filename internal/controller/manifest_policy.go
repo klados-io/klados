@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -11,6 +12,162 @@ import (
 
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
+
+// forbiddenPodAnnotationPrefixes blocks cluster-addon privilege-escalation or mesh-bypass
+// annotations from untrusted caller manifest overrides.
+var forbiddenPodAnnotationPrefixes = []string{
+	"vault.hashicorp.com/",
+	"iam.amazonaws.com/",
+	"eks.amazonaws.com/",
+	"container.apparmor.security.beta.kubernetes.io/",
+	"seccomp.security.alpha.kubernetes.io/",
+	"sidecar.istio.io/inject",
+	"linkerd.io/inject",
+	"k8s.v1.cni.cncf.io/",
+}
+
+func isForbiddenPodAnnotationKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	for _, pfx := range forbiddenPodAnnotationPrefixes {
+		if strings.HasSuffix(pfx, "/") {
+			if strings.HasPrefix(lower, pfx) {
+				return true
+			}
+		} else if lower == pfx {
+			return true
+		}
+	}
+	return false
+}
+
+// isSMPDirective reports whether key is a Kubernetes Strategic Merge Patch directive.
+func isSMPDirective(key string) bool {
+	return key == "$patch" ||
+		key == "$retainKeys" ||
+		strings.HasPrefix(key, "$setElementOrder/") ||
+		strings.HasPrefix(key, "$deleteFromPrimitiveList/")
+}
+
+// structJSONFields returns the exact canonical JSON tag -> field type mapping for a Go struct type,
+// flattening inline/embedded struct fields the same way encoding/json does.
+func structJSONFields(t reflect.Type) map[string]reflect.Type {
+	for t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	fields := map[string]reflect.Type{}
+	if t.Kind() != reflect.Struct {
+		return fields
+	}
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		parts := strings.Split(tag, ",")
+		name := parts[0]
+		inline := false
+		for _, opt := range parts[1:] {
+			if opt == "inline" {
+				inline = true
+			}
+		}
+		if (f.Anonymous && name == "") || inline {
+			for k, ft := range structJSONFields(f.Type) {
+				if _, exists := fields[k]; !exists {
+					fields[k] = ft
+				}
+			}
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		fields[name] = f.Type
+	}
+	return fields
+}
+
+// validateCanonicalJSONKeys walks a decoded JSON AST against the Go type t and rejects any
+// unknown or non-canonical-case JSON keys (preventing encoding/json case-insensitive vs
+// StrategicMergePatch exact-key parser differentials) and dangerous securityContext $patch directives.
+func validateCanonicalJSONKeys(val any, t reflect.Type, path string) error {
+	if val == nil || t == nil {
+		return nil
+	}
+	for t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		m, ok := val.(map[string]any)
+		if !ok {
+			return nil
+		}
+		allowed := structJSONFields(t)
+		seenFold := make(map[string]string, len(m))
+		for k, v := range m {
+			fold := strings.ToLower(k)
+			if prev, dup := seenFold[fold]; dup {
+				return fmt.Errorf("%s contains case-colliding keys %q and %q", path, prev, k)
+			}
+			seenFold[fold] = k
+
+			if isSMPDirective(k) {
+				if k == "$patch" && (t == reflect.TypeOf(corev1.SecurityContext{}) || t == reflect.TypeOf(corev1.PodSecurityContext{})) {
+					return fmt.Errorf("%s cannot use $patch directive on securityContext", path)
+				}
+				continue
+			}
+			ft, exists := allowed[k]
+			if !exists {
+				return fmt.Errorf("%s contains unknown or non-canonical JSON field %q", path, k)
+			}
+			if v == nil {
+				if t == reflect.TypeOf(corev1.PodSpec{}) && (k == "automountServiceAccountToken" || k == "securityContext") {
+					return fmt.Errorf("%s.%s cannot be set to null", path, k)
+				}
+				if t == reflect.TypeOf(corev1.Container{}) && k == "securityContext" {
+					return fmt.Errorf("%s.%s cannot be set to null", path, k)
+				}
+				if (t == reflect.TypeOf(corev1.SecurityContext{}) || t == reflect.TypeOf(corev1.PodSecurityContext{})) &&
+					(k == "runAsNonRoot" || k == "runAsUser" || k == "runAsGroup" || k == "allowPrivilegeEscalation" || k == "readOnlyRootFilesystem" || k == "capabilities" || k == "seccompProfile") {
+					return fmt.Errorf("%s.%s cannot be set to null", path, k)
+				}
+				continue
+			}
+			if err := validateCanonicalJSONKeys(v, ft, path+"."+k); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice:
+		arr, ok := val.([]any)
+		if !ok {
+			return nil
+		}
+		elemType := t.Elem()
+		for i, item := range arr {
+			if err := validateCanonicalJSONKeys(item, elemType, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		m, ok := val.(map[string]any)
+		if !ok {
+			return nil
+		}
+		valType := t.Elem()
+		for k, v := range m {
+			if err := validateCanonicalJSONKeys(v, valType, path+"."+k); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 // parsePodSpecPatch parses and structurally validates a raw JSON Strategic Merge Patch targeting corev1.PodSpec.
 func parsePodSpecPatch(raw *runtime.RawExtension) (*corev1.PodSpec, map[string]any, error) {
@@ -27,11 +184,100 @@ func parsePodSpecPatch(raw *runtime.RawExtension) (*corev1.PodSpec, map[string]a
 	if _, hasRootDirective := rawMap["$patch"]; hasRootDirective {
 		return nil, nil, fmt.Errorf("podSpecPatch cannot contain a root-level $patch directive")
 	}
+	if err := validateCanonicalJSONKeys(rawMap, reflect.TypeOf(corev1.PodSpec{}), "podSpecPatch"); err != nil {
+		return nil, nil, err
+	}
 	var spec corev1.PodSpec
 	if err := json.Unmarshal(raw.Raw, &spec); err != nil {
 		return nil, nil, fmt.Errorf("unmarshal podSpecPatch into PodSpec: %w", err)
 	}
 	return &spec, rawMap, nil
+}
+
+// validateMergedPodSpecInvariants enforces post-merge invariants so a StrategicMergePatch
+// can never weaken baseline security posture or introduce disallowed privileges.
+func validateMergedPodSpecInvariants(base, merged *corev1.PodSpec) error {
+	if base == nil || merged == nil {
+		return nil
+	}
+	if merged.ServiceAccountName != base.ServiceAccountName || merged.DeprecatedServiceAccount != base.DeprecatedServiceAccount {
+		return fmt.Errorf("podSpecPatch cannot modify serviceAccountName")
+	}
+	if base.AutomountServiceAccountToken != nil && !*base.AutomountServiceAccountToken {
+		if merged.AutomountServiceAccountToken == nil || *merged.AutomountServiceAccountToken {
+			return fmt.Errorf("podSpecPatch cannot weaken baseline automountServiceAccountToken=false")
+		}
+	}
+	if (merged.HostNetwork && !base.HostNetwork) || (merged.HostPID && !base.HostPID) || (merged.HostIPC && !base.HostIPC) {
+		return fmt.Errorf("podSpecPatch cannot enable hostNetwork, hostPID, or hostIPC")
+	}
+	if merged.ShareProcessNamespace != nil && *merged.ShareProcessNamespace && (base.ShareProcessNamespace == nil || !*base.ShareProcessNamespace) {
+		return fmt.Errorf("podSpecPatch cannot enable shareProcessNamespace")
+	}
+	if merged.PriorityClassName != base.PriorityClassName {
+		return fmt.Errorf("podSpecPatch cannot modify priorityClassName")
+	}
+	if base.SecurityContext != nil {
+		bsc := base.SecurityContext
+		msc := merged.SecurityContext
+		if bsc.RunAsNonRoot != nil && *bsc.RunAsNonRoot && (msc == nil || msc.RunAsNonRoot == nil || !*msc.RunAsNonRoot) {
+			return fmt.Errorf("podSpecPatch cannot weaken baseline pod securityContext.runAsNonRoot=true")
+		}
+		if bsc.RunAsUser != nil && *bsc.RunAsUser != 0 && (msc == nil || msc.RunAsUser == nil || *msc.RunAsUser == 0) {
+			return fmt.Errorf("podSpecPatch cannot clear or zero baseline pod securityContext.runAsUser")
+		}
+	}
+	checkContainerHardening := func(baseList, mergedList []corev1.Container) error {
+		baseByName := make(map[string]corev1.Container, len(baseList))
+		for _, c := range baseList {
+			baseByName[c.Name] = c
+		}
+		for _, mc := range mergedList {
+			bc, existed := baseByName[mc.Name]
+			if !existed {
+				if _, err := validateContainerSecurityContext(mc.SecurityContext, "merged.containers["+mc.Name+"]"); err != nil {
+					return err
+				}
+				continue
+			}
+			if bc.SecurityContext == nil {
+				if mc.SecurityContext != nil {
+					if _, err := validateContainerSecurityContext(mc.SecurityContext, "merged.containers["+mc.Name+"]"); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			bsc := bc.SecurityContext
+			msc := mc.SecurityContext
+			if msc == nil {
+				return fmt.Errorf("podSpecPatch cannot remove baseline securityContext on container %q", mc.Name)
+			}
+			if (bsc.Privileged == nil || !*bsc.Privileged) && msc.Privileged != nil && *msc.Privileged {
+				return fmt.Errorf("podSpecPatch cannot enable privileged on container %q", mc.Name)
+			}
+			if bsc.AllowPrivilegeEscalation != nil && !*bsc.AllowPrivilegeEscalation && (msc.AllowPrivilegeEscalation == nil || *msc.AllowPrivilegeEscalation) {
+				return fmt.Errorf("podSpecPatch cannot weaken allowPrivilegeEscalation=false on container %q", mc.Name)
+			}
+			if bsc.RunAsNonRoot != nil && *bsc.RunAsNonRoot && (msc.RunAsNonRoot == nil || !*msc.RunAsNonRoot) {
+				return fmt.Errorf("podSpecPatch cannot weaken runAsNonRoot=true on container %q", mc.Name)
+			}
+			if bsc.ReadOnlyRootFilesystem != nil && *bsc.ReadOnlyRootFilesystem && (msc.ReadOnlyRootFilesystem == nil || !*msc.ReadOnlyRootFilesystem) {
+				return fmt.Errorf("podSpecPatch cannot weaken readOnlyRootFilesystem=true on container %q", mc.Name)
+			}
+			if bsc.RunAsUser != nil && *bsc.RunAsUser != 0 && (msc.RunAsUser == nil || *msc.RunAsUser == 0) {
+				return fmt.Errorf("podSpecPatch cannot clear or zero runAsUser on container %q", mc.Name)
+			}
+		}
+		return nil
+	}
+	if err := checkContainerHardening(base.Containers, merged.Containers); err != nil {
+		return err
+	}
+	if err := checkContainerHardening(base.InitContainers, merged.InitContainers); err != nil {
+		return err
+	}
+	return nil
 }
 
 // applyPodSpecPatch applies a JSON Strategic Merge Patch to a cloned baseline PodSpec.
@@ -54,9 +300,8 @@ func applyPodSpecPatch(base *corev1.PodSpec, patch *runtime.RawExtension) (*core
 	if err := json.Unmarshal(mergedJSON, &merged); err != nil {
 		return nil, fmt.Errorf("unmarshal merged PodSpec: %w", err)
 	}
-	// Belt-and-suspenders invariant: a caller patch must never alter the baseline ServiceAccount.
-	if merged.ServiceAccountName != base.ServiceAccountName || merged.DeprecatedServiceAccount != base.DeprecatedServiceAccount {
-		return nil, fmt.Errorf("podSpecPatch cannot modify serviceAccountName")
+	if err := validateMergedPodSpecInvariants(base, &merged); err != nil {
+		return nil, err
 	}
 	return &merged, nil
 }
@@ -152,6 +397,24 @@ func validateCallerManifestSafety(preview *previewv1alpha1.PreviewEnvironment, b
 			if reason, err := validateManifestPodSpecSafety(&m.PodTemplate.Spec, nil, src+".podTemplate.spec", blockSecretRefs); err != nil {
 				return reason, err
 			}
+			for annKey := range m.PodTemplate.Annotations {
+				if isForbiddenPodAnnotationKey(annKey) {
+					return "UnsafeManifestOverride", fmt.Errorf("%s.podTemplate.metadata.annotations[%q] is disallowed", src, annKey)
+				}
+			}
+		}
+		for annKey := range m.PodAnnotations {
+			if isForbiddenPodAnnotationKey(annKey) {
+				return "UnsafeManifestOverride", fmt.Errorf("%s.podAnnotations[%q] is disallowed", src, annKey)
+			}
+		}
+		for _, vct := range m.VolumeClaimTemplates {
+			if vct.Spec.DataSource != nil || vct.Spec.DataSourceRef != nil {
+				return "UnsafeManifestOverride", fmt.Errorf("%s.volumeClaimTemplates[%s] cannot set dataSource or dataSourceRef", src, vct.Name)
+			}
+			if strings.TrimSpace(vct.Spec.VolumeName) != "" {
+				return "UnsafeManifestOverride", fmt.Errorf("%s.volumeClaimTemplates[%s] cannot bind specific volumeName %q", src, vct.Name, vct.Spec.VolumeName)
+			}
 		}
 		if m.CreateIfMissing && m.PodTemplate == nil {
 			return "InvalidSpec", fmt.Errorf("%s sets createIfMissing=true but podTemplate is empty", src)
@@ -172,11 +435,31 @@ func validateCallerManifestSafety(preview *previewv1alpha1.PreviewEnvironment, b
 				}
 			}
 			for _, pref := range ov.ParentRefs {
+				if pref.Group != nil && string(*pref.Group) != "" && string(*pref.Group) != "gateway.networking.k8s.io" {
+					return "UnsafeManifestOverride", fmt.Errorf("routing.httpRouteOverrides[%s] parentRef group %q is disallowed (only gateway.networking.k8s.io is permitted)", ov.Name, *pref.Group)
+				}
 				if pref.Kind != nil && string(*pref.Kind) != "" && string(*pref.Kind) != "Gateway" {
 					return "UnsafeManifestOverride", fmt.Errorf("routing.httpRouteOverrides[%s] parentRef kind %q is disallowed (only Gateway is permitted)", ov.Name, *pref.Kind)
 				}
 			}
 			for _, rule := range ov.Rules {
+				for _, f := range rule.Filters {
+					if f.ExtensionRef != nil {
+						return "UnsafeManifestOverride", fmt.Errorf("routing.httpRouteOverrides[%s] rule filter extensionRef is disallowed", ov.Name)
+					}
+					if f.RequestMirror != nil {
+						mb := f.RequestMirror.BackendRef
+						if mb.Group != nil && string(*mb.Group) != "" {
+							return "UnsafeManifestOverride", fmt.Errorf("routing.httpRouteOverrides[%s] requestMirror backendRef group %q is disallowed", ov.Name, *mb.Group)
+						}
+						if mb.Kind != nil && string(*mb.Kind) != "" && string(*mb.Kind) != "Service" {
+							return "UnsafeManifestOverride", fmt.Errorf("routing.httpRouteOverrides[%s] requestMirror backendRef kind %q is disallowed", ov.Name, *mb.Kind)
+						}
+						if mb.Namespace != nil && string(*mb.Namespace) != "" && string(*mb.Namespace) != preview.Spec.BaseNamespace {
+							return "CrossNamespaceDenied", fmt.Errorf("routing.httpRouteOverrides[%s] requestMirror backendRef namespace %q differs from baseNamespace %q", ov.Name, *mb.Namespace, preview.Spec.BaseNamespace)
+						}
+					}
+				}
 				for _, bref := range rule.BackendRefs {
 					if bref.Group != nil && string(*bref.Group) != "" {
 						return "UnsafeManifestOverride", fmt.Errorf("routing.httpRouteOverrides[%s] backendRef group %q is disallowed (only core Service is permitted)", ov.Name, *bref.Group)
@@ -186,6 +469,17 @@ func validateCallerManifestSafety(preview *previewv1alpha1.PreviewEnvironment, b
 					}
 					if bref.Namespace != nil && string(*bref.Namespace) != "" && string(*bref.Namespace) != preview.Spec.BaseNamespace {
 						return "CrossNamespaceDenied", fmt.Errorf("routing.httpRouteOverrides[%s] backendRef namespace %q differs from baseNamespace %q", ov.Name, *bref.Namespace, preview.Spec.BaseNamespace)
+					}
+					for _, f := range bref.Filters {
+						if f.ExtensionRef != nil {
+							return "UnsafeManifestOverride", fmt.Errorf("routing.httpRouteOverrides[%s] backendRef filter extensionRef is disallowed", ov.Name)
+						}
+						if f.RequestMirror != nil {
+							mb := f.RequestMirror.BackendRef
+							if mb.Namespace != nil && string(*mb.Namespace) != "" && string(*mb.Namespace) != preview.Spec.BaseNamespace {
+								return "CrossNamespaceDenied", fmt.Errorf("routing.httpRouteOverrides[%s] backendRef requestMirror namespace %q differs from baseNamespace %q", ov.Name, *mb.Namespace, preview.Spec.BaseNamespace)
+							}
+						}
 					}
 				}
 			}
@@ -216,9 +510,15 @@ func validateManifestPodSpecSafety(spec *corev1.PodSpec, rawMap map[string]any, 
 		return "ManifestServiceAccountDenied", fmt.Errorf("%s cannot set automountServiceAccountToken=true", source)
 	}
 
-	// 2. Host namespace, node pinning, runtimeClass, and ephemeralContainers checks.
+	// 2. Host namespace, process sharing, priority, node pinning, runtimeClass, and ephemeralContainers checks.
 	if spec.HostNetwork || spec.HostPID || spec.HostIPC {
 		return "UnsafeManifestOverride", fmt.Errorf("%s cannot enable hostNetwork, hostPID, or hostIPC", source)
+	}
+	if spec.ShareProcessNamespace != nil && *spec.ShareProcessNamespace {
+		return "UnsafeManifestOverride", fmt.Errorf("%s cannot enable shareProcessNamespace", source)
+	}
+	if strings.TrimSpace(spec.PriorityClassName) != "" || spec.Priority != nil {
+		return "UnsafeManifestOverride", fmt.Errorf("%s cannot set priorityClassName or priority", source)
 	}
 	if strings.TrimSpace(spec.NodeName) != "" {
 		return "UnsafeManifestOverride", fmt.Errorf("%s cannot set nodeName", source)
@@ -232,11 +532,28 @@ func validateManifestPodSpecSafety(spec *corev1.PodSpec, rawMap map[string]any, 
 
 	// 3. Pod-level SecurityContext checks.
 	if sc := spec.SecurityContext; sc != nil {
+		if sc.RunAsNonRoot != nil && !*sc.RunAsNonRoot {
+			return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.runAsNonRoot=false", source)
+		}
 		if sc.RunAsUser != nil && *sc.RunAsUser == 0 {
 			return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.runAsUser=0", source)
 		}
 		if sc.RunAsGroup != nil && *sc.RunAsGroup == 0 {
 			return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.runAsGroup=0", source)
+		}
+		if sc.FSGroup != nil && *sc.FSGroup == 0 {
+			return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.fsGroup=0", source)
+		}
+		for _, g := range sc.SupplementalGroups {
+			if g == 0 {
+				return "UnsafeManifestOverride", fmt.Errorf("%s cannot add GID 0 to securityContext.supplementalGroups", source)
+			}
+		}
+		if sc.SeccompProfile != nil && sc.SeccompProfile.Type == corev1.SeccompProfileTypeUnconfined {
+			return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.seccompProfile.type=Unconfined", source)
+		}
+		if sc.AppArmorProfile != nil && sc.AppArmorProfile.Type == corev1.AppArmorProfileTypeUnconfined {
+			return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.appArmorProfile.type=Unconfined", source)
 		}
 		if sc.SELinuxOptions != nil {
 			return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.seLinuxOptions", source)
@@ -317,6 +634,12 @@ func validateManifestPodSpecSafety(spec *corev1.PodSpec, rawMap map[string]any, 
 		}
 		if v.VolumeSource.Projected != nil {
 			for _, ps := range v.VolumeSource.Projected.Sources {
+				if ps.ServiceAccountToken != nil {
+					return "ManifestServiceAccountDenied", fmt.Errorf("%s cannot mount projected serviceAccountToken volume", vSrc)
+				}
+				if ps.ClusterTrustBundle != nil {
+					return "UnsafeManifestOverride", fmt.Errorf("%s cannot mount projected clusterTrustBundle volume", vSrc)
+				}
 				if ps.Secret != nil && ps.Secret.Name != "" {
 					secName := ps.Secret.Name
 					if isProtectedSecretName(secName) {
@@ -343,11 +666,20 @@ func validateContainerSecurityContext(sc *corev1.SecurityContext, source string)
 	if sc.AllowPrivilegeEscalation != nil && *sc.AllowPrivilegeEscalation {
 		return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.allowPrivilegeEscalation=true", source)
 	}
+	if sc.RunAsNonRoot != nil && !*sc.RunAsNonRoot {
+		return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.runAsNonRoot=false", source)
+	}
 	if sc.RunAsUser != nil && *sc.RunAsUser == 0 {
 		return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.runAsUser=0", source)
 	}
 	if sc.RunAsGroup != nil && *sc.RunAsGroup == 0 {
 		return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.runAsGroup=0", source)
+	}
+	if sc.SeccompProfile != nil && sc.SeccompProfile.Type == corev1.SeccompProfileTypeUnconfined {
+		return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.seccompProfile.type=Unconfined", source)
+	}
+	if sc.AppArmorProfile != nil && sc.AppArmorProfile.Type == corev1.AppArmorProfileTypeUnconfined {
+		return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.appArmorProfile.type=Unconfined", source)
 	}
 	if sc.ProcMount != nil && *sc.ProcMount != corev1.DefaultProcMount {
 		return "UnsafeManifestOverride", fmt.Errorf("%s cannot set securityContext.procMount=%s", source, *sc.ProcMount)

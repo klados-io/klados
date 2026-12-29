@@ -25,8 +25,15 @@ func LatestActivityTime(preview *previewv1alpha1.PreviewEnvironment, now time.Ti
 	if preview.Annotations != nil {
 		for _, ann := range []string{AnnotationRenewedAt, AnnotationLastActiveAt} {
 			if raw := preview.Annotations[ann]; raw != "" {
-				if parsed, err := time.Parse(time.RFC3339, raw); err == nil && parsed.After(baseTime) {
-					baseTime = parsed
+				if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+					// Clamp caller-writable activity annotations to now so future timestamps
+					// cannot bypass maxTtl or idleSleepAfter.
+					if parsed.After(now) {
+						parsed = now
+					}
+					if parsed.After(baseTime) {
+						baseTime = parsed
+					}
 				}
 			}
 		}

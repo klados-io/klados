@@ -110,17 +110,27 @@ func (p *LocalProxy) acceptLoop(ctx context.Context, ln net.Listener) {
 }
 
 func (p *LocalProxy) handleConn(ctx context.Context, conn net.Conn) {
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	br := bufio.NewReader(conn)
 	first, err := br.Peek(1)
 	if err != nil {
 		_ = conn.Close()
 		return
 	}
+	_ = conn.SetReadDeadline(time.Time{})
 	if first[0] == 0x05 {
 		p.handleSOCKS5(ctx, conn, br)
 		return
 	}
 	p.handleHTTP(ctx, conn, br)
+}
+
+func normalizeTargetHostPort(target, defaultPort string) string {
+	if _, _, err := net.SplitHostPort(target); err == nil {
+		return target
+	}
+	host := strings.TrimPrefix(strings.TrimSuffix(target, "]"), "[")
+	return net.JoinHostPort(host, defaultPort)
 }
 
 func (p *LocalProxy) handleHTTP(ctx context.Context, conn net.Conn, br *bufio.Reader) {
@@ -131,10 +141,7 @@ func (p *LocalProxy) handleHTTP(ctx context.Context, conn net.Conn, br *bufio.Re
 	}
 
 	if req.Method == http.MethodConnect {
-		target := req.Host
-		if _, _, splitErr := net.SplitHostPort(target); splitErr != nil {
-			target = net.JoinHostPort(target, "443")
-		}
+		target := normalizeTargetHostPort(req.Host, "443")
 		remote, dialErr := p.dialTarget(ctx, target)
 		if dialErr != nil {
 			_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -147,30 +154,39 @@ func (p *LocalProxy) handleHTTP(ctx context.Context, conn net.Conn, br *bufio.Re
 	}
 
 	// Plain HTTP proxy request (e.g. GET http://billing.app.svc:8080/health HTTP/1.1).
+	// Force Connection: close per request so pooled HTTP/1.1 clients never pipeline a second
+	// request for a different upstream host over the same upstream connection.
+	defer conn.Close()
 	target := req.URL.Host
 	if target == "" {
 		target = req.Host
 	}
-	if _, _, splitErr := net.SplitHostPort(target); splitErr != nil {
-		target = net.JoinHostPort(target, "80")
-	}
+	target = normalizeTargetHostPort(target, "80")
 	remote, dialErr := p.dialTarget(ctx, target)
 	if dialErr != nil {
 		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-		_ = conn.Close()
 		return
 	}
+	defer remote.Close()
 	req.RequestURI = ""
 	req.URL.Scheme = ""
 	req.URL.Host = ""
+	req.Close = true
 	req.Header.Del("Proxy-Connection")
 	req.Header.Del("Proxy-Authorization")
+	req.Header.Set("Connection", "close")
 	if err := req.Write(remote); err != nil {
-		_ = remote.Close()
-		_ = conn.Close()
 		return
 	}
-	pipeConns(&bufferedConn{Conn: conn, r: br}, remote)
+	resp, err := http.ReadResponse(bufio.NewReader(remote), req)
+	if err != nil {
+		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
+	defer resp.Body.Close()
+	resp.Close = true
+	resp.Header.Set("Connection", "close")
+	_ = resp.Write(conn)
 }
 
 func (p *LocalProxy) handleSOCKS5(ctx context.Context, conn net.Conn, br *bufio.Reader) {
@@ -266,6 +282,13 @@ type bufferedConn struct {
 
 func (b *bufferedConn) Read(p []byte) (int, error) {
 	return b.r.Read(p)
+}
+
+func (b *bufferedConn) CloseWrite() error {
+	if cw, ok := b.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return b.Conn.Close()
 }
 
 // ProxyEnvVars returns standard proxy env vars pointing to addr (e.g. "127.0.0.1:54321").

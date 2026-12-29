@@ -26,6 +26,9 @@ type ResolvedPreview struct {
 	// ServiceProfiles so they are ALWAYS applied LAST on every container & initContainer,
 	// preventing callers from bypassing them via services[].containers[].envOverrides (S7).
 	LockedEnvOverrides map[string][]previewv1alpha1.EnvVarOverride
+	// LockedServices records expanded targetServices governed by a locked ServiceProfile
+	// so callers cannot remove or overwrite Klados-injected isolation env vars.
+	LockedServices map[string]struct{}
 	// ProfileHookNames tracks "<phase>:<hookName>" keys for hooks originating from ServiceProfiles
 	// so caller preview.Spec.EnvOverrides are never injected into platform-defined hooks (S9).
 	ProfileHookNames map[string]struct{}
@@ -70,6 +73,7 @@ func resolveProfiles(
 	resolved := &ResolvedPreview{
 		MatchedProfiles:    make(map[string]*previewv1alpha1.ServiceProfile),
 		LockedEnvOverrides: make(map[string][]previewv1alpha1.EnvVarOverride),
+		LockedServices:     make(map[string]struct{}),
 		OptionalMesh:       make(map[string]struct{}),
 		ProfileHookNames:   make(map[string]struct{}),
 	}
@@ -203,14 +207,17 @@ func resolveProfiles(
 			prio := profileWorkloadPriority(named, isAutoSibling)
 			resolved.Services = addProfileWorkload(resolved.Services, workloadPriority, merged, prio)
 			expandedTargetNames = append(expandedTargetNames, merged.TargetService)
-			if locked && len(pw.EnvOverrides) > 0 {
-				lockKey := profile.Name + "/" + merged.TargetService
-				if _, seen := seenLocked[lockKey]; !seen {
-					seenLocked[lockKey] = struct{}{}
-					resolved.LockedEnvOverrides[merged.TargetService] = append(
-						resolved.LockedEnvOverrides[merged.TargetService],
-						pw.EnvOverrides...,
-					)
+			if locked {
+				resolved.LockedServices[merged.TargetService] = struct{}{}
+				if len(pw.EnvOverrides) > 0 {
+					lockKey := profile.Name + "/" + merged.TargetService
+					if _, seen := seenLocked[lockKey]; !seen {
+						seenLocked[lockKey] = struct{}{}
+						resolved.LockedEnvOverrides[merged.TargetService] = append(
+							resolved.LockedEnvOverrides[merged.TargetService],
+							pw.EnvOverrides...,
+						)
+					}
 				}
 			}
 		}
@@ -491,6 +498,11 @@ func mergeServiceWithProfileWorkload(
 	if pw.UpdateInitContainers != nil && (locked || out.UpdateInitContainers == nil) {
 		v := *pw.UpdateInitContainers
 		out.UpdateInitContainers = &v
+	} else if locked && pw.UpdateInitContainers == nil {
+		// Prevent callers from setting updateInitContainers=false to run migration initContainers
+		// against live baseline DB/Redis under a locked ServiceProfile.
+		v := true
+		out.UpdateInitContainers = &v
 	}
 	if pw.Resources != nil && (locked || out.Resources == nil) {
 		out.Resources = pw.Resources.DeepCopy()
@@ -529,6 +541,9 @@ func mergeServiceDevSpec(caller, prof *previewv1alpha1.ServiceDevSpec, locked bo
 	}
 	if prof.Mode != "" && (locked || out.Mode == "") {
 		out.Mode = prof.Mode
+	}
+	if locked {
+		out.SkipInitContainers = prof.SkipInitContainers
 	}
 	if len(prof.Ports) > 0 && (locked || len(out.Ports) == 0) {
 		out.Ports = append([]int32(nil), prof.Ports...)

@@ -189,18 +189,33 @@ func resolveDevTargetPorts(
 	return out
 }
 
-func collectExportableMountPaths(ctr *corev1.Container) []string {
+// collectExportableMountPaths returns container mount paths backed strictly by ConfigMap volumes
+// (never Kubernetes Secrets, projected ServiceAccountTokens, or system paths) so secret material
+// and cluster tokens cannot leak to developer laptops via ControlOpReadFile.
+func collectExportableMountPaths(podSpec *corev1.PodSpec, ctr *corev1.Container) []string {
 	if ctr == nil {
 		return nil
+	}
+	exportableVols := map[string]bool{}
+	if podSpec != nil {
+		for _, vol := range podSpec.Volumes {
+			if vol.ConfigMap != nil {
+				exportableVols[vol.Name] = true
+			}
+		}
 	}
 	seen := map[string]struct{}{}
 	var out []string
 	for _, vm := range ctr.VolumeMounts {
+		if podSpec != nil && len(podSpec.Volumes) > 0 && !exportableVols[vm.Name] {
+			continue
+		}
 		clean := path.Clean(vm.MountPath)
 		if clean == "" || clean == "/" || !strings.HasPrefix(clean, "/") {
 			continue
 		}
-		if strings.HasPrefix(clean, "/var/run/secrets/kubernetes.io") ||
+		if clean == "/var/run/secrets" || strings.HasPrefix(clean, "/var/run/secrets/") ||
+			clean == "/run/secrets" || strings.HasPrefix(clean, "/run/secrets/") ||
 			clean == "/proc" || strings.HasPrefix(clean, "/proc/") ||
 			clean == "/sys" || strings.HasPrefix(clean, "/sys/") ||
 			clean == "/dev" || strings.HasPrefix(clean, "/dev/") {
@@ -255,6 +270,30 @@ func tunnelHTTPProbe(probePath string) *corev1.Probe {
 	}
 }
 
+func devTunnelControlArgs(
+	mode previewv1alpha1.DevMode,
+	service string,
+	ports []int32,
+	syncDir string,
+	mountPaths []string,
+	devPolicy DevRuntimePolicy,
+) []string {
+	args := []string{
+		"--mode=" + string(mode),
+		"--service=" + service,
+		fmt.Sprintf("--control-addr=127.0.0.1:%d", tunnel.DefaultControlPort),
+		fmt.Sprintf("--probe-addr=:%d", tunnel.DefaultProbePort),
+		"--ports=" + formatPortCSV(ports),
+		"--mount-paths=" + strings.Join(mountPaths, ","),
+		fmt.Sprintf("--block-file-export=%t", devPolicy.BlockDevFileExport),
+		"--redact-env=" + strings.Join(devPolicy.RedactDevEnvKeys, ","),
+	}
+	if syncDir != "" {
+		args = append(args, "--sync-dir="+syncDir)
+	}
+	return args
+}
+
 func devTunnelControlEnvs(
 	mode previewv1alpha1.DevMode,
 	service string,
@@ -267,6 +306,12 @@ func devTunnelControlEnvs(
 	envs := []corev1.EnvVar{
 		{Name: "KLADOS_TUNNEL_MODE", Value: string(mode)},
 		{Name: "KLADOS_TUNNEL_SERVICE", Value: service},
+		{Name: "KLADOS_TUNNEL_CONTROL_ADDR", Value: fmt.Sprintf("127.0.0.1:%d", tunnel.DefaultControlPort)},
+		{Name: "KLADOS_TUNNEL_PROBE_ADDR", Value: fmt.Sprintf(":%d", tunnel.DefaultProbePort)},
+		{Name: "KLADOS_TUNNEL_PORTS", Value: formatPortCSV(ports)},
+		{Name: "KLADOS_TUNNEL_MOUNT_PATHS", Value: strings.Join(mountPaths, ",")},
+		{Name: "KLADOS_TUNNEL_BLOCK_FILE_EXPORT", Value: strconv.FormatBool(devPolicy.BlockDevFileExport)},
+		{Name: "KLADOS_TUNNEL_REDACT_ENV", Value: strings.Join(devPolicy.RedactDevEnvKeys, ",")},
 		{
 			Name: "KLADOS_TUNNEL_TOKEN",
 			ValueFrom: &corev1.EnvVarSource{
@@ -277,20 +322,8 @@ func devTunnelControlEnvs(
 			},
 		},
 	}
-	if len(ports) > 0 {
-		envs = append(envs, corev1.EnvVar{Name: "KLADOS_TUNNEL_PORTS", Value: formatPortCSV(ports)})
-	}
 	if syncDir != "" {
 		envs = append(envs, corev1.EnvVar{Name: "KLADOS_TUNNEL_SYNC_DIR", Value: syncDir})
-	}
-	if len(mountPaths) > 0 {
-		envs = append(envs, corev1.EnvVar{Name: "KLADOS_TUNNEL_MOUNT_PATHS", Value: strings.Join(mountPaths, ",")})
-	}
-	if devPolicy.BlockDevFileExport {
-		envs = append(envs, corev1.EnvVar{Name: "KLADOS_TUNNEL_BLOCK_FILE_EXPORT", Value: "true"})
-	}
-	if len(devPolicy.RedactDevEnvKeys) > 0 {
-		envs = append(envs, corev1.EnvVar{Name: "KLADOS_TUNNEL_REDACT_ENV", Value: strings.Join(devPolicy.RedactDevEnvKeys, ",")})
 	}
 	return envs
 }
@@ -404,7 +437,7 @@ func applyDevModeToPodTemplate(
 
 	targetCtr := &podSpec.Containers[targetIdx]
 	resolvedPorts := resolveDevTargetPorts(svc, baselineSvc, targetCtr)
-	mountPaths := collectExportableMountPaths(targetCtr)
+	mountPaths := collectExportableMountPaths(podSpec, targetCtr)
 	mode := svc.Dev.EffectiveMode()
 
 	if template.Labels == nil {
@@ -416,7 +449,9 @@ func applyDevModeToPodTemplate(
 	case previewv1alpha1.DevModeTunnel:
 		targetCtr.Image = tunnelImage
 		targetCtr.Command = []string{"/klados-tunnel"}
-		targetCtr.Args = []string{"--mode=tunnel"}
+		targetCtr.Args = devTunnelControlArgs(mode, svc.TargetService, resolvedPorts, "", mountPaths, devPolicy)
+		targetCtr.WorkingDir = "/"
+		targetCtr.Lifecycle = nil
 		targetCtr.LivenessProbe = tunnelHTTPProbe("/healthz")
 		targetCtr.ReadinessProbe = tunnelHTTPProbe("/readyz")
 		targetCtr.StartupProbe = nil
@@ -444,10 +479,17 @@ func applyDevModeToPodTemplate(
 			})
 		}
 
-		// Preserve all resolved preview env vars & append tunnel control vars.
-		for _, ev := range devTunnelControlEnvs(mode, svc.TargetService, authSecretName, resolvedPorts, "", mountPaths, devPolicy) {
-			targetCtr.Env = upsertEnvVar(targetCtr.Env, ev)
+		// Strip any pre-existing KLADOS_TUNNEL_* or policy-redacted env vars at the PodSpec level
+		// so kubelet $(VAR) expansion cannot leak redacted secrets or the tunnel auth token,
+		// then append Klados-controlled tunnel env vars at the very end.
+		filteredEnv := make([]corev1.EnvVar, 0, len(targetCtr.Env))
+		for _, ev := range targetCtr.Env {
+			if tunnel.IsEnvRedacted(ev.Name, devPolicy.RedactDevEnvKeys) {
+				continue
+			}
+			filteredEnv = append(filteredEnv, ev)
 		}
+		targetCtr.Env = append(filteredEnv, devTunnelControlEnvs(mode, svc.TargetService, authSecretName, resolvedPorts, "", mountPaths, devPolicy)...)
 
 		// Use modest stub resources unless caller explicitly requested custom resources.
 		if svc.Resources == nil && preview.Spec.ContainerResources == nil {
@@ -466,19 +508,28 @@ func applyDevModeToPodTemplate(
 
 	case previewv1alpha1.DevModeSync:
 		syncSpec := svc.Dev.Sync
-		workDir := syncSpec.EffectiveWorkDir()
+		workDir := path.Clean(syncSpec.EffectiveWorkDir())
 		if syncSpec != nil {
 			if syncSpec.Image != "" {
 				targetCtr.Image = syncSpec.Image
 			}
 			if len(syncSpec.Command) > 0 {
 				targetCtr.Command = append([]string(nil), syncSpec.Command...)
+				if len(syncSpec.Args) == 0 {
+					targetCtr.Args = nil
+				}
 			}
 			if len(syncSpec.Args) > 0 {
 				targetCtr.Args = append([]string(nil), syncSpec.Args...)
 			}
 		}
 		targetCtr.WorkingDir = workDir
+
+		// Ensure shared workspace volume (especially block PVCs) is group-writable by the UID 65532 sidecar.
+		if podSpec.SecurityContext.FSGroup == nil {
+			fsg := int64(65532)
+			podSpec.SecurityContext.FSGroup = &fsg
+		}
 
 		// Attach shared writable workspace volume (emptyDir or ephemeral cache PVC).
 		var volSrc corev1.VolumeSource
@@ -507,7 +558,7 @@ func applyDevModeToPodTemplate(
 			Name:    DevTunnelSidecarName,
 			Image:   tunnelImage,
 			Command: []string{"/klados-tunnel"},
-			Args:    []string{"--mode=sync", "--sync-dir=" + workDir},
+			Args:    devTunnelControlArgs(mode, svc.TargetService, nil, workDir, nil, devPolicy),
 			Env:     devTunnelControlEnvs(mode, svc.TargetService, authSecretName, nil, workDir, nil, devPolicy),
 			Ports: []corev1.ContainerPort{
 				{
@@ -565,8 +616,9 @@ func upsertPodVolume(spec *corev1.PodSpec, vol corev1.Volume) {
 }
 
 func upsertVolumeMount(ctr *corev1.Container, vm corev1.VolumeMount) {
+	cleanTarget := path.Clean(vm.MountPath)
 	for i := range ctr.VolumeMounts {
-		if ctr.VolumeMounts[i].Name == vm.Name {
+		if ctr.VolumeMounts[i].Name == vm.Name || path.Clean(ctr.VolumeMounts[i].MountPath) == cleanTarget {
 			ctr.VolumeMounts[i] = vm
 			return
 		}

@@ -213,6 +213,9 @@ func (r *Router) backendFor(ctx context.Context, atespace string) (string, error
 	if preview.Spec.BaseNamespace != r.cfg.Namespace {
 		return "", fmt.Errorf("preview %s targets namespace %q, not %q", name, preview.Spec.BaseNamespace, r.cfg.Namespace)
 	}
+	if preview.Status.Phase != previewv1alpha1.PhaseReady {
+		return "", fmt.Errorf("preview %s is not ready (phase %q)", name, preview.Status.Phase)
+	}
 	// The status lists the services after ServiceProfile expansion; require it to match spec generation.
 	if preview.Status.ObservedGeneration != preview.Generation || len(preview.Status.Services) == 0 {
 		return "", fmt.Errorf("preview %s has not reconciled generation %d yet", name, preview.Generation)
@@ -240,6 +243,11 @@ func (r *Router) connTo(service string) (*grpc.ClientConn, error) {
 	conn, err := grpc.NewClient("passthrough:///"+net.JoinHostPort(host, strconv.Itoa(r.cfg.BackendPort)),
 		grpc.WithTransportCredentials(r.cfg.Credentials),
 		grpc.WithContextDialer(r.dialer),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{
+			Time:                30 * time.Second,
+			Timeout:             10 * time.Second,
+			PermitWithoutStream: true,
+		}),
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff:           backoff.Config{BaseDelay: 100 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: time.Second},
 			MinConnectTimeout: 5 * time.Second,

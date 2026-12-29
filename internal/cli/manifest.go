@@ -25,6 +25,7 @@ type manifestFlags struct {
 	helmValues        []string
 	helmBaseValues    []string
 	helmSet           []string
+	helmBaseSet       []string
 	onUnsupportedDiff string
 	excludeWorkloads  []string
 	ignoreConfigMaps  []string
@@ -42,6 +43,7 @@ func (mf *manifestFlags) addFlags(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVarP(&mf.helmValues, "helm-values", "f", nil, "Helm values YAML file passed to 'helm template' (repeatable)")
 	cmd.Flags().StringArrayVar(&mf.helmBaseValues, "helm-base-values", nil, "Optional Helm values YAML file(s) for rendering the baseline chart (defaults to --helm-values)")
 	cmd.Flags().StringArrayVar(&mf.helmSet, "helm-set", nil, "Helm --set key=value override passed to 'helm template' (repeatable)")
+	cmd.Flags().StringArrayVar(&mf.helmBaseSet, "helm-base-set", nil, "Optional Helm --set key=value override(s) for rendering the baseline chart (defaults to --helm-set)")
 	cmd.Flags().StringVar(&mf.onUnsupportedDiff, "on-unsupported-diff", "warn", "Action when unsupported manifest changes (RBAC, Secrets, CRDs, deleted resources) are detected: warn, fail, or ignore")
 	cmd.Flags().StringArrayVar(&mf.excludeWorkloads, "exclude-workload", nil, "Leave workloads matching this name or glob, and their Services, out of the manifest diff (repeatable)")
 	cmd.Flags().StringArrayVar(&mf.ignoreConfigMaps, "ignore-configmap", nil, "Leave ConfigMaps matching this name or glob out of the manifest diff (repeatable)")
@@ -154,13 +156,17 @@ func (mf *manifestFlags) computeManifestDiff(
 		if len(baseValues) == 0 {
 			baseValues = mf.helmValues
 		}
+		baseSet := mf.helmBaseSet
+		if len(baseSet) == 0 {
+			baseSet = mf.helmSet
+		}
 		if strings.TrimSpace(mf.helmBaseChart) != "" {
 			rendered, err := manifestdiff.RenderHelmChart(ctx, manifestdiff.HelmRenderOptions{
 				ChartPath:   mf.helmBaseChart,
 				ReleaseName: mf.helmRelease,
 				Namespace:   baseNamespace,
 				ValuesFiles: baseValues,
-				SetValues:   mf.helmSet,
+				SetValues:   baseSet,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("render baseline helm chart: %w", err)
@@ -174,7 +180,7 @@ func (mf *manifestFlags) computeManifestDiff(
 				ReleaseName: mf.helmRelease,
 				Namespace:   baseNamespace,
 				ValuesFiles: baseValues,
-				SetValues:   mf.helmSet,
+				SetValues:   baseSet,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("render baseline helm chart at %s: %w", mf.helmBaseRef, err)

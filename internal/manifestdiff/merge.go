@@ -1,8 +1,48 @@
 package manifestdiff
 
 import (
+	"encoding/json"
+	"strings"
+
 	previewv1alpha1 "github.com/klados-io/klados/api/v1alpha1"
 )
+
+func overridePatchContainerImage(raw []byte, containerName, newImage string) []byte {
+	if len(strings.TrimSpace(string(raw))) == 0 || newImage == "" {
+		return raw
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return raw
+	}
+	ctrs, ok := obj["containers"].([]any)
+	if !ok || len(ctrs) == 0 {
+		return raw
+	}
+	changed := false
+	for i, item := range ctrs {
+		cm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := cm["name"].(string)
+		if (containerName != "" && name == containerName) || (containerName == "" && i == 0) {
+			if _, hasImg := cm["image"]; hasImg {
+				cm["image"] = newImage
+				changed = true
+			}
+			break
+		}
+	}
+	if !changed {
+		return raw
+	}
+	updated, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return updated
+}
 
 // ApplyDiffToSpec merges a computed DiffResult into a PreviewEnvironmentSpec, preserving explicit
 // caller --swap images, routing flags, and env/ConfigMap overrides while attaching manifest diffs.
@@ -52,17 +92,22 @@ func ApplyDiffToSpec(spec *previewv1alpha1.PreviewEnvironmentSpec, diff *DiffRes
 				m := diffSvc.Manifest.DeepCopy()
 				// If the caller explicitly provided a PR-built image via --swap for a brand-new workload,
 				// reflect it in PodTemplate so chart placeholder images don't fail image registry policy checks.
-				if existing.Image != "" && m.CreateIfMissing && m.PodTemplate != nil && len(m.PodTemplate.Spec.Containers) > 0 {
-					targetIdx := 0
-					if existing.ContainerName != "" {
-						for ci := range m.PodTemplate.Spec.Containers {
-							if m.PodTemplate.Spec.Containers[ci].Name == existing.ContainerName {
-								targetIdx = ci
-								break
+				if existing.Image != "" {
+					if m.CreateIfMissing && m.PodTemplate != nil && len(m.PodTemplate.Spec.Containers) > 0 {
+						targetIdx := 0
+						if existing.ContainerName != "" {
+							for ci := range m.PodTemplate.Spec.Containers {
+								if m.PodTemplate.Spec.Containers[ci].Name == existing.ContainerName {
+									targetIdx = ci
+									break
+								}
 							}
 						}
+						m.PodTemplate.Spec.Containers[targetIdx].Image = existing.Image
 					}
-					m.PodTemplate.Spec.Containers[targetIdx].Image = existing.Image
+					if m.PodSpecPatch != nil && len(m.PodSpecPatch.Raw) > 0 {
+						m.PodSpecPatch.Raw = overridePatchContainerImage(m.PodSpecPatch.Raw, existing.ContainerName, existing.Image)
+					}
 				}
 				existing.Manifest = m
 			}

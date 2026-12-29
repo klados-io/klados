@@ -26,22 +26,29 @@ type HelmRenderOptions struct {
 
 // RenderHelmChart executes `helm template` and returns the rendered multi-document YAML.
 func RenderHelmChart(ctx context.Context, opts HelmRenderOptions) ([]byte, error) {
-	if strings.TrimSpace(opts.ChartPath) == "" {
+	chartPath := strings.TrimSpace(opts.ChartPath)
+	if chartPath == "" {
 		return nil, fmt.Errorf("helm chart path is required")
+	}
+	if strings.HasPrefix(chartPath, "-") {
+		return nil, fmt.Errorf("invalid helm chart path %q: must not start with '-'", chartPath)
 	}
 	bin := opts.HelmBinary
 	if bin == "" {
 		bin = "helm"
 	}
-	release := opts.ReleaseName
+	release := strings.TrimSpace(opts.ReleaseName)
 	if release == "" {
-		release = filepath.Base(filepath.Clean(opts.ChartPath))
+		release = filepath.Base(filepath.Clean(chartPath))
 		if release == "" || release == "." || release == "/" {
 			release = "release"
 		}
 	}
+	if strings.HasPrefix(release, "-") {
+		return nil, fmt.Errorf("invalid helm release name %q: must not start with '-'", release)
+	}
 
-	args := []string{"template", release, opts.ChartPath}
+	args := []string{"template", release, chartPath, "--no-hooks"}
 	if opts.Namespace != "" {
 		args = append(args, "--namespace", opts.Namespace)
 	}
@@ -76,25 +83,59 @@ func RenderHelmChart(ctx context.Context, opts HelmRenderOptions) ([]byte, error
 // RenderHelmChartAtGitRef archives the chart (and any repo-relative values files) from the
 // specified Git ref into a temporary directory and renders it with `helm template`.
 func RenderHelmChartAtGitRef(ctx context.Context, gitRef string, opts HelmRenderOptions) ([]byte, error) {
-	if strings.TrimSpace(gitRef) == "" {
+	gitRef = strings.TrimSpace(gitRef)
+	if gitRef == "" {
 		return nil, fmt.Errorf("git ref is required")
 	}
-	if strings.TrimSpace(opts.ChartPath) == "" {
+	if strings.HasPrefix(gitRef, "-") {
+		return nil, fmt.Errorf("invalid git ref %q: must not start with '-'", gitRef)
+	}
+	chartPath := strings.TrimSpace(opts.ChartPath)
+	if chartPath == "" {
 		return nil, fmt.Errorf("helm chart path is required")
 	}
+	if strings.HasPrefix(chartPath, "-") {
+		return nil, fmt.Errorf("invalid helm chart path %q: must not start with '-'", chartPath)
+	}
 
-	// Determine repository root so relative paths map cleanly into git archive.
-	topCmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+	absChart, err := filepath.Abs(chartPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve helm chart path %q: %w", chartPath, err)
+	}
+	if evalChart, evalErr := filepath.EvalSymlinks(absChart); evalErr == nil {
+		absChart = evalChart
+	}
+	chartDir := absChart
+	if fi, statErr := os.Stat(absChart); statErr == nil && !fi.IsDir() {
+		chartDir = filepath.Dir(absChart)
+	}
+
+	// Determine repository root from the chart's directory so invoking klados outside the repo CWD works.
+	topCmd := exec.CommandContext(ctx, "git", "-C", chartDir, "rev-parse", "--show-toplevel")
 	topOut, err := topCmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("resolve git repository root for --helm-base-ref %q: %w", gitRef, err)
 	}
 	repoRoot := strings.TrimSpace(string(topOut))
+	if evalRoot, evalErr := filepath.EvalSymlinks(repoRoot); evalErr == nil {
+		repoRoot = evalRoot
+	}
+
+	// Resolve gitRef to a verified commit SHA with --end-of-options to prevent git flag injection.
+	revCmd := exec.CommandContext(ctx, "git", "-C", repoRoot, "rev-parse", "--verify", "--end-of-options", gitRef+"^{commit}")
+	revOut, revErr := revCmd.Output()
+	if revErr != nil {
+		return nil, fmt.Errorf("resolve git ref %q: %w", gitRef, revErr)
+	}
+	resolvedSHA := strings.TrimSpace(string(revOut))
 
 	relPath := func(p string) (string, bool) {
 		abs, absErr := filepath.Abs(p)
 		if absErr != nil {
 			return "", false
+		}
+		if evalP, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
+			abs = evalP
 		}
 		rel, relErr := filepath.Rel(repoRoot, abs)
 		if relErr != nil || strings.HasPrefix(rel, "..") {
@@ -103,9 +144,9 @@ func RenderHelmChartAtGitRef(ctx context.Context, gitRef string, opts HelmRender
 		return filepath.ToSlash(rel), true
 	}
 
-	chartRel, ok := relPath(opts.ChartPath)
+	chartRel, ok := relPath(chartPath)
 	if !ok {
-		return nil, fmt.Errorf("helm chart path %q must be inside git repository %q when using --helm-base-ref", opts.ChartPath, repoRoot)
+		return nil, fmt.Errorf("helm chart path %q must be inside git repository %q when using --helm-base-ref", chartPath, repoRoot)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "klados-helm-base-*")
@@ -114,7 +155,7 @@ func RenderHelmChartAtGitRef(ctx context.Context, gitRef string, opts HelmRender
 	}
 	defer os.RemoveAll(tmpDir)
 
-	localCharts, needsBuild, err := localChartDependencies(ctx, repoRoot, gitRef, chartRel)
+	localCharts, needsBuild, err := localChartDependencies(ctx, repoRoot, resolvedSHA, chartRel)
 	if err != nil {
 		return nil, err
 	}
@@ -126,16 +167,19 @@ func RenderHelmChartAtGitRef(ctx context.Context, gitRef string, opts HelmRender
 			continue
 		}
 		if vfRel, inside := relPath(vf); inside {
-			archivePaths = append(archivePaths, vfRel)
-			mappedValues = append(mappedValues, filepath.Join(tmpDir, filepath.FromSlash(vfRel)))
+			chk := exec.CommandContext(ctx, "git", "-C", repoRoot, "cat-file", "-e", resolvedSHA+":"+vfRel)
+			if chk.Run() == nil {
+				archivePaths = append(archivePaths, vfRel)
+				mappedValues = append(mappedValues, filepath.Join(tmpDir, filepath.FromSlash(vfRel)))
+			}
 		} else {
 			// External values file outside repo: reuse as-is.
 			mappedValues = append(mappedValues, vf)
 		}
 	}
 
-	// Extract only the chart and values files from gitRef without touching the working tree.
-	gitArgs := append([]string{"-C", repoRoot, "archive", "--format=tar", gitRef, "--"}, archivePaths...)
+	// Extract only the chart and values files from resolvedSHA without touching the working tree.
+	gitArgs := append([]string{"-C", repoRoot, "archive", "--format=tar", resolvedSHA, "--"}, archivePaths...)
 	gitCmd := exec.CommandContext(ctx, "git", gitArgs...)
 	tarCmd := exec.CommandContext(ctx, "tar", "-xf", "-", "-C", tmpDir)
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -159,9 +160,9 @@ func (c *Client) handleServerStream(stream *yamux.Stream) {
 	if mapped, ok := c.cfg.PortMap[hdr.TargetPort]; ok && mapped > 0 {
 		localPort = mapped
 	}
-	localAddr := fmt.Sprintf("%s:%d", c.cfg.LocalHost, localPort)
+	localAddr := net.JoinHostPort(c.cfg.LocalHost, strconv.Itoa(int(localPort)))
 
-	localConn, err := dialWithReloadGrace(localAddr, c.cfg.ReloadGrace)
+	localConn, err := dialWithReloadGrace(c.doneCh, c.cfg.LocalHost, localPort, c.cfg.ReloadGrace)
 	if err != nil {
 		c.cfg.Logger("ingress %d -> %s failed: %v", hdr.TargetPort, localAddr, err)
 		_ = stream.Close()
@@ -170,18 +171,50 @@ func (c *Client) handleServerStream(stream *yamux.Stream) {
 	pipeConns(stream, localConn)
 }
 
-func dialWithReloadGrace(addr string, grace time.Duration) (net.Conn, error) {
+func dialWithReloadGrace(stopCh <-chan struct{}, host string, port int32, grace time.Duration) (net.Conn, error) {
 	deadline := time.Now().Add(grace)
 	backoff := 50 * time.Millisecond
+	portStr := strconv.Itoa(int(port))
+	addrs := []string{net.JoinHostPort(host, portStr)}
+	if host == "127.0.0.1" {
+		addrs = append(addrs, net.JoinHostPort("::1", portStr))
+	}
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	for {
-		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
-		if err == nil {
-			return conn, nil
+		var lastErr error
+		for _, addr := range addrs {
+			dialCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			doneStop := make(chan struct{})
+			go func() {
+				select {
+				case <-stopCh:
+					cancel()
+				case <-doneStop:
+				}
+			}()
+			conn, err := dialer.DialContext(dialCtx, "tcp", addr)
+			close(doneStop)
+			cancel()
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+			select {
+			case <-stopCh:
+				return nil, context.Canceled
+			default:
+			}
 		}
 		if grace <= 0 || time.Now().After(deadline) {
-			return nil, err
+			return nil, lastErr
 		}
-		time.Sleep(backoff)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-stopCh:
+			timer.Stop()
+			return nil, context.Canceled
+		case <-timer.C:
+		}
 		if backoff < 250*time.Millisecond {
 			backoff *= 2
 		}
@@ -317,8 +350,11 @@ type SessionManager struct {
 	dialControl func(ctx context.Context) (net.Conn, error)
 	cfg         ClientConfig
 
-	mu     sync.RWMutex
-	client *Client
+	mu        sync.RWMutex
+	client    *Client
+	closed    bool
+	closeOnce sync.Once
+	closeCh   chan struct{}
 }
 
 // NewSessionManager wraps a control dialer with automatic background reconnection.
@@ -329,6 +365,7 @@ func NewSessionManager(dialControl func(ctx context.Context) (net.Conn, error), 
 	return &SessionManager{
 		dialControl: dialControl,
 		cfg:         cfg,
+		closeCh:     make(chan struct{}),
 	}
 }
 
@@ -343,6 +380,11 @@ func (m *SessionManager) ConnectInitial(ctx context.Context) (*Client, error) {
 		return nil, err
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = cl.Close()
+		return nil, errors.New("session manager is closed")
+	}
 	m.client = cl
 	m.mu.Unlock()
 	return cl, nil
@@ -352,6 +394,10 @@ func (m *SessionManager) ConnectInitial(ctx context.Context) (*Client, error) {
 func (m *SessionManager) MaintainReconnect(ctx context.Context, onReconnect func(*Client)) {
 	for {
 		m.mu.RLock()
+		if m.closed {
+			m.mu.RUnlock()
+			return
+		}
 		cl := m.client
 		m.mu.RUnlock()
 
@@ -360,25 +406,46 @@ func (m *SessionManager) MaintainReconnect(ctx context.Context, onReconnect func
 			case <-ctx.Done():
 				_ = cl.Close()
 				return
+			case <-m.closeCh:
+				_ = cl.Close()
+				return
 			case <-cl.Done():
 			}
 		}
 
 		backoff := 500 * time.Millisecond
 		for {
-			if ctx.Err() != nil {
+			select {
+			case <-ctx.Done():
 				return
+			case <-m.closeCh:
+				return
+			default:
 			}
 			m.cfg.Logger("tunnel disconnected; reconnecting...")
 			connCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			doneClose := make(chan struct{})
+			go func() {
+				select {
+				case <-m.closeCh:
+					cancel()
+				case <-doneClose:
+				}
+			}()
 			conn, err := m.dialControl(connCtx)
 			var next *Client
 			if err == nil {
 				next, err = Connect(connCtx, conn, m.cfg)
 			}
+			close(doneClose)
 			cancel()
 			if err == nil {
 				m.mu.Lock()
+				if m.closed {
+					m.mu.Unlock()
+					_ = next.Close()
+					return
+				}
 				m.client = next
 				m.mu.Unlock()
 				m.cfg.Logger("tunnel reconnected")
@@ -390,6 +457,8 @@ func (m *SessionManager) MaintainReconnect(ctx context.Context, onReconnect func
 			m.cfg.Logger("tunnel reconnect failed: %v (retrying in %s)", err, backoff)
 			select {
 			case <-ctx.Done():
+				return
+			case <-m.closeCh:
 				return
 			case <-time.After(backoff):
 			}
@@ -416,12 +485,18 @@ func (m *SessionManager) DialEgress(ctx context.Context, network, address string
 	return cl.DialEgress(ctx, network, address)
 }
 
-// Close closes the active session.
+// Close closes the active session and permanently stops MaintainReconnect.
 func (m *SessionManager) Close() error {
 	m.mu.Lock()
+	m.closed = true
 	cl := m.client
 	m.client = nil
 	m.mu.Unlock()
+	m.closeOnce.Do(func() {
+		if m.closeCh != nil {
+			close(m.closeCh)
+		}
+	})
 	if cl != nil {
 		return cl.Close()
 	}

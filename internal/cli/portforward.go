@@ -31,6 +31,33 @@ func (c *podPortForwardConn) Close() error {
 	return err
 }
 
+// cappedSyncBuffer is a thread-safe bounded buffer for client-go portforward stderr output.
+type cappedSyncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func (b *cappedSyncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf.Len() < b.max {
+		rem := b.max - b.buf.Len()
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *cappedSyncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // dialPodPort establishes a Kubernetes API pods/portforward tunnel (WebSocket with SPDY fallback)
 // to podName:remotePort in namespace and returns a standard net.Conn suitable for yamux.
 func dialPodPort(ctx context.Context, cfg *rest.Config, namespace, podName string, remotePort int32) (net.Conn, error) {
@@ -48,7 +75,7 @@ func dialPodPort(ctx context.Context, cfg *rest.Config, namespace, podName strin
 	if err != nil {
 		return nil, fmt.Errorf("build SPDY transport: %w", err)
 	}
-	spdyDialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, reqURL)
+	spdyDialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport, Timeout: 15 * time.Second}, http.MethodPost, reqURL)
 
 	// Prefer WebSocket tunneling (Kubernetes 1.30+) with automatic fallback to SPDY.
 	dialer := spdyDialer
@@ -60,7 +87,7 @@ func dialPodPort(ctx context.Context, cfg *rest.Config, namespace, podName strin
 
 	stopCh := make(chan struct{})
 	readyCh := make(chan struct{})
-	errBuf := &bytes.Buffer{}
+	errBuf := &cappedSyncBuffer{max: 8192}
 
 	pf, err := portforward.NewOnAddresses(
 		dialer,
