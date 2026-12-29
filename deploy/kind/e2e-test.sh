@@ -444,9 +444,12 @@ EOF
 wait_for_field '{.status.phase}' "Ready" "durable preview" "previewenvironment/durable"
 DURABLE_URL=$(kubectl -n staging get secret prev-durable-secrets -o jsonpath='{.data.DATABASE_URL}' | base64 -d)
 assert_contains "${DURABLE_URL}" "sslmode=require" "TLS in DATABASE_URL"
+retry 60 kubectl -n staging exec statefulset/db-durable -- psql "${DURABLE_URL}" -tAc "SELECT 1"
 kubectl -n staging exec statefulset/db-durable -- psql "${DURABLE_URL}" -v ON_ERROR_STOP=1 -c "CREATE TABLE kept AS SELECT 'still here' AS msg;"
 kubectl -n staging rollout restart statefulset/db-durable
 kubectl -n staging rollout status statefulset/db-durable --timeout=120s
+# Wait for the Service endpoint (EndpointSlice / kube-proxy) to route to the restarted pod before querying.
+retry 60 kubectl -n staging exec statefulset/db-durable -- psql "${DURABLE_URL}" -tAc "SELECT 1"
 KEPT=$(kubectl -n staging exec statefulset/db-durable -- psql "${DURABLE_URL}" -tAc "SELECT msg FROM kept;")
 assert_contains "${KEPT}" "still here" "data survives restart"
 ./bin/klados down durable --namespace staging --wait --timeout 120s
