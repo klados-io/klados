@@ -141,11 +141,64 @@ func (r *PreviewEnvironmentReconciler) unknownBaselineFields(ctx context.Context
 // unknownRouteFields does the same for the baseline HTTPRoutes that the preview copies.
 func (r *PreviewEnvironmentReconciler) unknownRouteFields(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment, services []previewv1alpha1.ServiceOverride) ([]string, error) {
 	var refs []string
+	baseRefs := map[string]struct{}{}
 	for _, svc := range services {
-		refs = append(refs, effectiveHTTPRouteRef(preview, svc))
+		if ref := effectiveHTTPRouteRef(preview, svc); ref != "" {
+			refs = append(refs, ref)
+			baseRefs[ref] = struct{}{}
+		}
 	}
+	var overrides map[string]previewv1alpha1.HTTPRouteOverride
 	if preview.Spec.Routing != nil {
 		refs = append(refs, preview.Spec.Routing.ExtraHTTPRouteRefs...)
+		for _, ov := range preview.Spec.Routing.HTTPRouteOverrides {
+			if ov.Name != "" {
+				if overrides == nil {
+					overrides = map[string]previewv1alpha1.HTTPRouteOverride{}
+				}
+				overrides[ov.Name] = ov
+				refs = append(refs, ov.Name)
+				baseRefs[ov.Name] = struct{}{}
+			}
+		}
+	}
+	if servesSubdomain(preview) && len(baseRefs) > 0 {
+		all := &gatewayv1.HTTPRouteList{}
+		if err := r.List(ctx, all, client.InNamespace(preview.Spec.BaseNamespace)); err != nil && !meta.IsNoMatchError(err) {
+			return nil, fmt.Errorf("list baseline HTTPRoutes: %w", err)
+		}
+		var baselines []gatewayv1.HTTPRoute
+		seen := map[string]bool{}
+		for _, route := range all.Items {
+			if _, ok := baseRefs[route.Name]; !ok {
+				continue
+			}
+			seen[route.Name] = true
+			if ov, hasOv := overrides[route.Name]; hasOv {
+				route = *route.DeepCopy()
+				if len(ov.Hostnames) > 0 {
+					route.Spec.Hostnames = append([]gatewayv1.Hostname(nil), ov.Hostnames...)
+				}
+				if len(ov.ParentRefs) > 0 {
+					route.Spec.ParentRefs = append([]gatewayv1.ParentReference(nil), ov.ParentRefs...)
+				}
+			}
+			baselines = append(baselines, route)
+		}
+		for name, ov := range overrides {
+			if !seen[name] && ov.CreateIfMissing {
+				baselines = append(baselines, gatewayv1.HTTPRoute{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: preview.Spec.BaseNamespace},
+					Spec: gatewayv1.HTTPRouteSpec{
+						CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: ov.ParentRefs},
+						Hostnames:       ov.Hostnames,
+					},
+				})
+			}
+		}
+		for _, sibling := range siblingRoutes(all.Items, preview.Spec.BaseNamespace, baselines) {
+			refs = append(refs, sibling.Name)
+		}
 	}
 	slices.Sort(refs)
 	var out []string

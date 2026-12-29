@@ -188,6 +188,14 @@ func reconcileAllRouting(
 
 	results := make(map[string]RoutingInfo, len(services))
 	desiredRoutes := make(map[string]struct{})
+	hosts := subdomainHosts{}
+	routedServices := map[string]bool{}
+	previewBackends := make(map[string]string, len(services))
+	for _, svc := range services {
+		if baselineSvcs[svc.TargetService] != nil {
+			previewBackends[svc.EffectiveServiceName()] = preview.WorkloadNameFor(svc.TargetService)
+		}
+	}
 
 	// Index any HTTPRouteOverrides supplied via PR manifest diffs.
 	routeOverrides := make(map[string]previewv1alpha1.HTTPRouteOverride)
@@ -360,7 +368,7 @@ func reconcileAllRouting(
 		hasBaseDomain := preview.Spec.Routing != nil && preview.Spec.Routing.BaseDomain != ""
 		unified := isUnifiedSubdomain(preview, urlUpdateSvcs)
 
-		if (mode == previewv1alpha1.RoutingModeSubdomain || mode == previewv1alpha1.RoutingModeBoth) && hasBaseDomain {
+		if servesSubdomain(preview) {
 			if unified {
 				prefix := effectiveUnifiedSubdomainPrefix(preview)
 				subName := unifiedSubdomainRouteName(httpRouteRef, preview.Name)
@@ -387,6 +395,7 @@ func reconcileAllRouting(
 					return nil, fmt.Errorf("reconcile unified subdomain HTTPRoute %s: %w", subName, err)
 				}
 				desiredRoutes[subName] = struct{}{}
+				hosts.add(httpRouteRef, desired, baseRoute, func(ref string) string { return unifiedSubdomainRouteName(ref, preview.Name) }, previewBackends)
 
 				u := fmt.Sprintf("%s://%s.%s", urlScheme, prefix, preview.Spec.Routing.BaseDomain)
 				for _, svc := range urlUpdateSvcs {
@@ -424,6 +433,10 @@ func reconcileAllRouting(
 						return nil, fmt.Errorf("reconcile subdomain HTTPRoute %s: %w", subName, err)
 					}
 					desiredRoutes[subName] = struct{}{}
+					routedServices[svc.EffectiveServiceName()] = true
+					hosts.add(httpRouteRef, desired, baseRoute, func(ref string) string {
+						return serviceSubdomainRouteName(ref, svc.TargetService, preview.Name)
+					}, singleMap)
 
 					info := results[svc.TargetService]
 					info.PreviewURL = fmt.Sprintf("%s://%s.%s", urlScheme, prefix, preview.Spec.Routing.BaseDomain)
@@ -441,10 +454,18 @@ func reconcileAllRouting(
 		}
 	}
 
-	// Mount any ExtraHTTPRouteRefs onto the preview subdomain hostname so unswapped services
-	// (e.g. staging core's /api route on a web-only preview subdomain) remain reachable.
-	if (mode == previewv1alpha1.RoutingModeSubdomain || mode == previewv1alpha1.RoutingModeBoth) &&
-		preview.Spec.Routing != nil && preview.Spec.Routing.BaseDomain != "" && len(preview.Spec.Routing.ExtraHTTPRouteRefs) > 0 {
+	// Swapped services without their own per-service subdomain still route to the preview on sibling routes.
+	for baseSvc, previewSvc := range previewBackends {
+		if routedServices[baseSvc] {
+			continue
+		}
+		for _, host := range hosts {
+			host.backends[baseSvc] = previewSvc
+		}
+	}
+
+	// Mount any ExtraHTTPRouteRefs onto the preview subdomain hostname, such as routes of another baseline hostname.
+	if servesSubdomain(preview) && len(preview.Spec.Routing.ExtraHTTPRouteRefs) > 0 {
 		prefix := effectiveUnifiedSubdomainPrefix(preview)
 		if len(services) == 1 && services[0].SubdomainPrefix != "" &&
 			(preview.Spec.Routing.UnifiedSubdomain == nil || !*preview.Spec.Routing.UnifiedSubdomain) {
@@ -475,14 +496,19 @@ func reconcileAllRouting(
 				Spec: gatewayv1.HTTPRouteSpec{
 					CommonRouteSpec: *extraBase.Spec.CommonRouteSpec.DeepCopy(),
 					Hostnames:       []gatewayv1.Hostname{hostname},
-					Rules:           buildSubdomainRules(extraBase.Spec.Rules, ns, nil, baggageMember, nil, nil),
+					Rules:           buildSubdomainRules(extraBase.Spec.Rules, ns, previewBackends, baggageMember, nil, nil),
 				},
 			}
 			if err := upsertHTTPRoute(ctx, c, scheme, preview, desired); err != nil {
 				return nil, fmt.Errorf("reconcile extra subdomain HTTPRoute %s: %w", subName, err)
 			}
 			desiredRoutes[subName] = struct{}{}
+			hosts.add(extraRef, desired, nil, func(ref string) string { return unifiedSubdomainRouteName(ref, preview.Name) }, nil)
 		}
+	}
+
+	if err := reconcileSiblingRoutes(ctx, c, scheme, preview, hosts, desiredRoutes); err != nil {
+		return nil, err
 	}
 
 	// Clean up stale preview HTTPRoutes (e.g. removed services or changed routing mode).
