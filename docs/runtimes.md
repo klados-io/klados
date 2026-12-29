@@ -40,6 +40,7 @@ Combine a platform-owned `ServiceProfile` (`lockOverrides: true`) with these fea
    - Write dynamic names, tokens, or endpoints as `KEY=VALUE` or JSON to `$KLADOS_OUTPUT_FILE` (`/klados/outputs`, zero RBAC required) or `$KLADOS_OUTPUT_SECRET`. Klados persists those outputs in `prev-<preview>-secrets` and records completed `Once` hooks in `status.completedHooks`.
 2. **Templated `configMapOverrides` & `routing.rewriteServiceUrls`:**
    - Clone and rewrite mounted setup/config files (such as `setup.yaml`) using `{{.PreviewName}}`, `{{.WorkloadName}}`, `{{.BaseNamespace}}`, `{{.TargetService}}`, and `{{.HookOutput.<KEY>}}`.
+   - To change only a part of a file, [edit the baseline's value](crd-and-cli.md#edit-a-baseline-value) instead of supplying the whole file.
    - Enable `routing.rewriteServiceUrls: true` when setup files or environment variables also reference other swapped services in the same preview.
 3. **Direct preview `Service` FQDN callbacks:**
    - Out-of-band workers, sandboxes, and spawned pods run outside any user's inbound HTTP request, so they do **not** automatically carry W3C `baggage` headers.

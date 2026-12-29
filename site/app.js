@@ -400,6 +400,7 @@
     { title: 'Actor & ActorTemplate-only PRs (baseline image)', page: 'Runtimes & CRDs · Agent Substrate', href: 'agent-substrate.html#actor-only-prs', keywords: 'actor actortemplate baseline image inheritance swap without image' },
     { title: 'PreviewEnvironment CRD reference', page: 'Reference', href: 'reference.html#previewenvironment', keywords: 'crd previewenvironment prev baseNamespace services routing resources hooks ttl' },
     { title: 'ServiceProfile CRD reference', page: 'Reference', href: 'reference.html#serviceprofile', keywords: 'serviceprofile sp lockOverrides volumeOverrides configMapOverrides preProvision postTeardown' },
+    { title: 'Edit a baseline value', page: 'Reference', href: 'reference.html#edit-baseline-value', keywords: 'baseline replace regexReplace jq envOverrides configMapOverrides secretOverrides' },
     { title: 'ResourceClass CRD reference', page: 'Reference', href: 'reference.html#resourceclass', keywords: 'resourceclass cluster-scoped' },
     { title: 'KladosPolicy & KladosClusterPolicy reference', page: 'Reference', href: 'reference.html#kladospolicy', keywords: 'kladospolicy kpol kcpol requireServiceProfile blockCustomHooks allowedResources blockCustomResources' },
     { title: 'klados CLI reference', page: 'Reference', href: 'reference.html#cli', keywords: 'klados up status renew list logs down version swap flags' }

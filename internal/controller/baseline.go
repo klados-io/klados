@@ -301,36 +301,42 @@ func (h hostEnvResolver) secretValue(ctx context.Context, name, key string) (str
 	return string(v), ok, nil
 }
 
+// lookup returns the value of a variable in one container, and whether it comes from a Secret.
+func (h hostEnvResolver) lookup(ctx context.Context, name string, envs []corev1.EnvVar, envFrom []corev1.EnvFromSource) (value string, found, secret bool, err error) {
+	if i := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == name }); i >= 0 {
+		switch src := envs[i].ValueFrom; {
+		case src == nil:
+			value, found = envs[i].Value, true
+		case src.ConfigMapKeyRef != nil:
+			value, found, err = h.configMapValue(ctx, src.ConfigMapKeyRef.Name, src.ConfigMapKeyRef.Key)
+		case src.SecretKeyRef != nil:
+			secret = true
+			value, found, err = h.secretValue(ctx, src.SecretKeyRef.Name, src.SecretKeyRef.Key)
+		}
+		return value, found, secret, err
+	}
+	// The last source that has the key wins, as in the kubelet.
+	for j := len(envFrom) - 1; j >= 0 && !found && err == nil; j-- {
+		key, hasPrefix := strings.CutPrefix(name, envFrom[j].Prefix)
+		switch {
+		case !hasPrefix:
+		case envFrom[j].ConfigMapRef != nil:
+			secret = false
+			value, found, err = h.configMapValue(ctx, envFrom[j].ConfigMapRef.Name, key)
+		case envFrom[j].SecretRef != nil:
+			secret = true
+			value, found, err = h.secretValue(ctx, envFrom[j].SecretRef.Name, key)
+		}
+	}
+	return value, found, secret, err
+}
+
 // apply rewrites the named variables of one container. A value from a ConfigMap or Secret is only
 // replaced when it is a plain host, so nothing else from a Secret ends up in the pod spec.
 func (h hostEnvResolver) apply(ctx context.Context, names []string, envs []corev1.EnvVar, envFrom []corev1.EnvFromSource) ([]corev1.EnvVar, error) {
 	envs = slices.Clone(envs)
 	for _, name := range names {
-		var value string
-		var found bool
-		var err error
-		if i := slices.IndexFunc(envs, func(e corev1.EnvVar) bool { return e.Name == name }); i >= 0 {
-			switch src := envs[i].ValueFrom; {
-			case src == nil:
-				value, found = envs[i].Value, true
-			case src.ConfigMapKeyRef != nil:
-				value, found, err = h.configMapValue(ctx, src.ConfigMapKeyRef.Name, src.ConfigMapKeyRef.Key)
-			case src.SecretKeyRef != nil:
-				value, found, err = h.secretValue(ctx, src.SecretKeyRef.Name, src.SecretKeyRef.Key)
-			}
-		} else {
-			// The last source that has the key wins, as in the kubelet.
-			for j := len(envFrom) - 1; j >= 0 && !found && err == nil; j-- {
-				key, hasPrefix := strings.CutPrefix(name, envFrom[j].Prefix)
-				switch {
-				case !hasPrefix:
-				case envFrom[j].ConfigMapRef != nil:
-					value, found, err = h.configMapValue(ctx, envFrom[j].ConfigMapRef.Name, key)
-				case envFrom[j].SecretRef != nil:
-					value, found, err = h.secretValue(ctx, envFrom[j].SecretRef.Name, key)
-				}
-			}
-		}
+		value, found, _, err := h.lookup(ctx, name, envs, envFrom)
 		if err != nil {
 			return nil, fmt.Errorf("hostEnvVars %s: %w", name, err)
 		}

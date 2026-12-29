@@ -256,6 +256,30 @@ spec:
         serviceAccountName: api-preview-hooks
         tokenAudience: api.external-env.svc # optional: mounts a token at /var/run/secrets/klados/token</pre>
         </div>
+
+        <h3 id="edit-baseline-value">Edit a baseline value</h3>
+        <p>
+          An override normally replaces a whole variable or a whole key. To keep the baseline's value and change a part of it, use <code>.Baseline</code> in <code>envOverrides</code>, <code>configMapOverrides</code>, or <code>secretOverrides</code> of a <code>ServiceProfile</code>:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Overrides that edit</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>workloads:
+  - targetService: collector
+    envOverrides:
+      - name: ALLOWED_HOSTS # Adds the preview's copy of the host
+        value: '{{ .Baseline }},api-$(PREVIEW_ID)'
+    configMapOverrides:
+      - name: collector-config
+        data:
+          config.yaml: '{{ .Baseline | replace "sslmode: verify-full" "sslmode: disable" }}'
+          routes.json: '{{ .Baseline | jq `.routes |= map(select(.to != "siem"))` }}'</pre>
+        </div>
+        <p>
+          The functions are <code>replace</code>, <code>regexReplace</code>, <code>jq</code> (for JSON and YAML), and those of Go templates. <code>.Baseline</code> is the live value of the baseline, without the changes of the pull request. The preview fails if the baseline doesn't have the variable or key. For all rules, see the <a href="https://github.com/klados-io/klados/blob/main/docs/crd-and-cli.md#edit-a-baseline-value">Markdown reference</a>.
+        </p>
       </section>
 
       <!-- ResourceClass -->

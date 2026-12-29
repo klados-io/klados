@@ -145,6 +145,40 @@ spec:
 
 The preview is `Ready` only after its `postReady` hooks finish, and a failed one fails the preview.
 
+### Edit a baseline value
+
+An override normally replaces a whole variable or a whole key. To keep the baseline's value and change a part of it, use `.Baseline` in `envOverrides`, `configMapOverrides`, or `secretOverrides` of a `ServiceProfile`:
+
+```yaml
+workloads:
+  - targetService: collector
+    envOverrides:
+      - name: ALLOWED_HOSTS                                  # Adds the preview's copy of the host
+        value: '{{ .Baseline }},api-$(PREVIEW_ID)'
+    configMapOverrides:
+      - name: collector-config
+        data:
+          config.yaml: '{{ .Baseline | replace "sslmode: verify-full" "sslmode: disable" }}'
+          routes.json: '{{ .Baseline | jq `.routes |= map(select(.to != "siem"))` }}'
+```
+
+| Function | Effect |
+| --- | --- |
+| `replace "old" "new"` | Replaces every `old` |
+| `regexReplace "pattern" "new"` | Replaces every match of a [Go regular expression](https://pkg.go.dev/regexp/syntax). `${1}` is the first group |
+| ``jq `program` `` | Runs a [jq](https://jqlang.org/manual/) program on a JSON or YAML value and keeps the format. The program must return one result. YAML comments and the order of keys are lost |
+
+Expressions are [Go templates](https://pkg.go.dev/text/template), so functions such as `printf` work too. Inside an expression, write placeholders as fields: `.WorkloadName`, not `{{.WorkloadName}}`. In a jq program they are in `$klados`, for example `$klados.Resource["orders-db"].host`. Klados leaves `{{ ... }}` without `.Baseline` as it is, apart from its own placeholders.
+
+- `.Baseline` is the live value of the baseline. Changes that a pull request makes to the same variable or key aren't in it.
+- The preview fails if the baseline doesn't have the variable or key. An expression that finds nothing to change isn't an error.
+- Of the containers of a workload, only those that have the variable in the baseline get it.
+- A variable that comes from a Secret can't be edited with `envOverrides`, because the result would be readable in the pod spec. Use `secretOverrides`.
+- In `envOverrides`, only `.PreviewName`, `.BaseNamespace`, `.WorkloadName`, `.TargetService`, and `.PreviewSecretName` are available. For the outputs of resources, use `$(VARIABLE)`.
+- `routing.rewriteServiceUrls` doesn't change an edited variable, as with every variable that you set yourself.
+- A `PreviewEnvironment` can't use `.Baseline`, because the operator runs the expressions.
+- In a Helm chart, keep the expressions in `values.yaml` or in a file that you read with `.Files.Get`. In a template, Helm would run them itself.
+
 ---
 
 ## `ResourceClass` CRD (`klados.io/v1alpha1`, cluster-scoped)
