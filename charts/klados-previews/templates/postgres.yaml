@@ -3,49 +3,52 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .name }}
-  namespace: {{ $.Release.Namespace }}
+  name: {{ .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "klados-previews.labels" $ | nindent 4 }}
 spec:
   selector:
-    app: {{ .name }}
+    app: {{ .name | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
   ports:
     - {name: postgres, port: 5432}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ .name }}
-  namespace: {{ $.Release.Namespace }}
+  name: {{ .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "klados-previews.labels" $ | nindent 4 }}
 spec:
   accessModes: [ReadWriteOnce]
   {{- with .storageClass }}
-  storageClassName: {{ . }}
+  storageClassName: {{ . | quote }}
   {{- end }}
   resources:
     requests:
-      storage: {{ .storage }}
+      storage: {{ .storage | quote }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ .name }}
-  namespace: {{ $.Release.Namespace }}
+  name: {{ .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "klados-previews.labels" $ | nindent 4 }}
 spec:
-  serviceName: {{ .name }}
+  serviceName: {{ .name | quote }}
   replicas: 1
   selector:
     matchLabels:
-      app: {{ .name }}
+      app: {{ .name | quote }}
+      app.kubernetes.io/instance: {{ $.Release.Name | quote }}
   template:
     metadata:
       labels:
-        app: {{ .name }}
+        app: {{ .name | quote }}
+        app.kubernetes.io/instance: {{ $.Release.Name | quote }}
     spec:
       automountServiceAccountToken: false
       {{- with pick . "imagePullSecrets" "nodeSelector" "tolerations" }}
@@ -70,13 +73,14 @@ spec:
           env:
             - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
             - name: POSTGRES_USER
-              valueFrom: {secretKeyRef: {name: {{ .secret }}, key: username}}
+              valueFrom: {secretKeyRef: {name: {{ .secret | quote }}, key: username}}
             - name: POSTGRES_PASSWORD
-              valueFrom: {secretKeyRef: {name: {{ .secret }}, key: password}}
+              valueFrom: {secretKeyRef: {name: {{ .secret | quote }}, key: password}}
           ports:
             - {name: postgres, containerPort: 5432}
           readinessProbe:
-            tcpSocket: {port: 5432}
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432"]
             periodSeconds: 2
           securityContext:
             allowPrivilegeEscalation: false
@@ -85,23 +89,28 @@ spec:
             {{- toYaml .resources | nindent 12 }}
           volumeMounts:
             - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: dshm, mountPath: /dev/shm}
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: {{ .name }}
+            claimName: {{ .name | quote }}
+        - name: dshm
+          emptyDir:
+            medium: Memory
 ---
 # Only previews and the Jobs of Klados can connect.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ .name }}
-  namespace: {{ $.Release.Namespace }}
+  name: {{ .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "klados-previews.labels" $ | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      app: {{ .name }}
+      app: {{ .name | quote }}
+      app.kubernetes.io/instance: {{ $.Release.Name | quote }}
   policyTypes: [Ingress]
   ingress:
     - from:

@@ -162,7 +162,7 @@ jobs:
           go build -o /tmp/klados-substrate-router ./cmd/substrate-router
           go build -o /tmp/klados-tunnel ./cmd/tunnel
 
-      - name: Lint and template Helm chart
+      - name: Lint and template Helm charts
         run: |
           helm lint charts/klados
           helm template klados charts/klados >/dev/null
@@ -173,8 +173,12 @@ jobs:
             --set substrateRouter.namespace=staging \
             --set substrateRouter.backendService=secrets >/dev/null
           helm lint charts/klados-previews
+          helm template previews charts/klados-previews >/dev/null
           helm template previews charts/klados-previews \
             --set postgres.enabled=true >/dev/null
+          helm template previews charts/klados-previews \
+            --set postgres=null \
+            --set policy=null >/dev/null
 
   docker:
     name: Build & push ${{ matrix.name }} image
@@ -282,7 +286,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
   release:
-    name: Publish CLI, Helm chart & GitHub Release
+    name: Publish CLI, Helm charts & GitHub Release
     if: needs.prepare.outputs.is_release == 'true'
     needs: [prepare, verify, docker]
     runs-on: ubuntu-latest
@@ -378,6 +382,10 @@ jobs:
             helm upgrade --install klados oci://ghcr.io/${{ needs.prepare.outputs.owner_lower }}/charts/klados \
               --version ${{ needs.prepare.outputs.version }} \
               --namespace klados-system --create-namespace
+
+            helm upgrade --install previews oci://ghcr.io/${{ needs.prepare.outputs.owner_lower }}/charts/klados-previews \
+              --version ${{ needs.prepare.outputs.version }} \
+              --namespace staging -f previews.yaml
             ```
 
             ### Container Images

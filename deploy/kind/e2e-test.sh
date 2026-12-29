@@ -459,7 +459,8 @@ echo "==> [Shared servers] Verifying postgres-branch (P14), postgres-copy (P16) 
 kubectl -n staging patch kladospolicy nx-staging-policy --type merge \
   -p '{"spec":{"allowedResources":["postgres","redis","postgres-branch","postgres-copy","redis-shared-db","StatefulSet/ledger"]}}'
 kubectl -n staging create secret generic previews-postgres-superuser \
-  --from-literal=username=postgres --from-literal=password=e2e-pg-super-password
+  --from-literal=username=postgres --from-literal=password=e2e-pg-super-password \
+  --dry-run=client -o yaml | kubectl apply -f -
 # Only a ServiceProfile may say which server and which Secret a preview uses.
 helm install previews charts/klados-previews --namespace staging --wait --timeout 180s -f - <<'EOF'
 postgres:
@@ -574,6 +575,7 @@ if [ "${LEFT}/${LEASES}/${DATABASES}" != "0/0/0" ]; then
   exit 1
 fi
 helm uninstall previews --namespace staging --wait
+kubectl -n staging delete secret previews-postgres-superuser --ignore-not-found
 
 echo "==> [Copy] Verifying that a StatefulSet of the baseline is copied, renamed and kept apart from the original..."
 kubectl apply -f - <<'EOF'
